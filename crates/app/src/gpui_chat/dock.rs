@@ -1,175 +1,179 @@
+//! Keep live progress in the transcript. When reading older messages, show
+//! the current state on the return button without reserving a footer row.
 use super::*;
-use rust_ops_agent::plan::{Plan, Status};
+use rust_ops_ui::widgets::icon_button;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Dock {
-    Queue,
-    Plan,
-    Changes,
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Jump {
+    Latest,
+    Running,
+    Stopping,
+    Review,
+    Question,
 }
 
-fn completed(plan: &Plan) -> usize {
-    plan.phases
-        .iter()
-        .filter(|p| {
-            p.status == Status::Completed && p.checks.iter().all(|c| c.status == Status::Completed)
-        })
-        .count()
+impl Jump {
+    fn state(running: bool, stopping: bool, review: bool, question: bool) -> Self {
+        if stopping {
+            Self::Stopping
+        } else if review {
+            Self::Review
+        } else if question {
+            Self::Question
+        } else if running {
+            Self::Running
+        } else {
+            Self::Latest
+        }
+    }
+
+    fn label(self, lang: Language) -> &'static str {
+        match self {
+            Self::Latest => lang.pick("回到最新", "Jump to latest"),
+            Self::Running => lang.pick("运行中 · 回到最新", "Running · Jump to latest"),
+            Self::Stopping => lang.pick("正在停止 · 回到最新", "Stopping · Jump to latest"),
+            Self::Review => lang.pick("查看待确认操作", "Review pending action"),
+            Self::Question => lang.pick("查看待回答问题", "View question"),
+        }
+    }
 }
+
+pub(crate) fn bouncing_dots(ink: gpui::Rgba, reduce: bool) -> gpui::Div {
+    use gpui::{Animation, AnimationExt};
+    use std::time::Duration;
+
+    let mut dots = div().flex().items_center().gap(px(3.));
+    for index in 0..3usize {
+        let dot = div().size(px(4.)).rounded_full().bg(ink);
+        dots = if reduce {
+            dots.child(dot)
+        } else {
+            dots.child(dot.with_animation(
+                ("live-jump-dot", index),
+                Animation::new(Duration::from_millis(1050)).repeat(),
+                move |el, t| {
+                    let phase = ((t - index as f32 * 0.13) / 0.44).clamp(0., 1.);
+                    let rise = (std::f32::consts::PI * phase).sin();
+                    el.relative()
+                        .top(px(1. - 4. * rise))
+                        .opacity(0.58 + 0.42 * rise)
+                },
+            ))
+        };
+    }
+    dots
+}
+
 impl DesktopApp {
-    pub(super) fn render_dock(
+    pub(super) fn jump_to_latest(
         &self,
         p: &OpsPalette,
-        width: f32,
+        lang: Language,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let id = self.chat.current_session?;
-        let l = self.lang();
-        let plan = self
-            .chat
-            .current_active()
-            .and_then(|r| {
-                self.chat
-                    .messages
-                    .last()
-                    .filter(|m| m.id == r.message_id && m.streaming)
+    ) -> gpui::Div {
+        let state = Jump::state(
+            self.chat.active_in_current(),
+            self.stopping_reply(),
+            self.pending_approval(),
+            self.pending_question().is_some(),
+        );
+        let label = state.label(lang);
+        let progress = (state == Jump::Running)
+            .then(|| {
+                let current = self.chat.current_active()?;
+                let cache = self.render_messages.borrow();
+                let message = cache.last().filter(|m| m.id == current.message_id)?;
+                plan::active_summary(message.plan.as_ref()?)
             })
-            .and_then(|m| plan::read(&m.steps));
-        let pending = self.workspace.pending.get(&id);
-        let queue = pending.map_or(0, |q| q.len());
-        let review = pending.map_or(0, |q| q.iter().filter(|item| item.needs_review()).count());
-        let changes = self.changed_file_count();
-        let mut tabs = Vec::new();
-        if queue > 0 {
-            tabs.push((
-                Dock::Queue,
-                format!("{} {queue}", l.pick("发送队列", "Queue")),
-            ));
-        }
-        if let Some(plan) = &plan {
-            tabs.push((
-                Dock::Plan,
-                format!(
-                    "{} {}/{}",
-                    l.pick("任务列表", "Plan"),
-                    completed(plan),
-                    plan.phases.len()
-                ),
-            ));
-        }
-        if changes > 0 {
-            tabs.push((
-                Dock::Changes,
-                format!("{} {changes}", l.pick("变更文件", "Changes")),
-            ));
-        }
-        let default = tabs.first()?.0;
-        let (selected, open) = self
-            .workspace
-            .dock
-            .get(&id)
-            .copied()
-            .filter(|(tab, _)| tabs.iter().any(|(t, _)| t == tab))
-            .unwrap_or((default, default == Dock::Queue));
-        let mut bar = div()
+            .flatten()
+            .filter(|(done, total, _)| done < total)
+            .map(|(done, total, title)| format!("{label} · {done}/{total} · {title}"));
+        let attention = matches!(state, Jump::Review | Jump::Question);
+        let ink = match state {
+            Jump::Review | Jump::Question => p.warning,
+            Jump::Running => p.accent,
+            Jump::Stopping => p.fg_muted,
+            Jump::Latest => p.fg,
+        };
+        let hover = p.surface2;
+        let jump = div()
+            .id("scroll-to-bottom")
+            .role(gpui::Role::Button)
+            .occlude()
+            .aria_label(label)
+            .tooltip(crate::gpui_chrome::hint(
+                p,
+                progress.as_deref().unwrap_or(label),
+            ))
+            .relative()
             .flex()
-            .flex_wrap()
             .items_center()
-            .gap(px(3.))
-            .px(px(5.))
-            .py(px(4.));
-        for (tab, title) in tabs {
-            let here = tab == selected;
-            bar = bar.child(
-                button(
-                    p,
-                    if here && open {
-                        ButtonKind::Secondary
-                    } else {
-                        ButtonKind::Ghost
-                    },
-                )
-                .id(format!("dock-{tab:?}"))
-                .text_size(p.text(12.5))
-                .py(px(5.))
-                .when(here, |b| {
-                    b.child(if open { Icon::Down } else { Icon::Up }.tinted(12., p.fg_muted))
-                })
-                .child(title)
-                .when(tab == Dock::Queue && review > 0, |d| {
-                    d.child(
-                        div()
-                            .text_color(p.warning)
-                            .text_size(p.text(11.5))
-                            .child(format!("{} {review}", l.pick("待处理", "Review"))),
-                    )
-                })
-                .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
-                    if a.chat.current_session == Some(id) {
-                        a.workspace.dock.insert(id, (tab, !here || !open));
-                        cx.notify();
-                    }
-                })),
-            );
-        }
-        let mut panel = div()
+            .justify_center()
+            .size(px(34.))
+            .rounded_full()
+            .border_1()
+            .border_color(if attention {
+                p.warning.opacity(0.5)
+            } else {
+                p.hairline
+            })
+            .bg(p.content)
+            .shadow_md()
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .child(if matches!(state, Jump::Running | Jump::Stopping) {
+                bouncing_dots(ink, cx.reduce_motion()).into_any_element()
+            } else {
+                Icon::ArrowDown.tinted(16., ink).into_any_element()
+            })
+            .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                a.follow_output();
+                cx.notify()
+            }));
+        div()
+            .absolute()
+            .bottom(px(12.))
+            .left(px(0.))
             .w_full()
             .flex()
-            .flex_col()
-            .rounded(px(12.))
-            .mb(px(5.))
-            .border_1()
-            .border_color(p.hairline)
-            .bg(p.fg.opacity(0.02))
-            .text_color(p.fg_muted)
-            .text_size(p.text(12.5))
-            .child(bar);
-        if open {
-            match selected {
-                Dock::Queue => panel = panel.child(self.pending_bar(p, width, cx)?),
-                Dock::Plan => {
-                    let mut goals = div()
-                        .id("active-goals")
-                        .max_h(px(158.))
-                        .overflow_y_scroll()
-                        .px(px(12.))
-                        .pb(px(6.));
-                    for phase in &plan?.phases {
-                        goals =
-                            goals.child(plan::line(p, l, phase.status, &phase.title, false, true));
-                        for check in &phase.checks {
-                            goals = goals.child(plan::line(
-                                p,
-                                l,
-                                check.status,
-                                &check.title,
-                                true,
-                                true,
-                            ));
-                        }
-                    }
-                    panel = panel.child(goals);
-                }
-                Dock::Changes => {
-                    panel = panel.child(
-                        div()
-                            .id("draft-changes")
-                            .max_h(px(158.))
-                            .overflow_y_scroll()
-                            .px(px(12.))
-                            .child(self.render_changes(cx))
-                            .child(
-                                button(p, ButtonKind::Ghost)
-                                    .id("show-all-changes")
-                                    .child(l.pick("在右侧查看", "Open in panel"))
-                                    .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
-                                        a.show_inspector(crate::gpui_app::AuxTab::Changes, cx)
-                                    })),
-                            ),
-                    )
-                }
-            }
-        }
-        Some(panel.into_any_element())
+            .justify_center()
+            .child(jump)
     }
+
+    pub(super) fn change_shortcut(
+        &self,
+        p: &OpsPalette,
+        lang: Language,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let count = self.changed_file_count();
+        if count == 0 {
+            return None;
+        }
+        let label = format!("{} · {count}", lang.pick("文件变更", "File changes"));
+        Some(
+            icon_button(p)
+                .id("chat-changes")
+                .size(px(28.))
+                .px(px(0.))
+                .justify_center()
+                .rounded(px(6.))
+                .tooltip(crate::gpui_chrome::hint(p, &label))
+                .aria_label(label)
+                .motion_icon(Icon::Diff, 15., p.icon())
+                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                    a.show_inspector(crate::gpui_app::AuxTab::Changes, cx)
+                }))
+                .into_any_element(),
+        )
+    }
+}
+
+#[test]
+fn jump_button_reflects_actionable_state_before_activity() {
+    assert_eq!(Jump::state(false, false, false, false), Jump::Latest);
+    assert_eq!(Jump::state(true, false, false, false), Jump::Running);
+    assert_eq!(Jump::state(true, false, true, false), Jump::Review);
+    assert_eq!(Jump::state(false, false, false, true), Jump::Question);
+    assert_eq!(Jump::state(true, true, true, false), Jump::Stopping);
 }

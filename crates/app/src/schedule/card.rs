@@ -85,7 +85,7 @@ pub(crate) fn render(
             ("需关注", p.warning)
         } else if j.enabled {
             ("已计划", p.success)
-        } else if j.updated != 0 && j.every == 0 {
+        } else if j.updated != 0 && !j.recurring() {
             ("已完成", p.success)
         } else {
             ("已暂停", p.fg_muted)
@@ -182,6 +182,10 @@ pub(crate) fn render(
             });
         let every = job.map_or(plan.every, |j| j.every / 60);
         let interval = match every {
+            _ if job.is_some_and(|j| j.cron.is_some()) => format!(
+                "Cron · {}",
+                job.and_then(|j| j.cron.as_deref()).unwrap_or_default()
+            ),
             0 => "仅一次".into(),
             n if n % 60 == 0 => format!("每 {} 小时", n / 60),
             n => format!("每 {n} 分钟"),

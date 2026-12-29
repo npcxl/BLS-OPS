@@ -222,6 +222,7 @@ impl Profile {
     }
     fn store(self, password: String) -> Result<Self> {
         if self.protected {
+            let password = crate::opskey::form_secret(password)?;
             let raw = serde_json::to_string(&(&self, &password))?;
             secrets::save_secret(&self.account(), &raw)
                 .map_err(|_| anyhow!("无法写入系统凭据库"))?;
@@ -483,6 +484,9 @@ impl DesktopApp {
                 }
                 match r {
                     Ok(p) => {
+                        if p.local_account().is_some() {
+                            a.opskey_notice("数据库密码", "Database password");
+                        }
                         a.config.ui.database_profiles.push(p);
                         a.persist_config();
                     }

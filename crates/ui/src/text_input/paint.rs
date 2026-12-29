@@ -150,14 +150,14 @@ impl Element for TextElement {
         cx: &mut App,
     ) {
         let focus_handle = self.input.read(cx).focus_handle.clone();
+        let mut bounds = bounds;
+        bounds.origin.x -= prepaint.offset;
+        bounds.size.width += prepaint.offset;
         window.handle_input(
             &focus_handle,
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
-        let mut bounds = bounds;
-        bounds.origin.x -= prepaint.offset;
-        bounds.size.width += prepaint.offset;
         if let Some(selection) = prepaint.selection.take() {
             window.paint_quad(selection);
         }

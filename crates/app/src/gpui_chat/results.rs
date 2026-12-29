@@ -2,7 +2,7 @@
 use super::*;
 use gpui::Div;
 use rust_ops_common::ids::ServerId;
-use rust_ops_ui::widgets::dot;
+use rust_ops_ui::widgets::icon_button;
 
 #[derive(Debug)]
 struct Location<'a> {
@@ -42,6 +42,16 @@ fn location(step: &AgentToolStep) -> Option<Location<'_>> {
         directory,
         step,
     })
+}
+
+fn recent_locations(steps: &[AgentToolStep]) -> Vec<Location<'_>> {
+    let mut seen = std::collections::HashSet::new();
+    steps
+        .iter()
+        .rev()
+        .filter_map(location)
+        .filter(|v| seen.insert((v.step.context.as_ref().map(|c| c.server), v.path)))
+        .collect()
 }
 
 #[derive(serde::Deserialize)]
@@ -192,7 +202,7 @@ pub(super) fn database_detail(step: &AgentToolStep, p: &OpsPalette, l: Language)
 }
 
 impl timeline::Timeline<'_> {
-    fn result_frame(&self, icon: Icon, title: &str, detail: String) -> Div {
+    pub(super) fn result_frame(&self, icon: Icon, title: &str, detail: String) -> Div {
         let p = self.p;
         div()
             .w_full()
@@ -244,7 +254,7 @@ impl timeline::Timeline<'_> {
                     ),
             )
     }
-    fn result_row(&self) -> Div {
+    pub(super) fn result_row(&self) -> Div {
         let p = self.p;
         div()
             .w_full()
@@ -257,7 +267,11 @@ impl timeline::Timeline<'_> {
             .px(px(12.))
             .py(px(7.))
     }
-    fn details_link(&self, step: &AgentToolStep, label: &'static str) -> impl IntoElement {
+    pub(super) fn details_link(
+        &self,
+        step: &AgentToolStep,
+        label: &'static str,
+    ) -> impl IntoElement {
         let owner = self.owner.clone();
         let id = self.message.id;
         let key = step.step_id;
@@ -280,32 +294,53 @@ impl timeline::Timeline<'_> {
             .iter()
             .filter(|s| s.status == AgentToolStatus::Succeeded)
             .count();
-        let mut card = self.result_frame(
-            Icon::Tasks,
-            l.pick("并行检查", "Parallel checks"),
-            format!("{passed}/{} {}", steps.len(), l.pick("成功", "passed")),
-        );
-        card = card.child(div().flex().gap(px(3.)).px(px(12.)).pb(px(9.)).children(
-            steps.iter().map(|s| {
-                let (color, _) = timeline::status(s, self.message.streaming, false, p, l);
-                div().flex_1().h(px(3.)).rounded_full().bg(color)
-            }),
-        ));
+        let active =
+            self.message.streaming && steps.iter().any(|s| s.status == AgentToolStatus::Running);
+        let progress = if active {
+            let done = steps
+                .iter()
+                .filter(|s| s.status != AgentToolStatus::Running)
+                .count();
+            format!("{done}/{} {}", steps.len(), l.pick("已结束", "finished"))
+        } else {
+            format!("{passed}/{} {}", steps.len(), l.pick("成功", "passed"))
+        };
+        // Use the permission captured at send time, never the current selector.
+        let title = match self.sent_mode() {
+            Some(rust_ops_agent::PermissionMode::Full) => l.pick(
+                "并行检查 · 主任务完全访问",
+                "Parallel checks · Main task has full access",
+            ),
+            Some(rust_ops_agent::PermissionMode::Ask) => l.pick(
+                "并行检查 · 主任务按需确认",
+                "Parallel checks · Main task asks before changes",
+            ),
+            _ => l.pick("并行检查", "Parallel checks"),
+        };
+        let mut card = self.result_frame(Icon::Tasks, title, progress);
         for step in steps {
+            let running = self.message.streaming && step.status == AgentToolStatus::Running;
+            let succeeded = step.status == AgentToolStatus::Succeeded;
             let (color, status) = timeline::status(step, self.message.streaming, false, p, l);
-            card = card.child(
-                self.result_row()
-                    .child(dot(color))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(step.summary.clone()),
-                    )
-                    .child(div().text_color(color).child(status))
-                    .child(self.details_link(step, "")),
+            let indicator = if running {
+                timeline::activity_ring(14., p.ai, self.reduce).into_any_element()
+            } else if succeeded {
+                Icon::Check.tinted(12., p.fg_muted).into_any_element()
+            } else {
+                Icon::Info.tinted(13., color).into_any_element()
+            };
+            let mut row = self.result_row().child(indicator).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(if succeeded { p.fg_muted } else { p.fg })
+                    .child(step.summary.clone()),
             );
+            if !succeeded {
+                row = row.child(div().text_size(px(11.)).text_color(color).child(status));
+            }
+            card = card.child(row.child(self.details_link(step, "")));
         }
         card
     }
@@ -313,20 +348,24 @@ impl timeline::Timeline<'_> {
     fn file_result(&self, steps: &[AgentToolStep]) -> Option<Div> {
         let l = self.lang;
         let p = self.p;
-        let mut seen = std::collections::HashSet::new();
-        let paths = steps
-            .iter()
-            .rev()
-            .filter_map(location)
-            .filter(|v| seen.insert(v.path))
-            .collect::<Vec<_>>();
+        let paths = recent_locations(steps);
         let latest = paths.first()?;
-        let mut card = self.result_frame(
-            Icon::FolderOpen,
-            l.pick("文件与目录", "Files and folders"),
-            format!("{} {}", paths.len(), l.pick("项", "items")),
-        );
-        for item in paths.iter().take(3).rev() {
+        let key = steps.first()?.step_id;
+        let expanded = self.app.workspace.expanded_files.contains(&key);
+        let mut list = div()
+            .id(format!("read-paths-{key}"))
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .text_size(p.text(12.))
+            .max_h(px(204. * p.scale))
+            .overflow_y_scroll();
+        for item in paths
+            .iter()
+            .take(if expanded { paths.len() } else { 3 })
+            .rev()
+        {
             let key = item.step.step_id;
             let name = item
                 .path
@@ -351,76 +390,148 @@ impl timeline::Timeline<'_> {
                     .as_ref()
                     .is_some_and(|c| c.server == *server)
             });
-            let mut row = self
-                .result_row()
+            let label = l.pick("复制路径", "Copy path");
+            let mut row = div()
+                .id(format!("path-{key}"))
+                .w_full()
+                .min_w_0()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(6.))
+                .h(px(29. * p.scale))
+                .rounded(px(5.))
+                .hover(|s| s.bg(p.hover))
                 .child(if item.directory {
-                    Icon::Folder.symbol(16., p.fg_muted).into_any_element()
+                    Icon::Folder
+                        .tinted(15., gpui::rgb(0xdba225))
+                        .into_any_element()
                 } else {
-                    crate::file_icons::file(name, 16. * p.scale, p.fg_muted)
-                })
+                    crate::file_icons::file(name, 15. * p.scale, p.fg_muted)
+                });
+            let mut entry = div()
+                .id(format!("reveal-location-{key}"))
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .tooltip(crate::gpui_chrome::hint(p, item.path))
                 .child(
+                    div()
+                        .min_w_0()
+                        .max_w(gpui::relative(0.62))
+                        .text_color(p.fg)
+                        .child(crate::file_icons::filename(name)),
+                );
+            if let Some((parent, _)) = item.path.trim_end_matches('/').rsplit_once('/') {
+                entry = entry.child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .truncate()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(name.to_owned()),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(p.text(11.5))
-                                .text_color(p.fg_muted)
-                                .child(copy.clone()),
-                        ),
-                )
-                .child(div().text_color(p.fg_muted).child(info))
-                .child(
-                    button(p, ButtonKind::Ghost)
-                        .id(format!("copy-location-{key}"))
-                        .aria_label(l.pick("复制路径", "Copy path"))
-                        .child(Icon::Copy.symbol(14., p.fg_muted))
-                        .on_click(move |_: &ClickEvent, _, cx: &mut App| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
-                        }),
+                        .truncate()
+                        .text_size(p.text(11.))
+                        .text_color(p.fg_subtle)
+                        .child(if parent.is_empty() { "/" } else { parent }.to_owned()),
                 );
+            }
             if let Some(target) = target {
                 let path = item.path.to_owned();
                 let owner = self.owner.clone();
-                row = row.child(
-                    button(p, ButtonKind::Ghost)
-                        .id(format!("reveal-location-{key}"))
-                        .child(l.pick("定位", "Locate"))
-                        .child(Icon::Next.symbol(12., p.accent))
+                entry = entry
+                    .cursor_pointer()
+                    .role(gpui::Role::Button)
+                    .aria_label(format!(
+                        "{} {path}",
+                        l.pick("在远程文件中定位", "Reveal in Remote Files")
+                    ))
+                    .on_click(move |_: &ClickEvent, _, cx: &mut App| {
+                        let _ = owner.update(cx, |a, cx| {
+                            if a.file_target() == Some(target) {
+                                a.reveal_reply_path(&path, cx)
+                            }
+                        });
+                    });
+            }
+            row = row
+                .child(entry)
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(p.text(11.))
+                        .text_color(p.fg_muted)
+                        .child(info),
+                )
+                .child(
+                    icon_button(p)
+                        .id(format!("copy-location-{key}"))
+                        .size(px(23.))
+                        .p(px(0.))
+                        .justify_center()
+                        .aria_label(label)
+                        .tooltip(crate::gpui_chrome::hint(p, label))
+                        .child(Icon::Copy.tinted(12., p.fg_muted))
                         .on_click(move |_: &ClickEvent, _, cx: &mut App| {
-                            let _ = owner.update(cx, |a, cx| {
-                                if a.file_target() == Some(target) {
-                                    a.reveal_reply_path(&path, cx)
-                                }
-                            });
+                            cx.stop_propagation();
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
                         }),
                 );
-            }
-            card = card.child(row);
+            list = list.child(row);
         }
+        let mut group = div()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(list);
         if paths.len() > 3 {
-            card = card.child(
-                self.result_row()
+            let owner = self.owner.clone();
+            let message = self.message.id;
+            let text = if expanded {
+                l.pick("收起", "Show less").to_owned()
+            } else {
+                format!("{} {}", l.pick("展开全部", "Show all"), paths.len())
+            };
+            group = group.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .min_w_0()
                     .child(
-                        div()
-                            .flex_1()
+                        button(p, ButtonKind::Ghost)
+                            .id(format!("toggle-paths-{key}"))
+                            .h(px(24.))
+                            .py(px(0.))
+                            .px(px(6.))
+                            .text_size(p.text(11.5))
                             .text_color(p.fg_muted)
-                            .child(l.pick("仅显示最近 3 项", "Showing the latest 3")),
+                            .child(
+                                if expanded { Icon::Up } else { Icon::Down }
+                                    .tinted(11., p.fg_muted),
+                            )
+                            .child(text)
+                            .on_click(move |_: &ClickEvent, window, cx: &mut App| {
+                                let _ = owner.update(cx, |app, cx| {
+                                    let Some(index) =
+                                        app.chat.messages.iter().position(|m| m.id == message)
+                                    else {
+                                        return;
+                                    };
+                                    if !app.workspace.expanded_files.remove(&key) {
+                                        app.workspace.expanded_files.insert(key);
+                                    }
+                                    app.resize_disclosure(index, window, cx);
+                                    cx.notify();
+                                });
+                            }),
                     )
                     .child(self.details_link(latest.step, l.pick("执行记录", "Operations"))),
             );
         }
-        Some(card)
+        Some(group)
     }
 
     fn db_result(&self, step: &AgentToolStep, data: Table) -> Div {
@@ -475,8 +586,18 @@ impl timeline::Timeline<'_> {
         &self,
         range: std::ops::Range<usize>,
         latest: &ResultIndex,
+        deployment: bool,
     ) -> Option<Div> {
         let steps = &self.message.steps[range.clone()];
+        if deployment
+            && !self
+                .app
+                .workspace
+                .expanded_steps
+                .contains(&steps.first()?.step_id)
+        {
+            return None;
+        }
         if let Some(index) = latest.database.filter(|i| range.contains(i)) {
             let step = &self.message.steps[index];
             return Some(self.db_result(step, table(step)?));
@@ -507,11 +628,11 @@ impl timeline::Timeline<'_> {
             )
             .child(
                 self.result_row()
-                    .child(dot(if host.connected {
-                        p.success
+                    .child(if host.connected {
+                        Icon::Check.tinted(14., p.success)
                     } else {
-                        p.fg_muted
-                    }))
+                        Icon::Plug.tinted(14., p.fg_muted)
+                    })
                     .child(l.pick(
                         if host.connected {
                             "采集时已连接"
@@ -545,6 +666,7 @@ mod tests {
     fn step(tool: &str, output: &str) -> AgentToolStep {
         AgentToolStep {
             context: Some(StepContext {
+                deployment: None,
                 skill_id: None,
                 server: ServerId::new(),
                 batch: 0,
@@ -578,6 +700,19 @@ mod tests {
             0
         );
     }
+    #[test]
+    fn directory_rows_keep_the_latest_result_for_each_server_and_path() {
+        let first = step("list_dir", "目录: /opt/app\n条目数: 1");
+        let other_host = step("list_dir", "目录: /opt/app\n条目数: 4");
+        let mut last = step("list_dir", "目录: /opt/app\n条目数: 8");
+        last.context = first.context.clone();
+        let steps = [first, other_host, last];
+        let recent = recent_locations(&steps);
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].amount, 8);
+        assert_eq!(recent[1].amount, 4);
+    }
+
     #[test]
     fn database_uses_only_consistent_typed_rows() {
         let mut s = step(

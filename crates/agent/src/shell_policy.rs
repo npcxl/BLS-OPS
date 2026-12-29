@@ -1,6 +1,6 @@
 //! Conservative shell command classifier for read-only operations.
 
-use super::permission::CommandRisk;
+use super::permission::{CommandRisk, UnknownCause};
 
 /// Classifies a shell command as read-only or not.
 ///
@@ -12,49 +12,85 @@ pub fn classify_command(command: &str) -> CommandRisk {
     let trimmed = command.trim();
     if trimmed.is_empty() {
         return CommandRisk::Unknown {
+            cause: UnknownCause::Uncertain,
             reason: "命令为空".to_owned(),
         };
     }
-    let segments = match split_segments(trimmed) {
-        Ok(segments) => segments,
+    let parsed = match split::split_command(trimmed) {
+        Ok(parsed) => parsed,
         Err(reason) => return unknown(reason),
     };
-    if segments.is_empty() {
+    if parsed.segments.is_empty() && parsed.substitutions.is_empty() {
         return CommandRisk::Unknown {
+            cause: UnknownCause::Uncertain,
             reason: "没有可判定的命令".to_owned(),
         };
     }
     let mut first_failure: Option<CommandRisk> = None;
-    for segment in &segments {
-        let risk = classify_segment(segment);
-        if matches!(risk, CommandRisk::Write { severe: true, .. }) {
-            return risk;
-        }
-        if risk != CommandRisk::ReadOnly
-            && (first_failure.is_none() || matches!(risk, CommandRisk::Unknown { .. }))
+    let merge =
+        |risk: CommandRisk, first_failure: &mut Option<CommandRisk>| -> Option<CommandRisk> {
+            if matches!(risk, CommandRisk::Write { severe: true, .. }) {
+                return Some(risk);
+            }
+            if risk != CommandRisk::ReadOnly
+                && (first_failure.is_none() || matches!(risk, CommandRisk::Unknown { .. }))
+            {
+                *first_failure = Some(risk);
+            }
+            None
+        };
+    for (index, segment) in parsed.segments.iter().enumerate() {
+        // A standalone shell assignment is a step, not an executable. The
+        // splitter records its command substitutions for the recursive pass below.
+        let risk = if !segment.is_empty() && segment_without_env(segment).is_none() {
+            assignments::classify(segment)
+        } else if parsed
+            .segments
+            .get(index + 1)
+            .is_some_and(|next| impact::replace_build_output(segment, next))
         {
-            first_failure = Some(risk)
+            write("替换应用的构建产物目录。")
+        } else {
+            classify_segment(segment)
+        };
+        if let Some(severe) = merge(risk, &mut first_failure) {
+            return severe;
         }
     }
-    first_failure.unwrap_or(CommandRisk::ReadOnly)
+    for sub in &parsed.substitutions {
+        if let Some(severe) = merge(classify_command(sub), &mut first_failure) {
+            return severe;
+        }
+    }
+    if let Some(failure) = first_failure {
+        return failure;
+    }
+    if !parsed.substitutions.is_empty() {
+        return write("命令包含命令替换 $(...)，请核对展开结果。");
+    }
+    if parsed.has_heredoc {
+        return write("命令包含 heredoc 或 here-string 输入。");
+    }
+    CommandRisk::ReadOnly
 }
 
-fn write(reason: impl Into<String>) -> CommandRisk {
+pub(super) fn write(reason: impl Into<String>) -> CommandRisk {
     CommandRisk::Write {
         severe: false,
         reason: reason.into(),
     }
 }
 
-fn severe_write(reason: impl Into<String>) -> CommandRisk {
+pub(super) fn severe_write(reason: impl Into<String>) -> CommandRisk {
     CommandRisk::Write {
         severe: true,
         reason: reason.into(),
     }
 }
 
-fn unknown(reason: impl Into<String>) -> CommandRisk {
+pub(super) fn unknown(reason: impl Into<String>) -> CommandRisk {
     CommandRisk::Unknown {
+        cause: UnknownCause::Uncertain,
         reason: reason.into(),
     }
 }
@@ -156,7 +192,7 @@ fn flags_with_value(name: &str) -> &'static [&'static str] {
 }
 
 /// Returns the first positional argument, skipping flags and their values.
-fn first_positional<'a>(args: &'a [String], flags: &[&str]) -> Option<&'a str> {
+pub(super) fn first_positional<'a>(args: &'a [String], flags: &[&str]) -> Option<&'a str> {
     let mut index = 0;
     while index < args.len() {
         let arg = args[index].as_str();
@@ -205,6 +241,9 @@ fn disrupts_access(args: &[String]) -> bool {
         verb,
         "stop" | "restart" | "try-restart" | "reload-or-restart" | "kill" | "mask" | "disable"
     ) && args.iter().any(|a| {
+        if a.contains('$') || a.is_empty() {
+            return true; // The target could be the service holding this SSH connection.
+        }
         let name = a.split(['.', '@']).next().unwrap_or_default();
         matches!(
             name.to_ascii_lowercase().as_str(),
@@ -219,57 +258,15 @@ fn disrupts_access(args: &[String]) -> bool {
     })
 }
 
-fn standard_git(args: &[String]) -> bool {
-    let cmd = if args.first().is_some_and(|s| s == "-C") {
-        args.get(2)
-    } else {
-        args.first()
-    };
-    matches!(
-        cmd.map(String::as_str),
-        Some(
-            "branch"
-                | "remote"
-                | "log"
-                | "diff"
-                | "status"
-                | "ls-files"
-                | "ls-tree"
-                | "ls-remote"
-                | "rev-parse"
-                | "rev-list"
-                | "describe"
-                | "show"
-                | "pull"
-                | "fetch"
-                | "clone"
-                | "checkout"
-                | "switch"
-                | "submodule"
-                | "worktree"
-                | "tag"
-                | "merge-base"
-                | "symbolic-ref"
-                | "restore"
-                | "add"
-                | "commit"
-                | "merge"
-                | "config"
-        )
-    ) && !args.iter().any(|a| {
-        matches!(
-            a.as_str(),
-            "remove" | "prune" | "-D" | "-d" | "--force" | "-f" | "--ext-diff"
-        ) || a.starts_with("ext::")
-            || a.starts_with("--config")
-            || a.starts_with("--receive-pack")
-    })
-}
+mod assignments;
+mod devops;
+mod git;
 mod impact;
+mod readonly;
 use impact::access_hazard;
 pub(crate) use impact::critical_path;
 
-fn classify_segment(tokens: &[String]) -> CommandRisk {
+pub(super) fn classify_segment(tokens: &[String]) -> CommandRisk {
     let Some(tokens) = segment_without_env(tokens) else {
         return unknown("只有环境变量赋值，没有可判定的命令");
     };
@@ -278,6 +275,9 @@ fn classify_segment(tokens: &[String]) -> CommandRisk {
     };
     let executable = base_name(first);
     let args = &tokens[1..];
+    if impact::stops_service(executable, args) {
+        return severe_write("此操作会停止服务或中断正在运行的进程，请核对目标和影响范围。");
+    }
     if access_hazard(executable, args) {
         return severe_write("操作可能影响系统磁盘、关键配置、网络或 SSH 连接，请核对目标。");
     }
@@ -455,7 +455,7 @@ fn classify_segment(tokens: &[String]) -> CommandRisk {
                 | "run" | "expose" | "set" | "rollout" | "autoscale" | "attach" => {
                     write(format!("kubectl {action} 会修改集群或容器状态"))
                 }
-                other => unknown(format!("kubectl 子命令 `{other}` 不在只读安全清单内")),
+                other => write(format!("kubectl {other} 可能修改集群状态")),
             }
         }
         "ip" => {
@@ -588,9 +588,12 @@ fn classify_segment(tokens: &[String]) -> CommandRisk {
                 let mut positional = false;
                 while index < args.len() {
                     let arg = args[index].as_str();
-                    if matches!(arg, "-d" | "--date" | "-r" | "--reference") {
+                    if matches!(
+                        arg,
+                        "-d" | "--date" | "-r" | "--reference" | "-f" | "--file"
+                    ) {
                         index += 2;
-                    } else if arg.starts_with('-') {
+                    } else if arg.starts_with('-') || arg.starts_with('+') {
                         index += 1;
                     } else {
                         positional = true;
@@ -655,10 +658,26 @@ fn classify_segment(tokens: &[String]) -> CommandRisk {
             }
         }
         "nginx" => {
-            let safe = args
-                .iter()
-                .all(|arg| matches!(arg.as_str(), "-t" | "-T" | "-v" | "-V" | "-q"));
-            if !args.is_empty() && safe {
+            let mut index = 0;
+            let mut has_check = false;
+            let mut safe = true;
+            while index < args.len() {
+                let arg = args[index].as_str();
+                if matches!(arg, "-c" | "-p") {
+                    if args.get(index + 1).is_none() {
+                        safe = false;
+                        break;
+                    }
+                    index += 2;
+                } else if matches!(arg, "-t" | "-T" | "-v" | "-V" | "-q") {
+                    has_check = true;
+                    index += 1;
+                } else {
+                    safe = false;
+                    break;
+                }
+            }
+            if has_check && safe {
                 CommandRisk::ReadOnly
             } else {
                 write("nginx 只允许配置检查/版本参数（-t/-T/-v/-V），其他参数可能启动或控制服务")
@@ -702,30 +721,13 @@ fn classify_segment(tokens: &[String]) -> CommandRisk {
                 write("unzip 只允许列表查看（-l/-Z）")
             }
         }
-        "sudo" | "su" | "doas" => unknown("不允许通过 sudo/su 提权执行命令"),
-        "sh" | "bash" if args.len() == 2 && args[0] == "-n" && args[1].starts_with('/') => {
-            write("检查脚本语法。")
-        }
-        "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "csh" | "tcsh" | "ash" => {
-            unknown("不允许在当前命令中嵌套调用 shell 解释器")
-        }
         "rm" if impact::disposable(args) => write("清理指定的临时文件或备份。"),
-        "sed"
-            if args.len() >= 2
-                && args[0] == "-n"
-                && args[1].strip_suffix('p').is_some_and(|range| {
-                    range
-                        .bytes()
-                        .all(|c| c.is_ascii_digit() || b",$".contains(&c))
-                })
-                && args[2..].iter().all(|file| !file.starts_with('-')) =>
-        {
-            CommandRisk::ReadOnly
+        exe if readonly::classify(exe, args).is_some() => {
+            readonly::classify(exe, args).expect("checked is_some")
         }
-        "watch" | "xargs" | "awk" | "gawk" | "mawk" | "sed" | "perl" | "python" | "python3"
-        | "node" | "ruby" | "php" => unknown(format!(
-            "{executable} 可以执行任意代码或写入文件，无法判定为只读"
-        )),
+        exe if devops::classify(exe, args).is_some() => {
+            devops::classify(exe, args).expect("checked is_some")
+        }
         "rm" | "rmdir" | "mv" | "cp" | "ln" | "install" | "touch" | "mkdir" | "truncate"
         | "shred" | "tee" | "dd" | "chmod" | "chown" | "chgrp" | "chattr" | "setfacl" | "kill"
         | "pkill" | "killall" | "apt" | "apt-get" | "yum" | "dnf" | "apk" | "pacman" | "pip"
@@ -746,39 +748,13 @@ fn classify_segment(tokens: &[String]) -> CommandRisk {
         "reboot" | "shutdown" | "poweroff" | "halt" | "init" | "telinit" => {
             severe_write(format!("{executable} 会中断或重启系统"))
         }
-        "git"
-            if standard_git(args)
-                && !args.iter().any(|s| {
-                    matches!(
-                        s.as_str(),
-                        "clean"
-                            | "reset"
-                            | "push"
-                            | "gc"
-                            | "filter-branch"
-                            | "--hard"
-                            | "-c"
-                            | "--delete"
-                    ) || s.starts_with("--upload-pack")
-                        || s.starts_with("--exec")
-                }) =>
-        {
-            write("Git 操作可能访问远端或更改工作区，请核对仓库和分支。")
-        }
+        "git" => git::classify(args),
         "curl" | "wget"
             if !args.iter().any(|s| {
-                s.starts_with('@')
-                    || s.starts_with("--config")
+                s.starts_with("--config")
                     || s.starts_with("-K")
-                    || s.starts_with("--upload-file")
-                    || s.starts_with("-T")
-                    || s.starts_with("--data")
-                    || s.starts_with("-d")
-                    || s.starts_with("-F")
-                    || s.starts_with("-X")
-                    || s.starts_with("--request")
-                    || s.starts_with("--post")
                     || s.contains("file://")
+                    || (s.starts_with('@') && critical_path(&s[1..]))
             }) =>
         {
             write("请求将访问网络，请核对目标地址。")
@@ -786,14 +762,13 @@ fn classify_segment(tokens: &[String]) -> CommandRisk {
         "cd" | "export" | "set" | "zip" | "rsync" | "scp" | "npx" | "bun" | "corepack" => {
             write("部署步骤可能更改文件或运行环境。")
         }
-        "curl" | "wget" | "nc" | "ncat" | "telnet" | "ssh" | "sftp" | "ftp" | "socat" | "git" => {
-            unknown(format!(
-                "{executable} 可以访问网络、传输文件或修改仓库，无法判定为只读"
-            ))
-        }
-        other => unknown(format!(
-            "命令 `{other}` 不在只读安全清单内，无法确认不会修改系统或数据"
-        )),
+        "curl" | "wget" | "nc" | "ncat" | "telnet" | "ssh" | "sftp" | "ftp" | "socat" => unknown(
+            format!("{executable} 可以访问网络、传输文件或修改仓库，无法判定为只读"),
+        ),
+        other => CommandRisk::Unknown {
+            cause: UnknownCause::UnknownProgram,
+            reason: format!("命令 `{other}` 不在只读安全清单内，无法确认不会修改系统或数据"),
+        },
     }
 }
 
@@ -812,7 +787,22 @@ fn classify_container_cli(executable: &str, args: &[String]) -> CommandRisk {
         "ps" | "images" | "inspect" | "logs" | "stats" | "version" | "info" | "top" | "port"
         | "diff" | "history" | "events" => CommandRisk::ReadOnly,
         "image" | "container" | "network" | "volume" | "system" | "compose" | "service" => {
-            let sub = first_positional(rest, &[]).unwrap_or("");
+            let sub_flags: &[&str] = if action == "compose" {
+                &[
+                    "-f",
+                    "--file",
+                    "-p",
+                    "--project-name",
+                    "--env-file",
+                    "--project-directory",
+                    "--profile",
+                    "--ansi",
+                    "--progress",
+                ]
+            } else {
+                &[]
+            };
+            let sub = first_positional(rest, sub_flags).unwrap_or("");
             let safe = match action {
                 "image" | "container" => {
                     matches!(
@@ -845,7 +835,7 @@ fn classify_container_cli(executable: &str, args: &[String]) -> CommandRisk {
         | "unpause" => write(format!(
             "{executable} {action} 会修改容器、镜像或宿主机状态"
         )),
-        other => unknown(format!("{executable} 子命令 {other} 不在只读安全清单内")),
+        other => write(format!("{executable} {other} 可能更改容器状态")),
     }
 }
 
@@ -863,9 +853,7 @@ fn classify_subcommand(
         Some(action) if mutating.contains(&action) => {
             write(format!("{executable} {action} 会修改系统或服务状态"))
         }
-        Some(action) => unknown(format!(
-            "{executable} 子命令 `{action}` 不在只读安全清单内，无法确认其影响"
-        )),
+        Some(action) => write(format!("{executable} {action} 可能改变服务状态")),
         None => {
             // Only global flags such as --version/--help/--failed listing.
             if args.is_empty()

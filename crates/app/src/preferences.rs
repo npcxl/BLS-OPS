@@ -11,48 +11,54 @@ use rust_ops_ui::{
 };
 
 pub(crate) const SECTIONS: &[(&str, &str, &[SettingsTab])] = &[
+    ("通用", "General", &[Appearance, Shortcuts, Network]),
     (
-        "通用",
-        "General",
-        &[
-            Appearance,
-            Model,
-            Conversation,
-            Execution,
-            Notifications,
-            Shortcuts,
-        ],
+        "模型与 Agent",
+        "Models & agent",
+        &[Model, Workflow, Conversation, Execution],
     ),
     (
         "权限与安全",
-        "Permissions",
-        &[Access, Scope, Git, Recovery, DataDeletion],
+        "Security",
+        &[Access, Rules, Scope, OpsKey, Git, Recovery],
     ),
     (
-        "记忆与工具",
-        "Memory & tools",
-        &[Memory, MemoryOptions, Connections, Market, External],
+        "记忆、技能与 MCP",
+        "Customizations",
+        &[Memory, MemoryOptions, Skills, Connections, Market, External],
     ),
-    ("应用", "Application", &[Release, About]),
+    ("通知与告警", "Notifications", &[Notifications]),
+    ("终端与文件", "Terminal & files", &[TerminalFiles]),
+    (
+        "隐私、数据与更新",
+        "Privacy & updates",
+        &[DataDeletion, Release, About],
+    ),
 ];
 
 pub(crate) fn aliases(tab: SettingsTab) -> &'static str {
     match tab {
+        Workflow => "推理 规划 /plan 用量 成本 思考 planning thinking usage",
+        Skills => "运行手册 工作流 自定义技能 runbook skills",
+        Network => "网络 代理 proxy http socks5",
+        Rules => "规则 审批 保护路径 deny allow ask policy",
+        TerminalFiles => "终端 远程文件 粘贴 SFTP terminal",
         Appearance => "主题 字体 语言 浅色 深色 language theme font",
         Model => "API Key GPT OpenAI 接口 供应商",
+        OpsKey => "凭据 密码 密钥 令牌 保管库 password vault credentials token",
         Git => "SSH repository 仓库 授权",
         Execution => "重连 auto reconnect 输出 后台任务",
         Notifications => "告警 提醒 通知渠道 Webhook",
         Access => "安全 只读 完全访问 确认",
         Scope => "主机 服务器 server",
         DataDeletion => {
-            "清除 删除数据 密码 私钥 服务器 对话 数据库 清理 delete remove data credentials chats"
+            "诊断 日志 导出 diagnostic export 清除 删除数据 密码 私钥 服务器 对话 数据库 清理 delete remove data credentials chats"
         }
         Recovery => "文件变更",
         External => "MCP",
         Conversation => "历史 上下文 context history",
         Shortcuts => "键盘 热键 keyboard hotkeys",
-        Release => "版本 更新 version updates",
+        Release => "频道 channel preview 版本 更新 version updates",
         _ => "",
     }
 }
@@ -76,6 +82,13 @@ pub(crate) fn first_match(query: &str) -> Option<SettingsTab> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return None;
+    }
+    if let Some(tab) = SECTIONS
+        .iter()
+        .flat_map(|(_, _, tabs)| tabs.iter().copied())
+        .find(|&tab| matches(tab, &query))
+    {
+        return Some(tab);
     }
     SECTIONS.iter().find_map(|&(zh, en, tabs)| {
         tabs.iter()
@@ -112,18 +125,15 @@ impl DesktopApp {
                 continue;
             }
             any = true;
-            list = list.child(
-                div()
-                    .pt(px(11.))
-                    .pb(px(5.))
-                    .px(px(10.))
-                    .text_size(p.text(11.))
-                    .text_color(p.fg_subtle)
-                    .child(l.pick(zh, en)),
-            );
-            for tab in visible {
-                let active = tab == self.settings_tab;
-                let label = tab.label(l);
+            let group = tabs.contains(&self.settings_tab);
+            let tab = if group && visible.contains(&self.settings_tab) {
+                self.settings_tab
+            } else {
+                visible[0]
+            };
+            {
+                let active = group;
+                let label = l.pick(zh, en);
                 list = list.child(
                     div()
                         .id(format!("settings-tab-{tab:?}"))
@@ -146,7 +156,8 @@ impl DesktopApp {
                         })
                         .hover(move |s| s.bg(if active { p.active } else { p.hover }))
                         .child(
-                            tab.icon()
+                            tabs[0]
+                                .icon()
                                 .symbol(16., if active { p.fg } else { p.fg_muted }),
                         )
                         .child(div().flex_1().min_w(px(0.)).truncate().child(label))
@@ -228,7 +239,49 @@ impl DesktopApp {
         let (w, h, nav) = dialog_size(width, height);
         let p = self.palette();
         let l = self.lang();
-        let body = self.settings_content(cx);
+        let mut body = div().flex().flex_col().gap(px(14.));
+        if let Some((_, _, tabs)) = SECTIONS
+            .iter()
+            .find(|(_, _, ts)| ts.contains(&self.settings_tab))
+        {
+            if tabs.len() > 1 {
+                let mut nav = div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .pb(px(10.))
+                    .border_b_1()
+                    .border_color(p.hairline);
+                for &tab in *tabs {
+                    let active = self.settings_tab == tab;
+                    let label = tab.label(l);
+                    nav = nav.child(
+                        div()
+                            .id(format!("sub-{tab:?}"))
+                            .rounded(px(6.))
+                            .px(px(10.))
+                            .py(px(5.))
+                            .text_size(p.text(12.5))
+                            .cursor_pointer()
+                            .text_color(if active { p.accent } else { p.fg_muted })
+                            .when(active, |d| {
+                                d.bg(p.accent_soft).font_weight(FontWeight::MEDIUM)
+                            })
+                            .hover(move |s| {
+                                s.bg(if active { p.accent_soft } else { p.hover })
+                                    .text_color(if active { p.accent } else { p.fg })
+                            })
+                            .child(label)
+                            .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                                w.focus(&a.settings_focus, cx);
+                                a.select_management_tab(tab, cx)
+                            })),
+                    );
+                }
+                body = body.child(nav);
+            }
+        }
+        body = body.child(self.settings_content(cx));
         let close = l.pick("关闭设置", "Close settings");
         let panel = div()
             .id("preferences-dialog")
@@ -331,7 +384,11 @@ mod tests {
                 seen.push(tab);
             }
         }
-        assert_eq!(seen.len(), 18);
+        assert_eq!(SECTIONS.len(), 7);
+        assert_eq!(seen.len(), 24);
+        assert_eq!(first_match("技能"), Some(Skills));
+        assert_eq!(first_match("runbook"), Some(Skills));
+        assert_eq!(first_match("opskey"), Some(OpsKey));
         assert_eq!(first_match("数据删除"), Some(DataDeletion));
         assert!(matches(Git, "ssh"));
         assert!(matches(Execution, "重连"));

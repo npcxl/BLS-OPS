@@ -524,3 +524,43 @@ async fn text_creation_is_exclusive_and_cancel_safe() -> Result<()> {
     assert!(!files.lock().unwrap().contains_key("/projects/other.html"));
     Ok(())
 }
+
+#[tokio::test]
+async fn nginx_test_checks_staged_file_before_publish_and_preserves_original_on_error() -> Result<()>
+{
+    let (session, folder, files) = setup().await?;
+    let invalid = TransferFolder::new(&session, "/invalid".into());
+    for f in [&folder, &invalid] {
+        let path = f.child_path("nginx.conf")?;
+        files
+            .lock()
+            .unwrap()
+            .insert(path.clone(), b"original".to_vec());
+        let v = f.read_edit("nginx.conf").await?.version;
+        let mut published = false;
+        let result = f
+            .save_checked_edit("nginx.conf", &v, "candidate", true, || {
+                published = true;
+                Ok(())
+            })
+            .await;
+        let state = files.lock().unwrap();
+        assert!(state.keys().all(|name| !name.ends_with(".part")));
+        if f.path() == "/invalid" {
+            assert!(result.err().unwrap().to_string().contains("nginx -t"));
+            assert!(!published);
+            assert_eq!(state[&path], b"original");
+            assert!(!state
+                .keys()
+                .any(|s| s.starts_with("/invalid/") && s.ends_with(".bak")));
+        } else {
+            let crate::EditResult::Saved { backup, .. } = result? else {
+                panic!()
+            };
+            assert!(published);
+            assert_eq!(state[&backup], b"original");
+            assert_eq!(state[&path], b"candidate");
+        }
+    }
+    Ok(())
+}

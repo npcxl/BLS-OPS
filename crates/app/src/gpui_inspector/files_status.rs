@@ -121,7 +121,7 @@ impl DesktopApp {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(crate::gpui_chat::activity_dots(&p, cx.reduce_motion()))
+                    .child(crate::gpui_chat::activity(&p, cx.reduce_motion()))
                     .child(l.pick("正在连接服务器…", "Connecting to server…"))
                     .child(
                         button(&p, ButtonKind::Secondary)
@@ -312,7 +312,7 @@ impl DesktopApp {
                         .text_size(p.text(12.))
                         .text_color(p.fg_muted)
                         .tooltip(crate::gpui_chrome::hint(&p, path))
-                        .child(crate::gpui_chat::activity_dots(&p, cx.reduce_motion()))
+                        .child(crate::gpui_chat::activity(&p, cx.reduce_motion()))
                         .child(div().flex_none().child(label))
                         .child(
                             div()

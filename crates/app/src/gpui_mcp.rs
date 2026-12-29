@@ -28,6 +28,8 @@ pub(crate) struct McpUi {
     error: bool,
     loading: bool,
     reading: bool,
+    reload_pending: bool,
+    runtimes: Vec<crate::mcp_market::Detected>,
     read_error: bool,
     expanded: Option<usize>,
 }
@@ -52,6 +54,8 @@ impl McpUi {
             error: false,
             loading: false,
             reading: false,
+            reload_pending: false,
+            runtimes: vec![],
             read_error: false,
             expanded: None,
         }
@@ -97,7 +101,7 @@ async fn browse(query: &str) -> anyhow::Result<Vec<Listing>> {
     if !query.is_empty() {
         url.query_pairs_mut().append_pair("search", query);
     }
-    let mut response = reqwest::Client::builder()
+    let mut response = rust_ops_common::network::apply(reqwest::Client::builder())
         .timeout(std::time::Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
         .build()?
@@ -145,19 +149,24 @@ impl DesktopApp {
     }
     pub(crate) fn load_connections(&mut self, cx: &mut Context<Self>) {
         if self.workspace.mcp.reading {
+            self.workspace.mcp.reload_pending = true;
             return;
         }
         self.workspace.mcp.reading = true;
         let store = self.store.clone();
         run_background(
             cx,
-            async move { crate::mcp::list_servers(&store) },
-            |app, result, cx| {
+            async move { (crate::mcp::list_servers(&store), crate::mcp_market::scan()) },
+            |app, (result, runtimes), cx| {
                 let state = &mut app.workspace.mcp;
+                state.runtimes = runtimes;
                 state.reading = false;
                 state.read_error = result.is_err();
                 if let Ok(items) = result {
                     state.local = items;
+                }
+                if std::mem::take(&mut state.reload_pending) {
+                    app.load_connections(cx);
                 }
                 cx.notify();
             },
@@ -201,36 +210,75 @@ impl DesktopApp {
         let l = self.lang();
         let m = &self.workspace.mcp;
         let mut body = div().flex().flex_col().w_full().gap(px(12.));
+        let mut bar = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(8.))
+            .p(px(10.))
+            .rounded_lg()
+            .bg(p.surface2)
+            .border_1()
+            .border_color(p.hairline)
+            .child(note(&p, l.pick("本机环境", "Runtimes")));
+        for runtime in &m.runtimes {
+            let color = if runtime.path.is_some() {
+                p.success
+            } else {
+                p.fg_subtle
+            };
+            let detail = runtime.path.clone().unwrap_or_else(|| {
+                l.pick("未找到，安装后刷新即可", "Missing. Install and refresh.")
+                    .into()
+            });
+            bar = bar.child(
+                div()
+                    .id(format!("mcp-runtime-{}", runtime.name))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .rounded(px(6.))
+                    .bg(p.surface1)
+                    .px(px(8.))
+                    .py(px(3.))
+                    .text_size(p.text(12.))
+                    .child(
+                        if runtime.path.is_some() {
+                            Icon::Check
+                        } else {
+                            Icon::Info
+                        }
+                        .tinted(12., color),
+                    )
+                    .child(runtime.name)
+                    .when(runtime.path.is_none(), |b| {
+                        b.text_color(p.fg_muted).child(l.pick("缺失", "missing"))
+                    })
+                    .tooltip(crate::gpui_chrome::hint(&p, &detail)),
+            );
+        }
+        bar = bar.child(div().flex_1()).child(
+            button(&p, ButtonKind::Ghost)
+                .id("mcp-reload")
+                .h(px(28.))
+                .py(px(0.))
+                .rounded(px(6.))
+                .motion_icon(Icon::Refresh, 14., p.icon())
+                .child(if m.reading {
+                    l.pick("检测中…", "Scanning…")
+                } else {
+                    l.pick("刷新环境", "Refresh")
+                })
+                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| a.load_connections(cx))),
+        );
+        body = body.child(bar);
+        if m.read_error {
+            body = body.child(div().text_color(p.danger).child(l.pick(
+                "读取本地连接失败，请刷新",
+                "Could not load connections. Refresh to retry.",
+            )));
+        }
         if self.settings_tab == SettingsTab::Connections {
-            body =
-                body.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(note(
-                            &p,
-                            l.pick(
-                                "仅显示当前数据目录中的已保存配置。",
-                                "Saved configurations in this data directory.",
-                            ),
-                        ))
-                        .child(
-                            button(&p, ButtonKind::Secondary)
-                                .id("mcp-reload")
-                                .motion_icon(Icon::Refresh, 14., p.icon())
-                                .child(l.pick("刷新", "Refresh"))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.load_connections(cx)
-                                })),
-                        ),
-                );
-            if m.read_error {
-                return body.child(l.pick("读取本地连接失败", "Could not load local connections"));
-            }
-            if m.reading {
-                return body.child(note(&p, l.pick("加载中…", "Loading…")));
-            }
             return body.child(self.connections_ui(cx));
         }
         body=body.child(div().flex().items_center().gap(px(10.))

@@ -17,6 +17,7 @@ fn draft(text: &str) -> Option<(Page, &str, bool)> {
         ("/值守", Page::Security, false),
         ("/发布", Page::Automation, true),
         ("/schedule", Page::Automation, false),
+        ("/cron", Page::Automation, false),
     ] {
         if let Some(body) = text.strip_prefix(prefix) {
             return Some((page, body.trim(), html));
@@ -50,7 +51,27 @@ impl DesktopApp {
         self.job_form(page, None, w, cx);
         let jobs = &mut self.workspace.native.jobs;
         jobs.target = self.selected_server;
-        jobs.ai = !publish;
+        let body = if text.starts_with("/cron") {
+            let mut parts = body.split_whitespace();
+            let expr = parts.by_ref().take(5).collect::<Vec<_>>().join(" ");
+            jobs.cron_mode = true;
+            jobs.every.update(cx, |i, cx| {
+                i.set_text(
+                    if expr.is_empty() {
+                        "0 9 * * 1-5".into()
+                    } else {
+                        expr
+                    },
+                    w,
+                    cx,
+                )
+            });
+            parts.collect::<Vec<_>>().join(" ")
+        } else {
+            body.to_owned()
+        };
+        let body = body.as_str();
+        jobs.ai = !publish && (!jobs.cron_mode || !body.is_empty());
         jobs.publish = publish;
         if publish {
             let mut args = body.split_whitespace();
@@ -67,7 +88,12 @@ impl DesktopApp {
                 i.set_text(body.chars().take(28).collect::<String>(), w, cx)
             });
         }
-        w.focus(&jobs.delay.read(cx).focus_handle_clone(), cx);
+        let initial = if jobs.cron_mode {
+            &jobs.every
+        } else {
+            &jobs.delay
+        };
+        w.focus(&initial.read(cx).focus_handle_clone(), cx);
         cx.notify();
         true
     }
@@ -83,7 +109,7 @@ impl DesktopApp {
         if jobs.preparing {
             return;
         }
-        if job.every != 0 || job.ai {
+        if job.recurring() || job.ai {
             jobs.error = Some("文件发布仅支持一次，重复间隔请填 0".to_owned());
             cx.notify();
             return;

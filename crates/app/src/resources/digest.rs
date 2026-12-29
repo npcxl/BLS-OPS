@@ -73,7 +73,7 @@ impl Snapshot {
         let report = json!({
             "scope":if self.docker_only{"docker"}else{"services"},"observed":self.count,"partial":self.partial,"counts":groups,
             "details":notable,"omitted_details":omitted,
-            "display":"服务清单、分类计数和筛选已在卡片展示。details 仅是重点行，按类型、名称、状态、描述排列。仅补充关键异常、影响或下一步，不要复述表格、逐条清单或为了重复统计再执行同一检查。需要核实细节时继续调查。"
+            "display":"仅用户明确要求看服务时才显示清单，不要假设有卡片。details 仅是重点行，按类型、名称、状态、描述排列。仅补充关键异常、影响或下一步，不要复述表格、逐条清单或为了重复统计再执行同一检查。需要核实细节时继续调查。"
         });
         let mut outcome = ToolOutcome::success(report.to_string());
         outcome.service_card = Some(serde_json::to_string(self)?);

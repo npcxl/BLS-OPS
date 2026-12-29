@@ -46,9 +46,20 @@ fn remember_request(raw: &str) -> Option<&str> {
 }
 fn normalized(text: &str) -> String {
     let t = text.trim_end_matches(['。', '！', '!']).trim();
-    strip(t, &["请帮我", "帮我", "请", "Work，", "work，"])
-        .unwrap_or(t)
-        .replace(' ', "")
+    strip(
+        t,
+        &[
+            "请帮我",
+            "帮我",
+            "请",
+            "Airlock，",
+            "airlock，",
+            "Work，",
+            "work，",
+        ],
+    )
+    .unwrap_or(t)
+    .replace(' ', "")
 }
 fn toggle(t: &str) -> Option<(&str, bool)> {
     for (prefix, value) in [
@@ -211,10 +222,12 @@ fn destination(text: &str) -> Option<SettingsTab> {
         "恢复与备份" | "备份设置" => Recovery,
         "应用范围" => Scope,
         "外部工具" => External,
+        "密码库" | "密钥库" | "本地凭据" => OpsKey,
+        s if s.eq_ignore_ascii_case("opskey") => OpsKey,
         "Git密钥" | "git密钥" | "Git授权" | "git授权" | "仓库授权" => Git,
         "快捷键" | "快捷键设置" => Shortcuts,
         "更新" | "版本更新" => Release,
-        "关于" | "关于Work" => About,
+        "关于" | "关于Airlock" | "关于Work" => About,
         _ => return None,
     })
 }
@@ -246,6 +259,9 @@ impl DesktopApp {
         } else if self.workspace.attachments.contains_key(&id) || raw.len() > 8192 {
             return false;
         }
+        if self.conversation_command(raw, w, cx) {
+            return true;
+        }
         let t = normalized(raw);
         let clear = |a: &mut DesktopApp, w: &mut Window, cx: &mut Context<Self>| {
             a.composer.update(cx, |input, cx| input.clear(w, cx))
@@ -257,10 +273,9 @@ impl DesktopApp {
                 | "关闭数据库只读查询"
                 | "关闭数据库对话查询"
         ) {
-            if let Some(profile) = self.bound_database() {
+            if let Some((session, profile)) = self.chat.current_session.zip(self.bound_database()) {
                 clear(self, w, cx);
-                self.open_database_from_chat(Some(profile.group_label().0), w, cx);
-                self.toggle_db_access(!t.starts_with("关闭"), cx);
+                self.choose_database_access(session, &profile, !t.starts_with("关闭"), cx);
                 return true;
             }
         }
@@ -397,7 +412,10 @@ impl DesktopApp {
                     "已保存到本机记忆 · {scope}。{hint}可在「设置 → 已保存的记忆」查看或删除。"
                 ),
             ))
-        } else if matches!(t.as_str(), "查看当前设置" | "我的设置" | "当前Work设置") {
+        } else if matches!(
+            t.as_str(),
+            "查看当前设置" | "我的设置" | "当前Work设置" | "当前Airlock设置"
+        ) {
             let ui = &self.config.ui;
             let flag = |v| if v { "开" } else { "关" };
             Some((None,format!("当前权限为{}。自动重连{}，桌面通知{}，通知声音{}。当前对话{}，界面缩放 {:.0}%。",
@@ -428,7 +446,7 @@ impl DesktopApp {
                         "work_response"
                     },
                     &answer,
-                    "Work",
+                    "Airlock",
                 )?;
                 Ok::<_, anyhow::Error>([a, b])
             },

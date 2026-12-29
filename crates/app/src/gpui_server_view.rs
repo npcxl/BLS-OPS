@@ -4,11 +4,49 @@ use gpui::prelude::*;
 use gpui::{div, px, AnyElement, ClickEvent, Context, FontWeight};
 
 use rust_ops_common::events::ServerConnectionState;
+use rust_ops_ui::icons::Icon;
 use rust_ops_ui::theme::{mono_font, Language, OpsPalette};
-use rust_ops_ui::widgets::{badge, button, dot, h_line, ButtonKind};
+use rust_ops_ui::widgets::{badge, button, h_line, ButtonKind};
 
 use crate::gpui_app::DesktopApp;
 use crate::gpui_panels::empty_hint;
+
+pub(crate) fn connection_icon(state: Option<&ServerConnectionState>) -> Icon {
+    match state {
+        Some(ServerConnectionState::Connected { .. }) => Icon::Server,
+        Some(ServerConnectionState::Connecting) => Icon::Refresh,
+        Some(
+            ServerConnectionState::HostKeyUnknown { .. }
+            | ServerConnectionState::HostKeyChanged { .. },
+        ) => Icon::Shield,
+        Some(ServerConnectionState::Failed { .. }) => Icon::Info,
+        _ => Icon::Plug,
+    }
+}
+
+pub(crate) fn connection_status(
+    state: Option<&ServerConnectionState>,
+    lang: Language,
+    p: &OpsPalette,
+) -> (&'static str, gpui::Rgba) {
+    match state {
+        Some(ServerConnectionState::Connected { .. }) => {
+            (lang.pick("已连接", "Connected"), p.success)
+        }
+        Some(ServerConnectionState::Connecting) => (lang.pick("连接中", "Connecting"), p.ai),
+        Some(ServerConnectionState::HostKeyUnknown { .. }) => (
+            lang.pick("待确认主机指纹", "Host key confirmation"),
+            p.warning,
+        ),
+        Some(ServerConnectionState::HostKeyChanged { .. }) => {
+            (lang.pick("主机指纹变化", "Host key changed"), p.warning)
+        }
+        Some(ServerConnectionState::Failed { .. }) => {
+            (lang.pick("连接失败", "Connection failed"), p.danger)
+        }
+        _ => (lang.pick("未连接", "Disconnected"), p.fg_subtle),
+    }
+}
 
 impl DesktopApp {
     pub(crate) fn render_server_tab(
@@ -366,35 +404,14 @@ impl DesktopApp {
         ));
 
         let connected = matches!(state, Some(ServerConnectionState::Connected { .. }));
-        let status_color = match &state {
-            Some(ServerConnectionState::Connected { .. }) => p.success,
-            Some(ServerConnectionState::Connecting) => p.ai,
-            Some(ServerConnectionState::HostKeyUnknown { .. })
-            | Some(ServerConnectionState::HostKeyChanged { .. })
-            | Some(ServerConnectionState::Failed { .. }) => p.warning,
-            _ => p.fg_subtle,
-        };
-        let status_label = match &state {
-            Some(ServerConnectionState::Connected { .. }) => lang.pick("已连接", "Connected"),
-            Some(ServerConnectionState::Connecting) => lang.pick("连接中", "Connecting"),
-            Some(ServerConnectionState::HostKeyUnknown { .. }) => {
-                lang.pick("待确认主机指纹", "Host key confirmation")
-            }
-            Some(ServerConnectionState::HostKeyChanged { .. }) => {
-                lang.pick("主机指纹变化", "Host key changed")
-            }
-            Some(ServerConnectionState::Failed { .. }) => {
-                lang.pick("连接失败", "Connection failed")
-            }
-            _ => lang.pick("未连接", "Disconnected"),
-        };
+        let (status_label, status_color) = connection_status(state.as_ref(), *lang, p);
         column = column.child(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(7.))
-                .child(dot(status_color))
+                .child(connection_icon(state.as_ref()).tinted(14., status_color))
                 .child(
                     div()
                         .text_size(p.text(12.))

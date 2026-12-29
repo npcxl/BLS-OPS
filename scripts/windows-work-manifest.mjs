@@ -3,11 +3,12 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 
-const [step, folder, version] = process.argv.slice(2);
+const [step, folder, version, product = "bls-ops-windows-work"] = process.argv.slice(2);
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error("Expected a stable version");
+if (!["bls-ops-windows-work", "airlock-windows"].includes(product)) throw Error("Unknown Windows product");
 const payload = join(folder, "work-payload.json");
 const target = join(folder, "windows-work.json");
-const file = join(folder, `bls-ops-windows-work-${version}-x86_64-setup.exe`);
+const file = join(folder, `${product}-${version}-x86_64-setup.exe`);
 const notes = "crates/app/WINDOWS_NOTES.md";
 const read = path => readFileSync(path, "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").trim();
 if(step === "prepare") {
@@ -17,7 +18,7 @@ if(step === "prepare") {
   execFileSync(process.execPath, ["scripts/sync-release-notes.mjs", notes, payload]);
   const [zh, en] = JSON.parse(read(payload)).notes.split(/^## English\s*$/m);
   const pkg = {
-    product: "bls-ops-windows-work",
+    product,
     version, arch: "x86_64",
     sha256: createHash("sha256").update(readFileSync(file)).digest("hex"),
     size: statSync(file).size,
@@ -29,7 +30,8 @@ if(step === "prepare") {
 } else if(step === "seal") {
   const signature = read(payload + ".sig");
   const data = readFileSync(payload);
-  if(JSON.parse(data).version !== version || !signature) throw Error("Missing update signature");
+  const pkg = JSON.parse(data);
+  if(pkg.product !== product || pkg.version !== version || !signature) throw Error("Missing update signature");
   writeFileSync(target, JSON.stringify({payload:data.toString("base64"), signature}) + "\n");
 } else {
   throw Error("Expected prepare or seal");

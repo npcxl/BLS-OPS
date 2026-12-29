@@ -47,7 +47,10 @@ impl Form {
                 .map_err(|_| anyhow::anyhow!("请填写有效端口"))?
         };
         let password = self.password.read(cx).text();
-        self.password.update(cx, |i, cx| i.set_text("", w, cx));
+        self.password.update(cx, |i, cx| {
+            i.reset_text(cx);
+            i.set_text("", w, cx)
+        });
         Ok(Request {
             kind,
             host,
@@ -163,9 +166,10 @@ impl DesktopApp {
                         .child(field(&form.password)),
                 )
                 .child(
-                    div().text_color(p.fg_muted).text_size(p.text(11.)).child(
-                        "使用只读账户。远程要求 TLS，仅回环 IP 可用明文。密码默认仅本次使用。",
-                    ),
+                    div()
+                        .text_color(p.fg_muted)
+                        .text_size(p.text(11.))
+                        .child("远程要求 TLS。提交的密码存入本机 OPSKey，也可填写已有引用。"),
                 );
         }
         el.into_any_element()
@@ -182,6 +186,7 @@ impl DesktopApp {
             self.notify_error("后台服务不可用");
             return;
         };
+        self.remember_form_value(&req.password, rust_ops_common::opskey::Kind::Password, cx);
         let d = &self.workspace.native.data.sql;
         let key = d.key;
         let selected = d
@@ -191,6 +196,13 @@ impl DesktopApp {
             .cloned();
         let task = rt.spawn(async move {
             let query = async move {
+                let mut req = req;
+                if req.password.starts_with("opskey://") {
+                    let value = std::mem::take(&mut req.password);
+                    req.password =
+                        tokio::task::spawn_blocking(move || crate::opskey::form_secret(value))
+                            .await??;
+                }
                 let req = if let Some(profile) = selected {
                     let mut req = req;
                     tokio::task::spawn_blocking(move || {

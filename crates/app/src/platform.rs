@@ -1,4 +1,4 @@
-//! Platform helpers and GPUI window options for Rust-OPS.
+//! Platform helpers and GPUI window options for Airlock.
 
 use gpui::{
     point, px, size, App, Bounds, Pixels, SharedString, TitlebarOptions, WindowBounds,
@@ -8,7 +8,7 @@ use gpui::{
 use crate::config::{WindowState, MAX_HEIGHT, MAX_WIDTH, MIN_HEIGHT, MIN_WIDTH};
 
 /// Native window title.
-pub const WINDOW_TITLE: &str = "BLS-OPS · Windows";
+pub const WINDOW_TITLE: &str = "Airlock";
 /// Application identifier used for taskbar grouping and window hints.
 pub const APP_ID: &str = "com.npcxl.blsops.native.windows";
 

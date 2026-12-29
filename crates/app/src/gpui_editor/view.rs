@@ -47,7 +47,7 @@ impl DesktopApp {
                     .max_w(px((width - 54.).clamp(125., 260.)))
                     .bg(p.surface2)
                     .when(tab.dirty, |el| {
-                        el.child(div().size(px(6.)).rounded_full().bg(p.warning))
+                        el.child(Icon::Pencil.tinted(12., p.warning))
                     })
                     .child(div().min_w(px(0.)).truncate().child(tab.name.clone()))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -83,7 +83,9 @@ impl DesktopApp {
                     } else {
                         l.pick("已同步", "Loaded")
                     },
-                    if crlf(tab.original()) {
+                    if tab.force_lf && tab.dirty {
+                        "LF"
+                    } else if crlf(tab.original()) {
                         "CRLF"
                     } else if tab.original().contains("\r\n") {
                         "Mixed"
@@ -186,7 +188,12 @@ impl DesktopApp {
         }
         if let Some(review) = &tab.review {
             return panel
-                .child(self.render_review(id, review, cx))
+                .child(self.render_review(
+                    id,
+                    review,
+                    tab.name == "nginx.conf" && !review.restore,
+                    cx,
+                ))
                 .into_any_element();
         }
         tab.input.update(cx, |input, cx| {
@@ -195,10 +202,20 @@ impl DesktopApp {
             input.set_color(p.fg.into(), cx);
         });
         panel
+            .when_some(
+                self.inline_panel(inline::Owner::File(id), cx),
+                |el, panel| el.child(panel),
+            )
             .child(
                 div()
                     .w_full()
                     .id("editor-text-area")
+                    .capture_key_down(cx.listener(move |a, e: &gpui::KeyDownEvent, w, cx| {
+                        if inline::shortcut(e) {
+                            cx.stop_propagation();
+                            a.begin_file_inline(id, false, w, cx)
+                        }
+                    }))
                     .min_h(px(170.))
                     .p(px(10.))
                     .rounded_md()
@@ -215,7 +232,13 @@ impl DesktopApp {
             .into_any_element()
     }
 
-    fn render_review(&self, id: u64, review: &Review, cx: &mut Context<Self>) -> AnyElement {
+    fn render_review(
+        &self,
+        id: u64,
+        review: &Review,
+        main_nginx: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         const PAGE: usize = 80;
         let p = self.palette();
         let l = self.lang();
@@ -236,26 +259,55 @@ impl DesktopApp {
                         cx.notify();
                     })),
             )
-            .child(
-                button(&p, ButtonKind::Primary)
-                    .id("editor-confirm")
-                    .child(
-                        if self.access() == rust_ops_agent::PermissionMode::ReadOnly {
-                            l.pick("当前只读", "Read only")
-                        } else if review.restore {
-                            l.pick("备份并恢复", "Back up & restore")
-                        } else {
-                            l.pick("备份并保存", "Back up & save")
-                        },
+            .when(
+                main_nginx && self.access() != rust_ops_agent::PermissionMode::ReadOnly,
+                |el| {
+                    el.child(
+                        button(&p, ButtonKind::Primary)
+                            .id("editor-check-nginx")
+                            .child(l.pick("nginx -t 通过后保存", "Test with nginx -t & save"))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.save_editor(id, true, cx)
+                            })),
                     )
-                    .on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| this.save_editor(id, cx)),
-                    ),
+                },
+            )
+            .child(
+                button(
+                    &p,
+                    if main_nginx {
+                        ButtonKind::Secondary
+                    } else {
+                        ButtonKind::Primary
+                    },
+                )
+                .id("editor-confirm")
+                .child(
+                    if self.access() == rust_ops_agent::PermissionMode::ReadOnly {
+                        l.pick("当前只读", "Read only")
+                    } else if main_nginx {
+                        l.pick("跳过远程预检并保存", "Save without remote test")
+                    } else if review.restore {
+                        l.pick("备份并恢复", "Back up & restore")
+                    } else {
+                        l.pick("备份并保存", "Back up & save")
+                    },
+                )
+                .on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.save_editor(id, false, cx)),
+                ),
             );
         let mut panel = div()
             .flex()
             .flex_col()
             .gap(px(8.))
+            .when(main_nginx, |el| el.child(div().text_color(p.fg_muted).child(l.pick(
+                "远程预检会在当前主机加载草稿指定的模块和引用文件。通过后备份并替换，不会重载服务。",
+                "The remote test loads modules and includes specified in the draft. Success backs up and replaces the file without a reload.",
+            ))))
+            .when_some(review.checked.filter(|_| !main_nginx), |el, note| {
+                el.child(div().text_color(p.fg_muted).child(note))
+            })
             .child(
                 div()
                     .flex()

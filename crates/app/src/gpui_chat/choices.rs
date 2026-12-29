@@ -79,44 +79,84 @@ impl timeline::Timeline<'_> {
         } else {
             q.transcript()
         };
-        card = card.child(
-            div()
-                .text_size(p.text(14.))
-                .line_height(relative(1.72))
-                .text_color(p.fg)
-                .child(
-                    gpui_kit::base::SelectableText::new(format!("question-{id}"), transcript)
-                        .in_paint_order(),
-                ),
-        );
         if !active {
-            return card;
+            return card.child(
+                div()
+                    .text_size(p.text(13.5))
+                    .line_height(relative(1.65))
+                    .text_color(p.fg_muted)
+                    .child(
+                        gpui_kit::base::SelectableText::new(format!("question-{id}"), transcript)
+                            .in_paint_order(),
+                    ),
+            );
         }
         let hover = p.hover;
         let len = q.options.len();
-        card = card.tab_group();
+        let mut inner = div()
+            .flex()
+            .flex_col()
+            .min_w(px(0.))
+            .w_full()
+            .px(px(14.))
+            .py(px(11.))
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(p.text(13.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .line_height(relative(1.6))
+                    .text_color(p.fg)
+                    .child(
+                        gpui_kit::base::SelectableText::new(format!("question-{id}"), transcript)
+                            .in_paint_order(),
+                    ),
+            )
+            .tab_group();
         for (i, choice) in q.options.iter().enumerate() {
             let owner = self.owner.clone();
-            card = card.child(
+            inner = inner.child(
                 div()
                     .id(format!("ask-{id}-{i}"))
                     .tab_index(i as isize)
-                    .focus(|e| e.bg(p.hover).text_color(p.accent))
+                    .focus(|e| e.bg(p.hover).border_color(p.accent).text_color(p.accent))
                     .on_key_down(self.choice_keys(i, len))
                     .flex()
                     .items_center()
                     .w_full()
                     .min_w(px(0.))
-                    .gap(px(9.))
+                    .gap(px(10.))
                     .rounded(px(8.))
                     .px(px(10.))
-                    .py(px(7.))
-                    .bg(p.fg.opacity(0.035))
+                    .py(px(8.))
+                    .bg(p.content)
+                    .border_1()
+                    .border_color(p.hairline)
                     .text_size(p.text(13.))
                     .cursor_pointer()
-                    .hover(move |e| e.bg(hover))
-                    .child(div().text_color(p.fg_muted).child(format!("{}", i + 1)))
-                    .child(div().flex_1().min_w(px(0.)).child(choice.clone()))
+                    .hover(move |e| e.bg(hover).border_color(p.accent.opacity(0.4)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(20.))
+                            .rounded(px(5.))
+                            .bg(p.surface2)
+                            .border_1()
+                            .border_color(p.line)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(p.text(11.))
+                            .text_color(p.fg_muted)
+                            .child(format!("{}", i + 1)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_color(p.fg)
+                            .child(choice.clone()),
+                    )
                     .tooltip(crate::gpui_chrome::hint(
                         p,
                         l.pick(
@@ -124,7 +164,7 @@ impl timeline::Timeline<'_> {
                             "Send only this answer and keep your draft",
                         ),
                     ))
-                    .child(Icon::Send.tinted(13., p.fg_muted))
+                    .child(Icon::Next.tinted(12., p.fg_subtle))
                     .on_click(move |_: &ClickEvent, w, cx| {
                         let _ = owner.update(cx, |a, cx| a.answer_question(id, Some(i), w, cx));
                     }),
@@ -139,7 +179,7 @@ impl timeline::Timeline<'_> {
             .filter(|(key, _)| *key == id)
         {
             let dismiss = owner.clone();
-            return card.child(
+            inner = inner.child(
                 div()
                     .w_full()
                     .flex()
@@ -150,14 +190,19 @@ impl timeline::Timeline<'_> {
                             .flex_1()
                             .min_w(px(0.))
                             .rounded(px(8.))
+                            .bg(p.content)
                             .border_1()
-                            .border_color(p.line_strong)
+                            .border_color(p.accent.opacity(0.5))
                             .p(px(8.))
                             .child(input.clone()),
                     )
                     .child(
                         button(p, ButtonKind::Ghost)
                             .id(format!("cancel-answer-{id}"))
+                            .h(px(28.))
+                            .px(px(9.))
+                            .py(px(0.))
+                            .rounded(px(7.))
                             .child(l.pick("取消", "Cancel"))
                             .on_click(move |_: &ClickEvent, w, cx| {
                                 let _ = dismiss.update(cx, |a, cx| {
@@ -176,31 +221,82 @@ impl timeline::Timeline<'_> {
                     .child(
                         button(p, ButtonKind::Primary)
                             .id(format!("submit-answer-{id}"))
+                            .h(px(28.))
+                            .px(px(11.))
+                            .py(px(0.))
+                            .rounded(px(7.))
                             .child(l.pick("回复", "Reply"))
                             .on_click(move |_: &ClickEvent, w, cx| {
                                 let _ = owner.update(cx, |a, cx| a.submit_custom_answer(id, w, cx));
                             }),
                     ),
             );
+        } else {
+            inner = inner.child(
+                div().flex().items_center().pt(px(2.)).child(
+                    button(p, ButtonKind::Ghost)
+                        .id(format!("answer-{id}"))
+                        .tab_index(len as isize)
+                        .h(px(28.))
+                        .px(px(9.))
+                        .py(px(0.))
+                        .rounded(px(7.))
+                        .text_size(p.text(12.5))
+                        .text_color(p.fg_muted)
+                        .focus(|e| e.bg(p.hover).text_color(p.accent))
+                        .on_key_down(self.choice_keys(len, len))
+                        .motion_icon(Icon::Compose, 13., p.icon())
+                        .child(if q.options.is_empty() {
+                            l.pick("输入回答", "Type an answer")
+                        } else {
+                            l.pick("其他回答…", "Other answer…")
+                        })
+                        .on_click(move |_: &ClickEvent, w, cx| {
+                            let _ = owner.update(cx, |a, cx| a.answer_question(id, None, w, cx));
+                        }),
+                ),
+            );
         }
-        card.child(
-            div().flex().items_center().child(
-                button(p, ButtonKind::Secondary)
-                    .id(format!("answer-{id}"))
-                    .tab_index(len as isize)
-                    .focus(|e| e.bg(p.hover).text_color(p.accent))
-                    .on_key_down(self.choice_keys(len, len))
-                    .motion_icon(Icon::Compose, 13., p.icon())
-                    .child(if q.options.is_empty() {
-                        l.pick("输入回答", "Type an answer")
-                    } else {
-                        l.pick("自己填写", "Other answer")
-                    })
-                    .on_click(move |_: &ClickEvent, w, cx| {
-                        let _ = owner.update(cx, |a, cx| a.answer_question(id, None, w, cx));
+
+        div()
+            .w_full()
+            .min_w(px(0.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(p.accent.opacity(0.28))
+            .bg(p.surface1)
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .px(px(14.))
+                    .py(px(9.))
+                    .bg(p.accent.opacity(0.05))
+                    .border_b_1()
+                    .border_color(p.hairline)
+                    .child(Icon::Chat.tinted(13.5, p.accent))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(p.text(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.fg)
+                            .child(l.pick("需要你的确认", "Question")),
+                    )
+                    .when(len > 0, |h| {
+                        h.child(
+                            div()
+                                .text_size(p.text(11.))
+                                .text_color(p.fg_subtle)
+                                .child(format!("1-{len} / Enter")),
+                        )
                     }),
-            ),
-        )
+            )
+            .child(inner)
     }
     fn choice_keys(
         &self,
@@ -409,6 +505,31 @@ impl DesktopApp {
         let answer = input.read(cx).text().trim().to_owned();
         if answer.is_empty() {
             w.focus(&input.read(cx).focus_handle_clone(), cx);
+            return;
+        }
+        let editor = input.clone();
+        let original = answer.clone();
+        let handle = w.window_handle();
+        if self.protect_input(&answer, cx, move |_, clean, cx| {
+            cx.spawn(async move |weak, cx| {
+                let _ = handle.update(cx, |_, w, cx| {
+                    let _ = weak.update(cx, |a, cx| {
+                        if a.workspace.replying_to.as_ref() == Some(&(id, editor.clone()))
+                            && editor.read(cx).text().trim() == original
+                            && a.pending_question()
+                                .is_some_and(|(current, _)| current == id)
+                        {
+                            editor.update(cx, |i, cx| {
+                                i.reset_text(cx);
+                                i.set_text(clean, w, cx)
+                            });
+                            a.submit_custom_answer(id, w, cx)
+                        }
+                    });
+                });
+            })
+            .detach();
+        }) {
             return;
         }
         let answer = choice_number(&answer, question.options.len())

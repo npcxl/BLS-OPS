@@ -41,6 +41,13 @@ fn load_servers(conn: &Connection) -> Result<Vec<McpServerConfig>> {
     Ok(out)
 }
 
+/// Metadata only. Never hydrate keyring values into a UI draft or a search request.
+pub(crate) fn metadata(db: &AppDb) -> Result<Vec<McpServerConfig>> {
+    load_servers(&db.open()?)
+}
+pub(crate) fn saved_config(db: &AppDb, id: &str) -> Result<McpServerConfig> {
+    load_one(&db.open()?, id)
+}
 fn load_one(conn: &Connection, id: &str) -> Result<McpServerConfig> {
     let payload: String = conn
         .query_row(
@@ -163,6 +170,9 @@ pub fn save(db: &AppDb, input: McpServerInput) -> Result<McpServerConfig> {
      * 鉴权 Header / env 都意味着旧工具列表不再可信；只改显示名称则保留。
      */
     let previous = load_servers(&conn)?.into_iter().find(|item| item.id == id);
+    let now = previous
+        .as_ref()
+        .map_or(now, |s| now.max(s.updated_at.saturating_add(1)));
     let changed = previous
         .as_ref()
         .is_some_and(|prev| connection_changed(prev, &input));
@@ -289,10 +299,13 @@ pub fn delete(db: &AppDb, id: &str) -> Result<()> {
 pub fn set_tool_enabled(db: &AppDb, id: &str, tool: &str, enabled: bool) -> Result<()> {
     let conn = db.open()?;
     let mut config = load_one(&conn, id)?;
-    if let Some(item) = config.tools.iter_mut().find(|item| item.name == tool) {
-        item.enabled = enabled;
-    }
-    config.updated_at = AppDb::now() as u64;
+    let item = config
+        .tools
+        .iter_mut()
+        .find(|item| item.name == tool)
+        .context("该工具已移除，请刷新工具列表")?;
+    item.enabled = enabled;
+    config.updated_at = (AppDb::now() as u64).max(config.updated_at.saturating_add(1));
     save_server(&conn, &config)
 }
 
@@ -332,7 +345,7 @@ pub async fn test(db: &AppDb, id: &str) -> Result<McpTestResult> {
             config.error = None;
             config.warnings = snapshot.warnings.clone();
             config.protocol_version = snapshot.protocol_version.clone();
-            config.updated_at = AppDb::now() as u64;
+            config.updated_at = (AppDb::now() as u64).max(config.updated_at.saturating_add(1));
             let conn = db.open()?;
             save_test_result(&conn, &config, &original)?;
             Ok(McpTestResult {
@@ -357,7 +370,7 @@ pub async fn test(db: &AppDb, id: &str) -> Result<McpTestResult> {
             };
             config.error = Some(error.message.clone());
             config.warnings.clear();
-            config.updated_at = AppDb::now() as u64;
+            config.updated_at = (AppDb::now() as u64).max(config.updated_at.saturating_add(1));
             let conn = db.open()?;
             save_test_result(&conn, &config, &original)?;
             Ok(McpTestResult {

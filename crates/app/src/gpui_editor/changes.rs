@@ -9,6 +9,75 @@ use rust_ops_ui::{
 };
 
 impl DesktopApp {
+    // Only the verified, server-returned version and its own backup can be restored.
+    pub(crate) fn capture_agent_edit(
+        &mut self,
+        applied: crate::approval::Applied,
+        cx: &mut Context<Self>,
+    ) {
+        let crate::approval::Applied {
+            target,
+            folder,
+            file,
+            backup,
+            previous,
+        } = applied;
+        if !self.chat.sessions.iter().any(|s| s.id == target.0)
+            || !self.servers.iter().any(|s| s.id == target.1)
+        {
+            return;
+        }
+        let Some(name) = file.path.rsplit('/').next().map(str::to_owned) else {
+            return;
+        };
+        if folder.child_path(&name).ok().as_ref() != Some(&file.path) {
+            return;
+        }
+        let p = self.palette();
+        let book = &mut self.workspace.editors;
+        let backup = Some(Backup {
+            path: backup,
+            hash: previous,
+        });
+        let content = file.content.as_deref().unwrap_or_default();
+        if let Some(tab) = book
+            .tabs
+            .iter_mut()
+            .find(|t| t.target == target && t.base.path == file.path)
+        {
+            if tab.dirty || tab.busy || tab.conflict.is_some() || tab.review.is_some() {
+                tab.conflict = Some(file);
+                tab.review = None;
+            } else {
+                tab.input = Self::new_editor_input(tab.id, content, &p, cx);
+                tab.base = file;
+                tab.folder = folder;
+                tab.backup = backup;
+                tab.revision = tab.revision.wrapping_add(1);
+            }
+        } else {
+            book.serial += 1;
+            let id = book.serial;
+            book.tabs.push(Tab {
+                id,
+                target,
+                folder,
+                name,
+                input: Self::new_editor_input(id, content, &p, cx),
+                base: file,
+                dirty: false,
+                revision: 0,
+                busy: false,
+                review: None,
+                discard: false,
+                conflict: None,
+                error: None,
+                backup,
+                force_lf: self.config.ui.terminal_options.force_lf,
+            });
+        }
+        cx.notify();
+    }
     fn changed_tabs(&self) -> impl Iterator<Item = &Tab> {
         let owner = self.chat.current_session.zip(self.selected_server);
         self.workspace.editors.tabs.iter().filter(move |t| {
@@ -17,15 +86,124 @@ impl DesktopApp {
         })
     }
 
+    pub(crate) fn changed_paths(&self) -> Vec<String> {
+        self.changed_tabs()
+            .map(|tab| tab.base.path.clone())
+            .collect()
+    }
     pub(crate) fn changed_file_count(&self) -> usize {
-        self.changed_tabs().count()
+        self.changed_tabs().count() + self.reviewing_files()
+    }
+
+    pub(crate) fn open_rewind(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.chat.current_session.zip(self.selected_server) else {
+            self.notify_error(
+                self.lang()
+                    .pick("请先选择服务器对话", "Select a server chat first"),
+            );
+            return;
+        };
+        self.workspace.editors.rewind = Some(target);
+        cx.notify()
+    }
+
+    pub(crate) fn rewind_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let target = self.workspace.editors.rewind?;
+        if Some(target) != self.chat.current_session.zip(self.selected_server) {
+            return None;
+        }
+        let p = self.palette();
+        let l = self.lang();
+        let mut list = div()
+            .id("rollback-list")
+            .max_h(p.text(128.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(3.));
+        let mut count = 0;
+        for tab in self.changed_tabs().filter(|t| t.backup.is_some()) {
+            let id = tab.id;
+            count += 1;
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap(px(8.))
+                    .items_center()
+                    .child(
+                        div()
+                            .id(format!("restore-path-{id}"))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .tooltip(crate::gpui_chrome::hint(&p, &tab.base.path))
+                            .child(tab.base.path.clone()),
+                    )
+                    .when(tab.can_restore(), |d| d.child(self.restore_button(id, cx)))
+                    .when(!tab.can_restore(), |d| {
+                        d.child(
+                            div()
+                                .text_color(p.fg_muted)
+                                .child(l.pick("请先处理编辑或冲突", "Resolve changes first")),
+                        )
+                    }),
+            );
+        }
+        let label = if count == 0 {
+            l.pick(
+                "当前对话没有可核验的文件备份",
+                "No verified backups in this chat",
+            )
+        } else {
+            l.pick(
+                "选择备份查看差异，确认后再恢复",
+                "Preview a backup before restoring",
+            )
+        };
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .rounded(px(9.))
+                .border_1()
+                .border_color(p.line)
+                .bg(p.surface1)
+                .py(px(7.))
+                .px(px(12.))
+                .text_size(p.text(12.))
+                .gap(px(3.))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.))
+                        .items_center()
+                        .child(Icon::History.symbol(14., p.fg_muted))
+                        .child(div().flex_1().min_w(px(0.)).child(label))
+                        .child(
+                            button(&p, ButtonKind::Ghost)
+                                .id("rewind-close")
+                                .child(l.pick("关闭", "Close"))
+                                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                                    a.workspace.editors.rewind = None;
+                                    cx.notify()
+                                })),
+                        ),
+                )
+                .when(count != 0, |d| d.child(list))
+                .into_any_element(),
+        )
     }
 
     pub(crate) fn render_changes(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let l = self.lang();
         let mut column = div().w_full().flex().flex_col().gap(px(10.));
-        let mut count = 0;
+        let mut count = self.reviewing_files();
+        if let Some(review) = self.reviewing_file_panel(cx) {
+            column = column.child(review);
+        }
         for tab in self.changed_tabs() {
             count += 1;
             let id = tab.id;

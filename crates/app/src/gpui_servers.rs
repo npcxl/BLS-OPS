@@ -278,14 +278,14 @@ impl DesktopApp {
                     Some(passphrase.trim().to_owned()).filter(|value| !value.is_empty()),
                 ))
             } else if !password.trim().is_empty() {
-                Some(("password".to_owned(), password.trim().to_owned(), None))
+                Some(("password".to_owned(), password, None))
             } else {
                 None
             };
         let is_new = existing.is_none();
         if secret_choice.is_none()
             && existing.as_ref().is_some_and(|s| {
-                s.credential_ref.as_deref() == Some(crate::legacy::IMPORTED)
+                s.credential_ref.is_some()
                     && (s.host != record.host
                         || s.username != record.username
                         || s.port != record.port
@@ -325,6 +325,7 @@ impl DesktopApp {
         let editing = self.editing_server;
         let origin = self.chat.current_session;
         let create_after_save = self.workspace.create_after_save;
+        let wrote_secret = secret_choice.is_some();
         let notice = lang.pick("服务器已保存", "Server saved").to_owned();
         run_background(
             cx,
@@ -349,6 +350,10 @@ impl DesktopApp {
                     );
                     *secret = raw;
                 }
+                if let Some((_, value, pass)) = secret_choice.as_mut() {
+                    *value = crate::opskey::form_secret(std::mem::take(value))?;
+                    *pass = pass.take().map(crate::opskey::form_secret).transpose()?;
+                }
                 let saved = store.save_server(record)?;
                 let saved = match secret_choice {
                     Some((credential_type, secret, passphrase)) => service.save_credential(
@@ -365,6 +370,9 @@ impl DesktopApp {
                 app.server_busy = false;
                 match result {
                     Ok(saved) => {
+                        if wrote_secret {
+                            app.opskey_notice("SSH 登录凭据", "SSH credentials");
+                        }
                         app.servers.retain(|s| s.id != saved.id);
                         app.servers.push(saved.clone());
                         app.sort_server_list();
@@ -376,6 +384,11 @@ impl DesktopApp {
                         {
                             return;
                         }
+                        app.form_server_password
+                            .update(cx, |i, cx| i.reset_text(cx));
+                        app.form_server_passphrase
+                            .update(cx, |i, cx| i.reset_text(cx));
+                        app.form_server_key.update(cx, |i, cx| i.reset_text(cx));
                         app.editing_server = None;
                         app.server_form_visible = false;
                         app.server_error = None;

@@ -1,4 +1,4 @@
-//! Native GPUI entry point and application composition root for BLS-OPS.
+//! Native GPUI entry point and application composition root for Airlock.
 
 mod alerts;
 mod approval;
@@ -12,6 +12,7 @@ pub mod chat_task;
 mod checkpoint;
 pub mod config;
 mod config_writer;
+mod conversation_actions;
 mod conversation_model;
 mod data_deletion;
 mod data_tools;
@@ -55,6 +56,7 @@ mod monitor;
 mod native;
 mod navigation;
 mod operations;
+mod opskey;
 pub mod platform;
 mod preferences;
 mod publication;
@@ -65,11 +67,14 @@ pub mod runtime;
 pub mod scheduler;
 pub mod selftest;
 pub mod server_service;
+mod spaces;
 mod terminal;
+mod terminal_options;
 #[cfg(windows)]
 mod windows_tray;
 mod work_git;
 mod work_update;
+mod workflow;
 
 use anyhow::Context;
 use gpui::prelude::*;
@@ -105,7 +110,7 @@ pub fn run() -> anyhow::Result<()> {
         .map_err(|error| anyhow::anyhow!("初始化日志失败: {error}"))?;
 
     log::info!(
-        "BLS-OPS {} 启动 (GPUI) | 平台: {} | 数据目录: {} | 日志文件: {}",
+        "Airlock {} 启动 (GPUI) | 平台: {} | 数据目录: {} | 日志文件: {}",
         env!("CARGO_PKG_VERSION"),
         platform::platform_summary(),
         paths.data_dir().display(),
@@ -125,6 +130,12 @@ pub fn run() -> anyhow::Result<()> {
         Err(_) => log::warn!("操作纠错记忆初始化失败"),
         _ => {}
     }
+    // Legacy imports always stay in the original workspace. Restore the user's last selection separately.
+    let workspace = config
+        .ui
+        .last_chat
+        .and_then(|id| store.workspace_for_session(id).ok().flatten())
+        .unwrap_or(workspace);
     let mut chat = ChatState::load(&store, workspace.id);
     chat.workspace_name = workspace.name.clone();
     let servers = store.list_servers().unwrap_or_else(|error| {
@@ -165,7 +176,7 @@ pub fn run() -> anyhow::Result<()> {
             log::warn!("旧版数据读取失败，将在下次启动时重试");
             events.notify(
                 rust_ops_common::events::NoticeLevel::Warning,
-                "导入未完成，请关闭旧版后重启 BLS-OPS Work 重试",
+                "导入未完成，请关闭旧版后重启 Airlock 重试",
             );
         }
         Ok(None) => {}
@@ -186,7 +197,7 @@ pub fn run() -> anyhow::Result<()> {
         // WindowOptions::app_id does not set the Windows taskbar identity.
         // Set it at process scope before any window or notification is created.
         #[cfg(windows)]
-        cx.set_app_identity(platform::APP_ID, "BLS-OPS Work");
+        cx.set_app_identity(platform::APP_ID, "Airlock");
         #[cfg(windows)]
         rust_ops_ui::theme::init_windows_fonts(cx);
         gpui_kit::init(cx);
@@ -220,7 +231,15 @@ pub fn run() -> anyhow::Result<()> {
         })
         .detach();
 
-        let options = platform::window_options(&config.window, cx);
+        #[cfg(windows)]
+        let silent = windows_tray::silent_launch();
+        #[cfg(not(windows))]
+        let silent = false;
+        let mut options = platform::window_options(&config.window, cx);
+        if silent {
+            options.show = false;
+            options.focus = false;
+        }
         let model_snapshot = runtime.scheduler().snapshot();
         let mut model = model;
         model.apply_snapshot(model_snapshot);
@@ -270,7 +289,9 @@ pub fn run() -> anyhow::Result<()> {
             app
         })
         .detach_and_log_err(cx);
-        cx.activate(true);
+        if !silent {
+            cx.activate(true);
+        }
     });
 
     Ok(())

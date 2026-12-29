@@ -76,10 +76,14 @@ impl DesktopApp {
     }
 
     pub(crate) fn file_dialog_open(&self) -> bool {
-        self.file_dialog().is_some()
+        self.workspace.pictures.active.is_some() || self.file_dialog().is_some()
     }
 
     pub(crate) fn close_file_dialog(&mut self, escape: bool, cx: &mut Context<Self>) {
+        if self.workspace.pictures.close(cx) {
+            cx.notify();
+            return;
+        }
         match self.file_dialog() {
             Some(Dialog::Attachment(..)) => {
                 if let Some(files) = self
@@ -101,6 +105,10 @@ impl DesktopApp {
                     tab.dirty,
                 );
                 let book = &mut self.workspace.editors;
+                if book.cancel_inline_for(inline::Owner::File(id)) && escape {
+                    cx.notify();
+                    return;
+                }
                 let Some(t) = book.tab(id) else { return };
                 match action {
                     Close::Wait => return,
@@ -124,10 +132,12 @@ impl DesktopApp {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         // A direct open waits for the actual read and its target/generation checks.
-        if let Some(Dialog::Preview(target, preview)) = self.file_dialog() {
-            let editable = preview.editable();
-            if std::mem::take(&mut self.workspace.files.edit_on_open) && editable {
-                self.open_editor(target, window, cx);
+        if self.workspace.pictures.active.is_none() {
+            if let Some(Dialog::Preview(target, preview)) = self.file_dialog() {
+                let editable = preview.editable();
+                if std::mem::take(&mut self.workspace.files.edit_on_open) && editable {
+                    self.open_editor(target, window, cx);
+                }
             }
         }
         if !self.file_dialog_open() {
@@ -143,11 +153,17 @@ impl DesktopApp {
                 .focused(cx)
                 .or_else(|| Some(self.composer.read(cx).focus_handle_clone()));
         }
+        if self.workspace.pictures.active.is_some() {
+            if !self.file_focus.is_focused(window) {
+                window.focus(&self.file_focus, cx);
+            }
+            return self.render_picture(window, cx);
+        }
         let dialog = self.file_dialog()?;
         let focus = match dialog {
-            Dialog::Editor(t) if !t.busy && !t.discard && t.review.is_none() => {
-                t.input.read(cx).focus_handle_clone()
-            }
+            Dialog::Editor(t) if !t.busy && !t.discard && t.review.is_none() => self
+                .inline_focus(t.id, cx)
+                .unwrap_or_else(|| t.input.read(cx).focus_handle_clone()),
             _ => self.file_focus.clone(),
         };
         if self.workspace.menu.is_none() && !focus.is_focused(window) {
@@ -183,11 +199,32 @@ impl DesktopApp {
                             .motion_icon(Icon::Folder, 14., p.icon())
                             .child(l.pick("返回目录", "Back to files"))
                             .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                                a.workspace
+                                    .editors
+                                    .cancel_inline_for(inline::Owner::File(id));
                                 a.workspace.editors.active.remove(&target);
                                 cx.notify();
                             })),
                     );
-                    if t.review.is_none() && t.conflict.is_none() {
+                    if t.review.is_none()
+                        && t.conflict.is_none()
+                        && self.inline_focus(id, cx).is_none()
+                    {
+                        let fix = t.error.as_deref().is_some_and(|s| s.starts_with("预检"));
+                        tools = tools.child(
+                            button(&p, ButtonKind::Secondary)
+                                .id("editor-ai")
+                                .child(if fix {
+                                    "AI 纠错"
+                                } else if cfg!(target_os = "macos") {
+                                    "AI 改写 · ⌘I"
+                                } else {
+                                    "AI 改写 · Ctrl+I"
+                                })
+                                .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                                    a.begin_file_inline(id, fix, w, cx)
+                                })),
+                        );
                         tools = tools.child(
                             button(
                                 &p,
@@ -231,8 +268,8 @@ impl DesktopApp {
                     FilePreview::Loaded(data) => (&data.path,data.size,data.content.as_deref().unwrap_or_else(||
                         l.pick("二进制文件可下载到本地查看。","Download this binary file to view it locally.")), !data.binary),
                     FilePreview::TooLarge(entry) => (&entry.path,entry.size,l.pick(
-                        "文件超过 128 KiB 预览上限。可完整下载，或打开日志查看最新内容。",
-                        "Preview limit is 128 KiB. Download the file or follow recent log lines."),true),
+                        "文件超过当前预览上限。可完整下载，或打开日志查看最新内容。",
+                        "This file exceeds the configured preview limit. Download the file or follow recent log lines."),true),
                 };
                 let name = path.rsplit('/').next().unwrap_or_default().to_owned();
                 let log_path = path.clone();

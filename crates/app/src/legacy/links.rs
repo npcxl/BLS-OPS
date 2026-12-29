@@ -82,7 +82,8 @@ pub(crate) fn provider_key(p: &AiProviderRecord) -> Result<String, String> {
             .and_then(|db| ai_account(&db, p))
             .and_then(|id| read(&id))
             .map_err(|_| UNAVAILABLE.to_owned()),
-        Some(local) => secrets::read_secret(local),
+        Some(local) if local == p.keyring_account() => secrets::read_secret(local),
+        Some(_) => Err(UNAVAILABLE.to_owned()),
         None => Err("请先配置 API Key".to_owned()),
     }
 }

@@ -1,5 +1,8 @@
-//! The only WebView in this executable. No local frontend, injected scripts or IPC.
+//! External pages only. Snapshots are bound to the foreground chat and its current page.
+mod access;
+mod evidence;
 use crate::gpui_app::{AuxTab, DesktopApp, SubmitInput};
+pub(crate) use access::Access;
 use gpui::{
     canvas, div, prelude::*, px, AnyElement, Bounds, ClickEvent, Context, Entity, Pixels, Window,
 };
@@ -171,6 +174,8 @@ impl Placement {
     }
 }
 pub struct Browser {
+    #[cfg(windows)]
+    snapshot_turn: Option<rust_ops_common::ids::MessageId>,
     pending: Option<std::rc::Rc<()>>,
     placement: Placement,
     pub(crate) address: Entity<TextInput>,
@@ -198,6 +203,8 @@ impl Browser {
         )
         .detach();
         Self {
+            #[cfg(windows)]
+            snapshot_turn: None,
             pending: None,
             placement: Default::default(),
             address,
@@ -218,6 +225,7 @@ impl Browser {
         if self.owner == Some(id) {
             #[cfg(windows)]
             {
+                self.snapshot_turn = None;
                 self.pages = Default::default();
                 self.placement = Placement::default();
             }
@@ -238,6 +246,7 @@ impl Browser {
         }
         #[cfg(windows)]
         {
+            self.snapshot_turn = None;
             if let Some(view) = self.pages.views.get(self.pages.active) {
                 let _ = view.set_visible(false);
             }
@@ -373,6 +382,7 @@ impl DesktopApp {
     ) {
         let b = &mut self.workspace.native.browser;
         b.pending = None;
+        b.snapshot_turn = None;
         cx.notify();
         if index >= b.pages.views.len() {
             return;
@@ -401,6 +411,10 @@ impl DesktopApp {
     fn navigate_browser(&mut self, new_page: bool, w: &mut Window, cx: &mut Context<Self>) {
         let b = &mut self.workspace.native.browser;
         b.pending = None;
+        #[cfg(windows)]
+        {
+            b.snapshot_turn = None;
+        }
         let Some(url) = http_url(&b.address.read(cx).text()) else {
             b.error = Some("请输入不含登录凭据的 HTTP 或 HTTPS 地址".into());
             cx.notify();
@@ -540,25 +554,53 @@ impl DesktopApp {
                         address_field(&browser.address, cx)
                             .flex_1()
                             .min_w(px(0.))
-                            .rounded_md()
+                            .h(px(28.))
+                            .rounded(px(6.))
                             .bg(p.hover)
-                            .p(px(7.))
+                            .px(px(8.))
+                            .flex()
+                            .items_center()
                             .child(browser.address.clone()),
                     )
                     .when(has_page, |row| {
                         row.child(
                             rust_ops_ui::widgets::icon_button(&p)
+                                .id("web-quote")
+                                .size(px(28.))
+                                .px(px(0.))
+                                .justify_center()
+                                .rounded(px(6.))
+                                .aria_label(l.pick("引用网页摘要", "Quote page excerpt"))
+                                .tooltip(crate::gpui_chrome::hint(
+                                    &p,
+                                    l.pick(
+                                        "引用网页摘要和错误到草稿",
+                                        "Quote page excerpt and errors in draft",
+                                    ),
+                                ))
+                                .child(rust_ops_ui::icons::Icon::Quote.tinted(14., p.fg_muted))
+                                .on_click(
+                                    cx.listener(|a, _: &ClickEvent, w, cx| a.quote_browser(w, cx)),
+                                ),
+                        )
+                        .child(
+                            rust_ops_ui::widgets::icon_button(&p)
                                 .id("refresh-web")
+                                .size(px(28.))
+                                .px(px(0.))
+                                .justify_center()
+                                .rounded(px(6.))
                                 .aria_label(l.pick("刷新网页", "Reload page"))
                                 .tooltip(crate::gpui_chrome::hint(
                                     &p,
                                     l.pick("刷新网页", "Reload page"),
                                 ))
-                                .child(rust_ops_ui::icons::Icon::Refresh.tinted(15., p.fg_muted))
+                                .child(rust_ops_ui::icons::Icon::Refresh.tinted(14., p.fg_muted))
                                 .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
                                     #[cfg(windows)]
                                     {
                                         let b = &mut a.workspace.native.browser;
+                                        b.snapshot_turn = None;
                                         if let Some(view) = b.pages.views.get(b.pages.active) {
                                             b.error = view
                                                 .reload()
@@ -573,6 +615,10 @@ impl DesktopApp {
                     .child(
                         button(&p, ButtonKind::Secondary)
                             .id("go-url")
+                            .h(px(28.))
+                            .px(px(10.))
+                            .py(px(0.))
+                            .rounded(px(6.))
                             .child(if browser.pending.is_some() {
                                 l.pick("打开中…", "Opening…")
                             } else {
@@ -580,14 +626,25 @@ impl DesktopApp {
                             })
                             .on_click(cx.listener(|a, _: &ClickEvent, w, cx| a.browse(w, cx))),
                     )
-                    .child(
-                        button(&p, ButtonKind::Ghost)
-                            .id("end-web")
-                            .child(l.pick("关闭页面", "Close page"))
-                            .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
-                                a.close_browser_page(w, cx);
-                            })),
-                    ),
+                    .when(has_page, |row| {
+                        row.child(
+                            rust_ops_ui::widgets::icon_button(&p)
+                                .id("end-web")
+                                .size(px(28.))
+                                .px(px(0.))
+                                .justify_center()
+                                .rounded(px(6.))
+                                .aria_label(l.pick("关闭页面", "Close page"))
+                                .tooltip(crate::gpui_chrome::hint(
+                                    &p,
+                                    l.pick("关闭页面", "Close page"),
+                                ))
+                                .child(rust_ops_ui::icons::Icon::Close.tinted(14., p.fg_muted))
+                                .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                                    a.close_browser_page(w, cx);
+                                })),
+                        )
+                    }),
             )
             .when_some(browser.error.clone(), |el, s| {
                 el.child(div().text_color(p.danger).child(s))

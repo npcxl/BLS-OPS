@@ -25,10 +25,13 @@ pub enum ToolInvocation {
         old: Option<String>,
         text: String,
     },
-    /// Literal search of a text file without shell expansion.
+    /// Bound SFTP text search without shell expansion.
     Grep {
         path: String,
         query: String,
+        ignore_case: bool,
+        regex: bool,
+        recursive: bool,
     },
     /// Read one remote text file over SFTP.
     ReadFile {
@@ -51,6 +54,8 @@ pub enum ToolInvocation {
         tool: String,
         arguments: Value,
     },
+    /// Read the current page once, through a capability from the foreground UI.
+    BrowserSnapshot,
     /// Inspect the bound server identity and current connection state.
     ServerInfo,
     /// Read-only observed service list on the currently bound server.
@@ -70,6 +75,7 @@ impl ToolInvocation {
             Self::ListDir { .. } => "list_dir",
             Self::SearchTools { .. } => "search_local_tools",
             Self::UseTool { .. } => "use_local_tool",
+            Self::BrowserSnapshot => "browser_snapshot",
             Self::ServerInfo => "server_info",
             Self::ServiceSnapshot | Self::DockerSnapshot => "service_snapshot",
         }
@@ -89,6 +95,7 @@ impl ToolInvocation {
             }
             Self::SearchTools { query, .. } => format!("查找本地工具 · {query}"),
             Self::UseTool { tool, .. } => format!("MCP · {tool}"),
+            Self::BrowserSnapshot => "读取当前网页摘要与报错".to_owned(),
             Self::ServerInfo => "服务器身份与连接状态".to_owned(),
             Self::ServiceSnapshot => "查看服务运行状态".to_owned(),
             Self::DockerSnapshot => "查看 Docker 容器".to_owned(),
@@ -196,6 +203,7 @@ pub fn parse_tool_call(call: &ToolCall) -> Result<ToolInvocation, String> {
                 .cloned()
                 .ok_or("arguments 必须为对象")?,
         }),
+        "browser_snapshot" if object.is_empty() => Ok(ToolInvocation::BrowserSnapshot),
         "list_containers" if object.is_empty() => Ok(ToolInvocation::DockerSnapshot),
         "list_services" if object.is_empty() => Ok(ToolInvocation::ServiceSnapshot),
         "server_info" if args["view"] == "docker" => Ok(ToolInvocation::DockerSnapshot),
@@ -296,6 +304,25 @@ pub(crate) fn docker_listing(input: &str) -> bool {
 #[cfg(test)]
 mod inventory_scope {
     #[test]
+    fn browser_tool_accepts_no_target_and_is_never_in_default_schema() {
+        let mut call = rust_ops_ai::ToolCall {
+            id: "read".into(),
+            name: "browser_snapshot".into(),
+            arguments: "{}".into(),
+        };
+        assert_eq!(
+            super::parse_tool_call(&call),
+            Ok(super::ToolInvocation::BrowserSnapshot)
+        );
+        for args in [r#"{"url":"https://other.invalid"}"#, r#"{"script":"1"}"#] {
+            call.arguments = args.into();
+            assert!(super::parse_tool_call(&call).is_err());
+        }
+        assert!(!super::tool_schemas()
+            .to_string()
+            .contains("browser_snapshot"));
+    }
+    #[test]
     fn docker_only() {
         let call = rust_ops_ai::ToolCall {
             id: "scope".into(),
@@ -331,7 +358,7 @@ pub(crate) fn extend_files(schema: &mut Value, can_write: bool) {
     for (name, description, keys) in [
         (
             "grep_search",
-            "SFTP 单个文本文件按字面量查找，返回行号。",
+            "SFTP 文件或目录文本检索，返回路径与行号。默认递归、区分大小写、字面量。可指定 ignore_case、regex、recursive。",
             &["path", "query"][..],
         ),
         (
@@ -348,10 +375,15 @@ pub(crate) fn extend_files(schema: &mut Value, can_write: bool) {
         if !can_write && name != "grep_search" {
             continue;
         }
-        let props = keys
+        let mut props = keys
             .iter()
             .map(|k| (k.to_string(), json!({"type":"string"})))
             .collect::<serde_json::Map<_, _>>();
+        if name=="grep_search"{
+            for key in ["ignore_case","regex","recursive"]{
+                props.insert(key.to_string(),json!({"type":"boolean"}));
+            }
+        }
         items.push(json!({"type":"function","function":{"name":name,"description":description,"parameters":{"type":"object","properties":props,"required":keys,"additionalProperties":false}}}))
     }
 }
@@ -379,7 +411,17 @@ fn file_operation(name: &str, args: &Value) -> Result<ToolInvocation, String> {
         if query.is_empty() || query.len() > 1024 || query.contains('\n') {
             return Err("请提供单行查找文本".into());
         }
-        return Ok(ToolInvocation::Grep { path, query });
+        let flag = |key: &str, default: bool| match args.get(key) {
+            Some(v) => v.as_bool().ok_or_else(|| format!("{key} 必须是布尔值")),
+            None => Ok(default),
+        };
+        return Ok(ToolInvocation::Grep {
+            path,
+            query,
+            ignore_case: flag("ignore_case", false)?,
+            regex: flag("regex", false)?,
+            recursive: flag("recursive", true)?,
+        });
     }
     let (old, text) = if name == "edit_file" {
         let old = field("old_text")?;
@@ -391,6 +433,25 @@ fn file_operation(name: &str, args: &Value) -> Result<ToolInvocation, String> {
         (None, field("content")?)
     };
     Ok(ToolInvocation::FileChange { path, old, text })
+}
+#[test]
+fn grep_options_are_explicit_boolean_flags() {
+    let args =
+        json!({"path":"/tmp","query":"A.*","regex":true,"ignore_case":true,"recursive":false});
+    assert!(matches!(
+        file_operation("grep_search", &args),
+        Ok(ToolInvocation::Grep {
+            regex: true,
+            ignore_case: true,
+            recursive: false,
+            ..
+        })
+    ));
+    assert!(file_operation(
+        "grep_search",
+        &json!({"path":"/tmp","query":"a","regex":"true"})
+    )
+    .is_err());
 }
 #[test]
 fn file_inputs_preserve_whitespace_and_reject_parent_traversal() {

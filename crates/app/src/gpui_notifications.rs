@@ -19,12 +19,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod destination;
+pub(crate) use destination::Destination;
 #[derive(Default)]
 pub(crate) struct NoticeUi {
     pub unread: usize,
     pub current_chat: std::collections::HashSet<rust_ops_common::ids::TaskId>,
     pub reported: std::collections::HashSet<rust_ops_common::ids::TaskId>,
-    recent: VecDeque<(NoticeLevel, String, String)>,
+    recent: VecDeque<(NoticeLevel, String, String, Destination)>,
+    targets: destination::Targets,
+    banner_target: Destination,
+    inactive: bool,
+    pub(crate) focused_task: Option<rust_ops_common::ids::TaskId>,
     banner: Option<(NoticeLevel, String)>,
     timer: Option<gpui::Task<()>>,
     expanded: bool,
@@ -79,10 +85,10 @@ fn label(level: NoticeLevel, l: Language) -> &'static str {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 fn native_alert(body: &str, sound: bool) -> bool {
     let mut notification = notify_rust::Notification::new();
-    notification.summary("BLS-OPS").body(body);
+    notification.summary("Airlock").body(body);
     if sound {
         notification.sound_name(if cfg!(target_os = "macos") {
             "Glass"
@@ -118,7 +124,19 @@ impl DesktopApp {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(260))
+                .await;
+            let _ = weak.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
         self.workspace.notices.hidden = !window.visibility().is_visible();
+        self.workspace.notices.inactive = !window.is_window_active();
+        cx.observe_window_activation(window, |app, w, _| {
+            app.workspace.notices.inactive = !w.is_window_active();
+        })
+        .detach();
         cx.observe_window_visibility(window, |app, _, visibility, cx| {
             app.set_work_hidden(!visibility.is_visible(), cx);
         })
@@ -130,11 +148,37 @@ impl DesktopApp {
         body: &'static str,
         sound: bool,
         test: bool,
+        target: Destination,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(windows)]
+        let activate = self.tray.as_ref().map(|t| t.notification_callback(target));
+        #[cfg(not(windows))]
+        let _ = target;
         crate::gpui_app::run_background(
             cx,
-            async move { native_alert(body, sound) },
+            async move {
+                #[cfg(windows)]
+                {
+                    use tauri_winrt_notification::{Sound, Toast};
+                    // Same unpackaged identity as notify-rust. Send only generic text,
+                    // with a local click callback, never a protocol or shell command.
+                    Toast::new(Toast::POWERSHELL_APP_ID)
+                        .title("Airlock")
+                        .text1(body)
+                        .sound(sound.then_some(Sound::Default))
+                        .on_activated(move |_| {
+                            if let Some(callback) = &activate {
+                                callback()
+                            }
+                            Ok(())
+                        })
+                        .show()
+                        .is_ok()
+                }
+                #[cfg(not(windows))]
+                native_alert(body, sound)
+            },
             move |app, ok, cx| {
                 if test {
                     app.workspace.notices.test_sent = ok;
@@ -164,6 +208,16 @@ impl DesktopApp {
     pub(crate) fn accept_notice(&mut self, envelope: &EventEnvelope, cx: &mut Context<Self>) {
         let l = self.lang();
         use rust_ops_common::events::ServerConnectionState as State;
+        if let AppEvent::ChatCompleted {
+            session_id,
+            message_id,
+            outcome,
+        } = &envelope.event
+        {
+            self.track_reply(*session_id, *message_id, outcome);
+            return;
+        }
+        let target = self.workspace.notices.targets.take(envelope);
         let (level, message) = match &envelope.event {
             AppEvent::ServerState { server_id, state }
                 if self.workspace.native.health.is_reconnecting(*server_id) =>
@@ -209,6 +263,7 @@ impl DesktopApp {
                     return;
                 }
                 if foreground
+                    && !target.decision()
                     && !self.workspace.notices.hidden
                     && !self.settings_open
                     && self.workspace.native.page.is_none()
@@ -221,6 +276,10 @@ impl DesktopApp {
                     .map(|t| redact_str(&t.title))
                     .unwrap_or_else(|| l.pick("后台任务", "Task").into());
                 match outcome {
+                    TaskOutcome::Succeeded if target.decision() => (
+                        NoticeLevel::Warning,
+                        l.pick("任务等待你的答复", "A task needs your input").into(),
+                    ),
                     TaskOutcome::Succeeded => (NoticeLevel::Success, title),
                     TaskOutcome::Failed { message } => (
                         NoticeLevel::Error,
@@ -253,14 +312,16 @@ impl DesktopApp {
             && state
                 .recent
                 .front()
-                .is_some_and(|(l, m, _)| *l == level && m == &message)
+                .is_some_and(|(l, m, _, dest)| *l == level && m == &message && *dest == target)
         {
             return;
         }
         state.last_seen = Some(Instant::now());
-        state.recent.push_front((level, message.clone(), stamp));
+        state
+            .recent
+            .push_front((level, message.clone(), stamp, target));
         state.recent.truncate(50);
-        if !enabled(ui, level) || reading && !state.hidden {
+        if !target.allowed(ui, level) || reading && !state.hidden && !state.inactive {
             return;
         }
         state.unread = (state.unread + 1).min(50);
@@ -274,36 +335,24 @@ impl DesktopApp {
             });
         if show_banner {
             state.banner = Some((level, message));
+            state.banner_target = target;
             state.serial = state.serial.wrapping_add(1);
             state.expanded = false;
             state.hovering = false;
         }
         // Keep chat text, server names and file paths out of the OS notification center.
         if ui.desktop_notifications
-            && state.hidden
+            && (state.hidden || (target.decision() && state.inactive))
             && level != NoticeLevel::Info
-            && state.last_desktop.is_none_or(|(when, last)| {
-                when.elapsed() >= Duration::from_secs(2)
-                    || (level == NoticeLevel::Error && last != level)
-            })
+            && (target.decision()
+                || state.last_desktop.is_none_or(|(when, last)| {
+                    when.elapsed() >= Duration::from_secs(2)
+                        || (level == NoticeLevel::Error && last != level)
+                }))
         {
             state.last_desktop = Some((Instant::now(), level));
             let sound = !ui.mute_notifications;
-            let text = match level {
-                NoticeLevel::Success => l.pick(
-                    "任务已完成，请在通知中心查看详情。",
-                    "A task finished. Open notifications for details.",
-                ),
-                NoticeLevel::Error => l.pick(
-                    "操作失败，请在通知中心查看详情。",
-                    "An operation failed. Open notifications for details.",
-                ),
-                _ => l.pick(
-                    "有新的提醒，请查看通知中心。",
-                    "Open notifications for details.",
-                ),
-            };
-            self.desktop_alert(text, sound, false, cx);
+            self.desktop_alert(target.toast(l, level), sound, false, target, cx);
         }
         if show_banner {
             self.dismiss_after(
@@ -346,6 +395,7 @@ impl DesktopApp {
     ) -> Option<AnyElement> {
         let state = &self.workspace.notices;
         let (level, message) = state.banner.as_ref()?;
+        let target = state.banner_target;
         if self.config.ui.hide_banners || self.workspace.picker.is_some() || self.palette_open {
             return None;
         }
@@ -445,13 +495,17 @@ impl DesktopApp {
                         .child(body)
                         .when(!state.expanded && (long || !self.settings_open), |view| {
                             view.cursor_pointer().on_click(cx.listener(
-                                move |a, event: &ClickEvent, _, cx| {
+                                move |a, event: &ClickEvent, w, cx| {
                                     if long {
                                         a.workspace.notices.expanded = true;
                                         a.dismiss_after(5, cx);
                                         cx.notify();
                                     } else {
-                                        a.open_notice_menu(event.position(), cx);
+                                        if target == Destination::Inbox {
+                                            a.open_notice_menu(event.position(), cx)
+                                        } else {
+                                            a.open_notice_target(target, w, cx)
+                                        }
                                     }
                                 },
                             ))
@@ -533,54 +587,49 @@ impl DesktopApp {
                     .id("notice-history")
                     .max_h(px(300.))
                     .overflow_y_scroll()
-                    .children(
-                        recent
-                            .iter()
-                            .enumerate()
-                            .map(|(i, (level, message, time))| {
-                                let color = match level {
-                                    NoticeLevel::Error => p.danger,
-                                    NoticeLevel::Warning => p.warning,
-                                    NoticeLevel::Success => p.success,
-                                    NoticeLevel::Info => p.ai,
-                                };
-                                div()
-                                    .py(px(5.))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child(
-                                                div()
-                                                    .text_color(color)
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .child(label(*level, l)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(6.))
-                                                    .child(note(&p, time.clone()))
-                                                    .child(
-                                                        self.copy_notice(
-                                                            ("copy-notice", i),
-                                                            message,
-                                                        ),
-                                                    ),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .whitespace_normal()
-                                            .text_size(p.text(13.))
-                                            .line_height(p.text(20.))
-                                            .child(message.clone()),
-                                    )
-                            }),
-                    ),
+                    .children(recent.iter().enumerate().map(
+                        |(i, (level, message, time, target))| {
+                            let color = match level {
+                                NoticeLevel::Error => p.danger,
+                                NoticeLevel::Warning => p.warning,
+                                NoticeLevel::Success => p.success,
+                                NoticeLevel::Info => p.ai,
+                            };
+                            div()
+                                .py(px(5.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_color(color)
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(label(*level, l)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.))
+                                                .child(note(&p, time.clone()))
+                                                .child(self.jump_to_notice(i, *target, cx))
+                                                .child(
+                                                    self.copy_notice(("copy-notice", i), message),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .whitespace_normal()
+                                        .text_size(p.text(13.))
+                                        .line_height(p.text(20.))
+                                        .child(message.clone()),
+                                )
+                        },
+                    )),
             )
     }
 
@@ -614,8 +663,8 @@ impl DesktopApp {
                 ui.desktop_notifications,
                 l.pick("桌面通知", "Desktop notifications"),
                 l.pick(
-                    "窗口最小化或隐藏时发送，仅显示结果，隐藏会话内容。",
-                    "When minimized or hidden, show outcomes without chat content."
+                    "最小化或隐藏时显示任务结果，等待确认时也可在后台提醒，不显示会话内容。",
+                    "Show outcomes while minimized or hidden and decisions in the background, without chat content."
                 )
             ))
             .child(option!(
@@ -643,6 +692,7 @@ impl DesktopApp {
                                     l.pick("这是一条提示音测试通知。", "Notification sound test."),
                                     true,
                                     true,
+                                    Destination::Inbox,
                                     cx,
                                 )
                             })),
@@ -678,6 +728,13 @@ impl DesktopApp {
                 l.pick("任务完成", "Success"),
                 l.pick("任务成功后提醒。", "Notify when a task completes.")
             ))
+            .child(switch(&p,"review-alerts",l.pick("需要确认或答复","Approvals and questions"),l.pick("独立提醒审批和待答问题。启用桌面通知后，窗口不在前台时点击通知可回到对应对话。","Get separate alerts for approvals and questions. Desktop notifications open the conversation when Airlock is in the background."), !ui.work.quiet_review).on_click(cx.listener(|a,_:&ClickEvent,_,cx|{
+                let work=&mut a.config.ui.work;
+                work.quiet_review=!work.quiet_review;
+                if work.quiet_review && a.workspace.notices.banner_target.decision(){a.workspace.notices.clear_banner()}
+                a.persist_config();
+                cx.notify()
+            })))
             .child(option!(
                 hide_errors,
                 !ui.hide_errors,
@@ -710,7 +767,7 @@ impl DesktopApp {
                     .recent
                     .iter()
                     .enumerate()
-                    .map(|(i, (level, message, time))| {
+                    .map(|(i, (level, message, time,target))| {
                         div()
                             .py(px(8.))
                             .flex()
@@ -727,6 +784,7 @@ impl DesktopApp {
                                     .line_height(p.text(21.))
                                     .child(message.clone()),
                             )
+                            .child(self.jump_to_notice(i,*target,cx))
                             .child(self.copy_notice(("settings-copy-notice", i), message))
                     }),
             )

@@ -92,12 +92,10 @@ impl OpenPanels {
             .filter(|t| !visible.contains(t))
             .collect();
         let tab_width = (space / visible.len() as f32).min(130. * scale);
-        let shortcuts = ((space - tab_width * visible.len() as f32) / 28.).max(0.) as usize;
         TabLayout {
             visible,
             hidden,
             tab_width,
-            shortcuts,
         }
     }
 }
@@ -106,7 +104,6 @@ struct TabLayout {
     visible: Vec<AuxTab>,
     hidden: Vec<AuxTab>,
     tab_width: f32,
-    shortcuts: usize,
 }
 
 impl DesktopApp {
@@ -135,7 +132,6 @@ impl DesktopApp {
             visible,
             hidden,
             tab_width,
-            shortcuts,
         } = self
             .workspace
             .panels
@@ -156,14 +152,15 @@ impl DesktopApp {
                     .max_w(px(tab_width))
                     .flex()
                     .items_center()
-                    .h(px(36.))
+                    .h(px(30.))
                     .relative()
-                    .rounded(px(4.))
+                    .rounded(px(7.))
                     .cursor_pointer()
                     .gap(px(5.))
                     .pl(px(8.))
                     .pr(px(if selected { 3. } else { 8. }))
-                    .text_size(p.text(13.))
+                    .text_size(p.text(12.5))
+                    .when(selected, |b| b.font_weight(gpui::FontWeight::MEDIUM))
                     .text_color(if selected { p.fg } else { p.fg_muted })
                     .when(selected, |b| {
                         b.child(
@@ -171,8 +168,8 @@ impl DesktopApp {
                                 .absolute()
                                 .left(px(8.))
                                 .right(px(8.))
-                                .bottom(px(-4.))
-                                .h(px(3.))
+                                .bottom(px(-6.))
+                                .h(px(2.))
                                 .rounded_full()
                                 .bg(p.accent),
                         )
@@ -183,7 +180,7 @@ impl DesktopApp {
                         if tab == AuxTab::Sql {
                             b.child(self.sql_tab_icon(&p))
                         } else {
-                            b.motion_icon(icon, 14., p.nav_icon(selected))
+                            b.motion_icon(icon, 13.5, p.nav_icon(selected))
                         }
                     })
                     .child(div().min_w(px(0.)).truncate().child(label))
@@ -262,8 +259,11 @@ impl DesktopApp {
                 icon_button(&p)
                     .id("pane-menu")
                     .flex_none()
-                    .px(px(5.))
-                    .motion_icon(Icon::Plus, 15., p.icon())
+                    .size(px(26.))
+                    .px(px(0.))
+                    .justify_center()
+                    .rounded(px(6.))
+                    .motion_icon(Icon::Plus, 14., p.icon())
                     .aria_label(l.pick("新标签页", "New tab"))
                     .tooltip(crate::gpui_chrome::hint(&p, l.pick("新标签页", "New tab")))
                     .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
@@ -274,30 +274,6 @@ impl DesktopApp {
                     })),
             )
             .child(div().flex_1());
-        for tab in [
-            AuxTab::Files,
-            AuxTab::Terminal,
-            AuxTab::Monitor,
-            AuxTab::Services,
-        ]
-        .into_iter()
-        .filter(|t| !visible.contains(t) && !hidden.contains(t))
-        .take(shortcuts.min(3))
-        {
-            let (icon, label) = self.inspector_label(tab);
-            bar = bar.child(
-                icon_button(&p)
-                    .id(format!("shortcut-{tab:?}"))
-                    .flex_none()
-                    .px(px(5.))
-                    .tooltip(crate::gpui_chrome::hint(&p, label))
-                    .aria_label(label)
-                    .motion_icon(icon, 14., p.icon())
-                    .on_click(
-                        cx.listener(move |a, _: &ClickEvent, w, cx| a.activate_panel(tab, w, cx)),
-                    ),
-            );
-        }
         bar.into_any_element()
     }
 }

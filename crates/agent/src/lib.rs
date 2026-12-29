@@ -3,9 +3,11 @@
 
 mod context;
 pub use context::prepare_input;
+pub mod delivery;
 pub mod permission;
 pub mod plan;
 pub mod question;
+pub mod rules;
 pub mod runner;
 mod shell_policy;
 pub mod tools;

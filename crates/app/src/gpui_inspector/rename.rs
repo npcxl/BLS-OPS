@@ -262,7 +262,7 @@ impl DesktopApp {
                         .flex()
                         .gap(px(6.))
                         .items_center()
-                        .child(crate::gpui_chat::activity_dots(&p, cx.reduce_motion()))
+                        .child(crate::gpui_chat::activity(&p, cx.reduce_motion()))
                         .child(format!("{} · {name}", l.pick("正在重命名", "Renaming"))),
                 )
                 .into_any_element();

@@ -22,6 +22,10 @@ pub const CHAT_TASK_TITLE: &str = "AI 对话";
 /// permanently bound to this stable server id.
 #[derive(Clone)]
 pub struct ServerBinding {
+    pub(crate) inspectors: crate::server_service::Inspectors,
+    pub(crate) planning: bool,
+    pub(crate) verify_first: bool,
+    pub(crate) rules: rust_ops_agent::rules::Policy,
     pub(crate) recovery_enabled: bool,
     pub(crate) mailbox: crate::gpui_chat::steering::Mailbox,
     pub access: PermissionMode,
@@ -74,6 +78,7 @@ pub(crate) fn spawn_saved_chat(
     request: ChatRequest,
     database: Option<crate::data_tools::db_chat::Access>,
     recall: bool,
+    options: rust_ops_ai::run_options::Options,
     ready: tokio::sync::oneshot::Receiver<bool>,
 ) -> Result<TaskId, ScheduleError> {
     scheduler.spawn(CHAT_TASK_TITLE, move |ctx| async move {
@@ -113,7 +118,9 @@ pub(crate) fn spawn_saved_chat(
                 crate::chat_notes::add_context(&mut request.turns, notes);
             }
         }
-        run_chat(ctx, store, request, true, database).await
+        rust_ops_ai::run_options::CURRENT
+            .scope(options, run_chat(ctx, store, request, true, database))
+            .await
     })
 }
 fn fail_reply(
@@ -347,6 +354,7 @@ fn finish_success(
 }
 
 struct ChatAgentObserver<'a> {
+    verify_first: bool,
     phase: rust_ops_common::events::StepContext,
     mailbox: crate::gpui_chat::steering::Mailbox,
     ctx: &'a TaskContext,
@@ -375,11 +383,32 @@ pub(crate) fn publish_usage(
     }
 }
 impl AgentObserver for ChatAgentObserver<'_> {
+    fn needs_resume_check(&self) -> bool {
+        self.verify_first
+    }
     fn on_usage(&mut self, usage: &rust_ops_ai::TokenUsage) {
         publish_usage(self.ctx, self.session_id, self.message_id, usage);
     }
+    fn has_supplements(&self) -> bool {
+        self.mailbox.ready()
+    }
     fn take_supplements(&mut self) -> Vec<String> {
-        self.mailbox.receive()
+        let texts = self.mailbox.receive();
+        // Capture the same byte offset and sequence as the live tool receipts. It
+        // survives a reload and is independent of when the UI polls the queue.
+        for text in &texts {
+            self.on_step(&AgentToolStep {
+                step_id: rust_ops_common::ids::ToolCallId::new(),
+                tool: crate::gpui_chat::steering::RECEIPT.into(),
+                summary: "追加消息".into(),
+                output: text.clone(),
+                status: rust_ops_common::events::AgentToolStatus::Succeeded,
+                elapsed_ms: None,
+                content_offset: 0,
+                context: None,
+            });
+        }
+        texts
     }
     fn on_context(&mut self, tokens: usize, compacted: bool) {
         self.phase.batch += 1;
@@ -401,6 +430,16 @@ impl AgentObserver for ChatAgentObserver<'_> {
         });
     }
 
+    fn on_deployment_step(
+        &mut self,
+        step: &AgentToolStep,
+        skill: &str,
+        stage: rust_ops_common::events::DeploymentStage,
+    ) {
+        self.phase.deployment = Some(stage);
+        self.on_skill_step(step, skill);
+        self.phase.deployment = None;
+    }
     fn on_skill_step(&mut self, step: &AgentToolStep, skill: &str) {
         self.phase.skill_id = Some(skill.to_owned());
         self.on_step(step);
@@ -424,7 +463,13 @@ impl AgentObserver for ChatAgentObserver<'_> {
                 active.next().is_none().then_some((i, p.title))
             });
         }
-        step.context = Some(self.phase.clone());
+        let mut context = self.phase.clone();
+        if step.tool == "parallel_inspections" {
+            if let Some(target) = step.context.as_ref() {
+                context.server = target.server;
+            }
+        }
+        step.context = Some(context);
         if step.status == rust_ops_common::events::AgentToolStatus::Running {
             self.started
                 .entry(step.step_id)
@@ -476,6 +521,10 @@ async fn run_agent_reply(
         String::new()
     };
     let executor = ServerToolExecutor {
+        inspectors: binding.inspectors,
+        planning: binding.planning,
+        rules: binding.rules,
+        reviewed_files: Default::default(),
         hints,
         gate: Some(binding.gate),
         service: binding.service,
@@ -486,7 +535,9 @@ async fn run_agent_reply(
         binding.server_id
     );
     let mut observer = ChatAgentObserver {
+        verify_first: binding.verify_first,
         phase: rust_ops_common::events::StepContext {
+            deployment: None,
             skill_id: None,
             server: binding.server_id,
             batch: 0,
@@ -500,14 +551,21 @@ async fn run_agent_reply(
         started: Default::default(),
         steps: Vec::new(),
     };
-    let result = crate::mcp::during_run(run_work_agent(
-        &client,
-        &executor,
+    let result = crate::mcp::during_run(
+        &executor.service.mcp_sessions,
+        session_id,
+        binding.server_id,
         binding.access,
-        request.turns,
         &cancel,
-        &mut observer,
-    ))
+        run_work_agent(
+            &client,
+            &executor,
+            binding.access,
+            request.turns,
+            &cancel,
+            &mut observer,
+        ),
+    )
     .await;
     match result {
         Ok(reply) => {

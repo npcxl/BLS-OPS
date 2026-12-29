@@ -3,7 +3,7 @@
 
 fn main() {
     if let Err(error) = rust_ops_app::run() {
-        eprintln!("BLS-OPS 启动失败: {error:#}");
+        eprintln!("Airlock 启动失败: {error:#}");
         std::process::exit(1);
     }
 }

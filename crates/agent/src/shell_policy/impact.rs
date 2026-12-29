@@ -60,12 +60,12 @@ pub(super) fn access_hazard(cmd: &str, args: &[String]) -> bool {
             | "mkswap"
             | "partprobe"
             | "umount"
-            | "mount"
             | "grub-install"
             | "lvremove"
             | "vgremove"
             | "zpool"
-    ) || cmd.starts_with("mkfs.")
+    ) || (cmd == "mount" && args.iter().any(|a| !a.starts_with('-')))
+        || cmd.starts_with("mkfs.")
     {
         return true;
     }
@@ -188,4 +188,114 @@ pub(super) fn disposable(args: &[String]) -> bool {
         found = true;
     }
     found
+}
+
+/// Check service actions, not service names or strings printed by a command.
+pub(super) fn stops_service(cmd: &str, args: &[String]) -> bool {
+    use super::{first_positional, flags_with_value};
+    let is_stop = |verb: &str| {
+        matches!(
+            verb,
+            "stop" | "kill" | "down" | "pause" | "shutdown" | "quit"
+        )
+    };
+    let compose = [
+        "-f",
+        "--file",
+        "-p",
+        "--project-name",
+        "--env-file",
+        "--project-directory",
+        "--profile",
+        "--ansi",
+        "--progress",
+    ];
+    match cmd {
+        "systemctl" => first_positional(args, flags_with_value(cmd)).is_some_and(|v| {
+            is_stop(v) || v == "mask" || (v == "disable" && args.iter().any(|f| f == "--now"))
+        }),
+        "service" => args.get(1).is_some_and(|s| is_stop(s)),
+        "docker" | "podman" | "nerdctl" => {
+            let Some(verb) = first_positional(args, flags_with_value(cmd)) else {
+                return false;
+            };
+            if !matches!(verb, "compose" | "container" | "service") {
+                return is_stop(verb);
+            }
+            let start = args.iter().position(|v| v == verb).unwrap() + 1;
+            first_positional(&args[start..], &compose).is_some_and(|v| {
+                is_stop(v)
+                    || (verb == "service" && v == "rm")
+                    || (verb == "container"
+                        && v == "rm"
+                        && args.iter().any(|o| o == "-f" || o == "--force"))
+            })
+        }
+        "docker-compose" | "podman-compose" => {
+            first_positional(args, &compose).is_some_and(is_stop)
+        }
+        "nginx" | "openresty" => args
+            .windows(2)
+            .any(|pair| pair[0] == "-s" && is_stop(&pair[1])),
+        "pm2" | "supervisorctl" | "apachectl" | "apache2ctl" | "caddy" => {
+            first_positional(args, &[]).is_some_and(|s| is_stop(s) || s == "delete")
+        }
+        "kill" | "killall" | "pkill" => {
+            !args.is_empty()
+                && !args
+                    .iter()
+                    .any(|v| matches!(v.as_str(), "-0" | "-l" | "--list"))
+        }
+        _ => false,
+    }
+}
+
+/// An explicit dist/build swap, not a general exemption for recursive deletes.
+/// Both locations must be literal, and the next operation is still classified.
+pub(super) fn replace_build_output(rm: &[String], next: &[String]) -> bool {
+    let [cmd, flag, rest @ ..] = rm else {
+        return false;
+    };
+    let rest = if rest.first().is_some_and(|s| s == "--") {
+        &rest[1..]
+    } else {
+        rest
+    };
+    let [target] = rest else { return false };
+    if cmd != "rm" || !matches!(flag.as_str(), "-rf" | "-fr" | "-r") {
+        return false;
+    }
+    let [action, args @ ..] = next else {
+        return false;
+    };
+    let [source, dest] = (if args.first().is_some_and(|s| s == "--") {
+        &args[1..]
+    } else {
+        args
+    }) else {
+        return false;
+    };
+    let literal = |path: &str| {
+        path.starts_with('/')
+            && !critical_path(path)
+            && path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/-._".contains(&b))
+            && !path.split('/').any(|part| matches!(part, "." | ".."))
+    };
+    let target = target.trim_end_matches('/');
+    action == "mv"
+        && dest.trim_end_matches('/') == target
+        && literal(source)
+        && literal(target)
+        && !source.starts_with(&format!("{target}/"))
+        && source.trim_end_matches('/') != target
+        && ["/opt/", "/srv/", "/var/www/"].iter().any(|base| {
+            target
+                .strip_prefix(base)
+                .and_then(|p| p.rsplit_once('/'))
+                .is_some_and(|(app, name)| {
+                    !app.is_empty() && matches!(name, "dist" | "build" | "out")
+                })
+        })
 }

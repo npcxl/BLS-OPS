@@ -1,5 +1,10 @@
-//! Text goes in the model request. Other files require an explicit, create-only
-//! SFTP upload. Neither local paths nor binary contents become model input.
+//! Explicit server uploads and per-turn model inputs share one scoped draft.
+mod input;
+#[cfg(test)]
+mod routing_tests;
+pub(crate) mod sent;
+pub(crate) mod viewer;
+use input::{inspect, Part, MEDIA_LIMIT};
 mod paste;
 mod view;
 use crate::{
@@ -19,7 +24,7 @@ struct Target(ServerId, String, u16, String);
 
 enum FileState {
     Reading,
-    Text(String),
+    Model(Part),
     Local(u64),
     Upload {
         task: TaskId,
@@ -36,26 +41,70 @@ enum Origin {
     Upload(PathBuf),
     Inline(PathBuf),
     Clipboard {
-        path: PathBuf,
-        _dir: tempfile::TempDir,
+        image: std::sync::Arc<gpui::Image>,
+        staged: Option<paste::Staged>,
     },
-    PreparingImage,
     Server,
 }
 impl Origin {
     fn local(&self) -> Option<&PathBuf> {
         match self {
             Origin::Upload(path) | Origin::Inline(path) => Some(path),
-            Origin::Clipboard { path, .. } => Some(path),
-            Origin::Server | Origin::PreparingImage => None,
+            Origin::Clipboard { staged, .. } => staged.as_ref().map(|s| &s.path),
+            Origin::Server => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Route {
+    Chat,
+    Server,
+    Both,
+}
+
+impl Route {
+    pub(crate) fn label(self, l: rust_ops_ui::theme::Language) -> &'static str {
+        match self {
+            Self::Chat => l.pick("仅对话", "Chat only"),
+            Self::Server => l.pick("仅服务器", "Server only"),
+            Self::Both => l.pick("对话和服务器", "Chat + server"),
         }
     }
 }
 struct Item {
+    route: Route,
+    // Retained across Local -> Upload -> Remote only for the dual destination.
+    also: Option<Part>,
     key: Uuid,
     name: String,
     origin: Origin,
     state: FileState,
+}
+impl Item {
+    fn part(&self) -> Option<&Part> {
+        match &self.state {
+            FileState::Model(p) => Some(p),
+            _ if self.route == Route::Both => self.also.as_ref(),
+            _ => None,
+        }
+    }
+    fn adjustable(&self) -> bool {
+        matches!(self.origin, Origin::Inline(_) | Origin::Clipboard { .. })
+            && matches!(
+                self.state,
+                FileState::Local(_) | FileState::Model(_) | FileState::Error(_)
+            )
+    }
+    fn switch(&mut self, route: Route) -> Option<Uuid> {
+        if !self.adjustable() || self.route == route {
+            return None;
+        }
+        self.key = Uuid::new_v4();
+        self.route = route;
+        self.also = None;
+        self.state = FileState::Reading;
+        Some(self.key)
+    }
 }
 // Both attachment preparation and reconnect may finish after a user edit.
 // Compare the actual composer, before expansion of numbered answers.
@@ -110,8 +159,8 @@ impl Files {
     pub(crate) fn preview_text(&self) -> Option<(&str, &str)> {
         let key = self.preview?;
         let item = self.items.iter().find(|i| i.key == key)?;
-        match &item.state {
-            FileState::Text(data) => Some((&item.name, data)),
+        match item.part()? {
+            Part::Text(data) => Some((&item.name, data)),
             _ => None,
         }
     }
@@ -132,6 +181,8 @@ impl Files {
         self.items.push(Item {
             key: Uuid::new_v4(),
             name: path.rsplit('/').next().unwrap_or_default().to_owned(),
+            route: Route::Server,
+            also: None,
             origin: Origin::Server,
             state: FileState::Remote { path, target },
         });
@@ -144,23 +195,55 @@ impl Files {
     }
     pub(crate) fn ready(&self) -> bool {
         !self.items.is_empty()
-            && self
-                .items
-                .iter()
-                .all(|i| matches!(i.state, FileState::Text(_) | FileState::Remote { .. }))
+            && self.items.iter().all(|i| {
+                matches!(i.state, FileState::Model(_) | FileState::Remote { .. })
+                    && (i.route != Route::Both || i.also.is_some())
+            })
+    }
+    pub(crate) fn chat_only(&self) -> bool {
+        !self.items.is_empty() && self.items.iter().all(|i| i.route == Route::Chat)
+    }
+    pub(crate) fn has_model_input(&self) -> bool {
+        self.items.iter().any(|i| i.part().is_some())
+    }
+    pub(crate) fn attach_to(&self, turns: &mut [rust_ops_ai::ChatTurn]) {
+        if !self.ready() {
+            return;
+        }
+        if let Some(user) = turns.last_mut().filter(|t| t.role == "user") {
+            user.attach_files(
+                self.items
+                    .iter()
+                    .filter_map(|item| match item.part()? {
+                        Part::Media { file, .. } => Some(file.clone()),
+                        Part::Text(_) => None,
+                    })
+                    .collect(),
+            )
+        }
     }
     fn compose(&self, target: Option<Target>) -> Result<String, &'static str> {
-        let mut text = String::new();
+        let mut texts = String::new();
+        let mut paths = String::new();
+        let mut media = String::new();
         for item in &self.items {
-            match &item.state {
-                FileState::Text(data) => {
-                    text.push_str(&format!("\n\n--- 附件 · {} ---\n{data}", item.name));
+            match item.part() {
+                Some(Part::Text(data)) => {
+                    texts.push_str(&format!("\n\n--- 附件 · {} ---\n{data}", item.name))
                 }
+                Some(Part::Media { .. }) => {
+                    media.push_str(&format!("\n\n[本轮对话附件 · {}]", item.name))
+                }
+                None if item.route == Route::Both => return Err("对话附件未就绪，请重试。"),
+                None => {}
+            }
+            match &item.state {
+                FileState::Model(_) => {}
                 FileState::Remote {
                     target: owner,
                     path,
                 } if target.as_ref() == Some(owner) => {
-                    text.push_str(&format!("\n\n服务器附件路径 {path}"));
+                    paths.push_str(&format!("\n\n服务器附件路径 {path}"));
                 }
                 FileState::Remote { .. } => {
                     return Err("附件属于其他服务器，请切回原服务器或移除引用。")
@@ -169,68 +252,32 @@ impl Files {
                 _ => return Err("附件尚未就绪，请重试或移除。"),
             }
         }
-        Ok(text)
+        Ok(format!("{texts}{paths}{media}"))
     }
     fn settle(&mut self, key: Uuid, state: FileState) {
-        let previous: usize = self
+        let (text, media) = self
             .items
             .iter()
-            .filter_map(|i| match &i.state {
-                FileState::Text(t) if i.key != key => Some(t.len()),
-                _ => None,
-            })
-            .sum();
+            .filter(|i| i.key != key)
+            .filter_map(Item::part)
+            .map(Part::budget)
+            .fold((0, 0), |(a, b), (t, m)| (a + t, b + m));
         if let Some(item) = self.items.iter_mut().find(|i| i.key == key) {
             item.state = match state {
-                FileState::Text(text) if previous + text.len() > TEXT_LIMIT => {
-                    FileState::Local(text.len() as u64)
+                FileState::Model(part) if text + part.budget().0 > TEXT_LIMIT => {
+                    FileState::Error("文本附件合计超过 64 KiB，请精简或移除部分附件。".into())
+                }
+                FileState::Model(part) if media + part.budget().1 > MEDIA_LIMIT => {
+                    FileState::Error("图片和 PDF 合计超过 20 MiB，请缩小或分批发送。".into())
+                }
+                FileState::Model(part) if item.route == Route::Both => {
+                    let size = part.original_size();
+                    item.also = Some(part);
+                    FileState::Local(size)
                 }
                 state => state,
             };
         }
-    }
-}
-fn inspect(path: &std::path::Path, lang: rust_ops_ui::theme::Language, upload: bool) -> FileState {
-    let Ok(meta) = path.symlink_metadata() else {
-        return FileState::Error("文件无法访问".into());
-    };
-    if !meta.is_file() || meta.len() == 0 {
-        return FileState::Error("请选择非空普通文件".into());
-    }
-    let name = path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_lowercase();
-    if matches!(
-        name.as_str(),
-        "id_rsa" | "id_ed25519" | "id_ecdsa" | ".env" | ".netrc"
-    ) || [".pem", ".key", ".pfx", ".p12", ".ppk"]
-        .iter()
-        .any(|ext| name.ends_with(ext))
-        || name.starts_with(".env.")
-    {
-        return FileState::Error("凭据文件请通过专用设置管理".into());
-    }
-    if meta.len() > TEXT_LIMIT as u64 || name.ends_with(".zip") {
-        return FileState::Local(meta.len());
-    }
-    match crate::gpui_workspace::read_attachment(path, lang) {
-        Ok((_, s)) if s.contains("-----BEGIN ") && s.contains("PRIVATE KEY-----") => {
-            FileState::Error("已阻止发送私钥".into())
-        }
-        Ok((_, s)) => {
-            let clean = rust_ops_common::redact::redact_str(&s);
-            if clean != s {
-                return FileState::Error("检测到凭据信息，请先脱敏".into());
-            }
-            if upload {
-                FileState::Local(meta.len())
-            } else {
-                FileState::Text(s)
-            }
-        }
-        Err(_) => FileState::Local(meta.len()),
     }
 }
 
@@ -259,6 +306,20 @@ impl DesktopApp {
             .current_session
             .and_then(|id| self.workspace.attachments.get(&id))
             .is_some_and(|f| !f.items.is_empty())
+    }
+    pub(crate) fn offline_chat_draft(&self) -> bool {
+        self.offline()
+            && self
+                .chat
+                .current_session
+                .and_then(|id| self.workspace.attachments.get(&id))
+                .is_some_and(Files::chat_only)
+    }
+    pub(crate) fn has_model_input(&self) -> bool {
+        self.chat
+            .current_session
+            .and_then(|id| self.workspace.attachments.get(&id))
+            .is_some_and(Files::has_model_input)
     }
     pub(crate) fn waiting_for_files(&self) -> bool {
         self.chat
@@ -430,7 +491,17 @@ impl DesktopApp {
             }
         });
     }
-    pub(crate) fn attach_dropped_text(
+    pub(crate) fn attach_server_drop(
+        &mut self,
+        paths: &gpui::ExternalPaths,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = self.chat.current_session {
+            cx.stop_propagation();
+            self.attach_paths(id, paths.paths().to_vec(), true, cx)
+        }
+    }
+    pub(crate) fn attach_model_drop(
         &mut self,
         paths: &gpui::ExternalPaths,
         cx: &mut Context<Self>,
@@ -463,7 +534,9 @@ impl DesktopApp {
         self.workspace.error = None;
         for file in paths {
             let list = self.workspace.attachments.entry(id).or_default();
-            if list.items.iter().any(|i| i.origin.local() == Some(&file)) {
+            if list.items.iter().any(|i| {
+                i.origin.local() == Some(&file) && matches!(i.origin, Origin::Upload(_)) == upload
+            }) {
                 continue;
             }
             let name = file
@@ -475,6 +548,8 @@ impl DesktopApp {
             list.items.push(Item {
                 key,
                 name,
+                route: if upload { Route::Server } else { Route::Chat },
+                also: None,
                 origin: if upload {
                     Origin::Upload(file)
                 } else {
@@ -486,6 +561,33 @@ impl DesktopApp {
         }
         cx.notify();
     }
+    pub(crate) fn switch_attachment(
+        &mut self,
+        id: SessionId,
+        key: Uuid,
+        route: Route,
+        cx: &mut Context<Self>,
+    ) {
+        if self.chat.current_session != Some(id) {
+            return;
+        }
+        let Some(files) = self.workspace.attachments.get_mut(&id) else {
+            return;
+        };
+        let Some(next) = files
+            .items
+            .iter_mut()
+            .find(|i| i.key == key)
+            .and_then(|i| i.switch(route))
+        else {
+            return;
+        };
+        files.intent = None;
+        files.preview = None;
+        self.workspace.error = None;
+        self.load_item(id, next, cx);
+        cx.notify()
+    }
     fn load_item(&mut self, id: SessionId, key: Uuid, cx: &mut Context<Self>) {
         let lang = self.lang();
         let Some(item) = self
@@ -496,11 +598,37 @@ impl DesktopApp {
         else {
             return;
         };
+        item.also = None;
+        item.state = FileState::Reading;
+        if let Origin::Clipboard { image, staged } = &mut item.origin {
+            // Switching back to chat drops the previous temporary server copy.
+            *staged = None;
+            let image = image.clone();
+            let route = item.route;
+            let name = item.name.clone();
+            run_background(
+                cx,
+                async move { paste::prepare(&image, &name, route) },
+                move |a, (state, staged), _| {
+                    let Some(files) = a.workspace.attachments.get_mut(&id) else {
+                        return;
+                    };
+                    files.settle(key, state);
+                    if let Some(item) = files.items.iter_mut().find(|i| i.key == key) {
+                        if matches!(item.state, FileState::Local(_)) {
+                            if let Origin::Clipboard { staged: saved, .. } = &mut item.origin {
+                                *saved = staged;
+                            }
+                        }
+                    }
+                },
+            );
+            return;
+        }
         let Some(path) = item.origin.local().cloned() else {
             return;
         };
-        let upload = !matches!(item.origin, Origin::Inline(_));
-        item.state = FileState::Reading;
+        let upload = item.route == Route::Server;
         run_background(
             cx,
             async move { inspect(&path, lang, upload) },
@@ -521,9 +649,9 @@ impl DesktopApp {
             multiple: true,
             prompt: Some(
                 (if upload {
-                    self.lang().pick("上传附件", "Upload files")
+                    self.lang().pick("上传附件到服务器", "Upload to server")
                 } else {
-                    self.lang().pick("附加文本", "Attach text")
+                    self.lang().pick("添加到对话", "Add to chat")
                 })
                 .into(),
             ),
@@ -542,10 +670,15 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn text_state(text: String) -> FileState {
+        FileState::Model(Part::Text(text))
+    }
     fn item(state: FileState) -> Item {
         Item {
             key: Uuid::new_v4(),
             name: "test.zip".into(),
+            route: Route::Server,
+            also: None,
             origin: Origin::Upload(PathBuf::from("test.zip")),
             state,
         }
@@ -575,8 +708,8 @@ mod tests {
     fn preview_only_uses_the_selected_text_snapshot() {
         let mut f = Files {
             items: vec![
-                item(FileState::Text("first".into())),
-                item(FileState::Text("second".into())),
+                item(text_state("first".into())),
+                item(text_state("second".into())),
                 item(FileState::Local(100)),
             ],
             ..Default::default()
@@ -616,16 +749,16 @@ mod tests {
         std::fs::write(&path, "<html/>").unwrap();
         let l = rust_ops_ui::theme::Language::Zh;
         assert!(matches!(inspect(&path, l, true), FileState::Local(7)));
-        assert!(matches!(inspect(&path, l, false), FileState::Text(_)));
+        assert!(matches!(
+            inspect(&path, l, false),
+            FileState::Model(Part::Text(_))
+        ));
     }
     #[test]
     fn send_requires_all_files_and_same_server() {
         let target = Target(ServerId::new(), "a".into(), 22, "demo".into());
         let mut f = Files {
-            items: vec![
-                item(FileState::Reading),
-                item(FileState::Text("data".into())),
-            ],
+            items: vec![item(FileState::Reading), item(text_state("data".into()))],
             ..Default::default()
         };
         assert!(f.busy() && !f.ready());
@@ -649,13 +782,13 @@ mod tests {
         let mut f = Files {
             items: vec![
                 item(FileState::Reading),
-                item(FileState::Text("x".repeat(TEXT_LIMIT))),
+                item(text_state("x".repeat(TEXT_LIMIT))),
             ],
             ..Default::default()
         };
-        f.settle(Uuid::new_v4(), FileState::Text("late".into()));
+        f.settle(Uuid::new_v4(), text_state("late".into()));
         assert!(f.busy());
-        f.settle(f.items[0].key, FileState::Text("a".into()));
+        f.settle(f.items[0].key, text_state("a".into()));
         assert!(!f.ready());
         let tmp = tempfile::tempdir().unwrap();
         let key = tmp.path().join("config.txt");

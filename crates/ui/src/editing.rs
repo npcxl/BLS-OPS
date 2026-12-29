@@ -41,6 +41,12 @@ impl<T> Default for Edits<T> {
     }
 }
 impl<T> Edits<T> {
+    pub(crate) fn menu_state(&self) -> crate::text_input::EditHistoryState {
+        crate::text_input::EditHistoryState {
+            can_undo: !self.past.is_empty(),
+            can_redo: !self.future.is_empty(),
+        }
+    }
     pub(crate) fn checkpoint(&mut self, value: T, size: usize) {
         self.future.clear();
         self.past.push_back((value, size));

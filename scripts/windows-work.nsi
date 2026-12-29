@@ -3,7 +3,7 @@ Unicode true
 !include "LogicLib.nsh"
 !include "MUI2.nsh"
 !include "x64.nsh"
-Name "BLS-OPS Work"
+Name "Airlock"
 OutFile "${OUTPUT}"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
@@ -13,11 +13,11 @@ SetCompressorDictSize 32
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
 VIProductVersion "${VERSION}.0"
-VIAddVersionKey "ProductName" "BLS-OPS Work"
-VIAddVersionKey "CompanyName" "BLS-OPS contributors"
-VIAddVersionKey "FileDescription" "BLS-OPS Work Setup"
+VIAddVersionKey "ProductName" "Airlock"
+VIAddVersionKey "CompanyName" "Airlock contributors"
+VIAddVersionKey "FileDescription" "Airlock Setup"
 VIAddVersionKey "FileVersion" "${VERSION}"
-VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 BLS-OPS contributors"
+VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 Airlock contributors"
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -57,7 +57,7 @@ Function .onInit
 done:
 FunctionEnd
 
-Section "BLS-OPS Work"
+Section "Airlock"
     SetShellVarContext current
     SetOutPath "$INSTDIR"
     StrCpy $Backup ""
@@ -114,7 +114,7 @@ restore:
     Exec '"$INSTDIR\${APP}" --work-rollback'
     Goto failed
 locked:
-    MessageBox MB_OK|MB_ICONEXCLAMATION "请先从托盘退出 BLS-OPS Work，再重新安装。$\r$\nQuit BLS-OPS Work from the tray and retry." /SD IDOK
+    MessageBox MB_OK|MB_ICONEXCLAMATION "请先从托盘退出 Airlock，再重新安装。$\r$\nQuit Airlock from the tray and retry." /SD IDOK
 failed:
     Delete "$INSTDIR\work.pending"
     SetErrorLevel 1
@@ -124,8 +124,11 @@ commit:
     Delete "$INSTDIR\work.previous"
 !ifndef TEST_INSTALL_DIR
     WriteUninstaller "$INSTDIR\Uninstall.exe"
-    CreateShortcut "$SMPROGRAMS\BLS-OPS Work.lnk" "$INSTDIR\${APP}"
-    WriteRegStr HKCU "${REG}" "DisplayName" "BLS-OPS Work"
+    ClearErrors
+    CreateShortcut "$SMPROGRAMS\Airlock.lnk" "$INSTDIR\${APP}"
+    IfErrors +2
+    Delete "$SMPROGRAMS\BLS-OPS Work.lnk"
+    WriteRegStr HKCU "${REG}" "DisplayName" "Airlock"
     WriteRegStr HKCU "${REG}" "DisplayVersion" "${VERSION}"
     WriteRegStr HKCU "${REG}" "DisplayIcon" "$INSTDIR\${APP}"
     WriteRegStr HKCU "${REG}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
@@ -141,13 +144,14 @@ Section "Uninstall"
     ClearErrors
     Delete "$INSTDIR\${APP}"
     IfErrors 0 +3
-    MessageBox MB_OK "请先退出 BLS-OPS Work。 / Quit Work first." /SD IDOK
+    MessageBox MB_OK "请先退出 Airlock。 / Quit Airlock first." /SD IDOK
     Abort
     Delete "$INSTDIR\work.previous"
     Delete "$INSTDIR\work.pending"
     Delete "$INSTDIR\.work-ready"
     Delete "$INSTDIR\Uninstall.exe"
     Delete "$SMPROGRAMS\BLS-OPS Work.lnk"
+    Delete "$SMPROGRAMS\Airlock.lnk"
     DeleteRegKey HKCU "${REG}"
     RMDir "$INSTDIR"
 SectionEnd

@@ -42,23 +42,39 @@ pub(super) struct Request {
     pub query: String,
 }
 fn statement(input: &str) -> Result<&str> {
+    check_statement(input, false)
+}
+
+// EXPLAIN ANALYZE executes the statement. Accept no options, procedures,
+// multiple statements or writes, even in a model-generated suggestion.
+pub(super) fn check_statement(input: &str, sqlite: bool) -> Result<&str> {
     let text = input.trim();
     let text = text.strip_suffix(';').unwrap_or(text).trim();
     ensure!(
         !text.contains(';') && !text.contains("/*") && !text.contains("--") && !text.contains('\0'),
         "只支持一条不含注释的查询"
     );
-    ensure!(
-        matches!(
-            text.split_whitespace()
-                .next()
-                .unwrap_or("")
-                .to_ascii_uppercase()
-                .as_str(),
-            "SELECT" | "SHOW"
-        ),
-        "此处只接受 SELECT 或 SHOW"
-    );
+    let mut words = text.split_whitespace();
+    let first = words.next().unwrap_or("").to_ascii_lowercase();
+    match first.as_str() {
+        "select" => {}
+        "show" if !sqlite => {}
+        "explain" => {
+            let mut next = words.next().unwrap_or_default();
+            if sqlite && next.eq_ignore_ascii_case("query") {
+                ensure!(
+                    words.next().is_some_and(|s| s.eq_ignore_ascii_case("plan")),
+                    "仅允许 EXPLAIN QUERY PLAN SELECT"
+                );
+                next = words.next().unwrap_or_default();
+            }
+            ensure!(
+                next.eq_ignore_ascii_case("select"),
+                "仅可查看 SELECT 的执行计划，不支持 ANALYZE 或其他参数"
+            );
+        }
+        _ => bail!("仅支持单条只读 SELECT、SHOW 或 EXPLAIN SELECT"),
+    }
     let lower = text.to_ascii_lowercase();
     ensure!(
         !lower
@@ -69,7 +85,56 @@ fn statement(input: &str) -> Result<&str> {
             )),
         "不支持导出文件、读取文件、锁定或写入结果"
     );
+    if first == "explain" {
+        ensure!(
+            !lower
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|w| matches!(
+                    w,
+                    "analyze"
+                        | "analyse"
+                        | "insert"
+                        | "update"
+                        | "delete"
+                        | "drop"
+                        | "alter"
+                        | "create"
+                        | "truncate"
+                        | "call"
+                        | "copy"
+                        | "merge"
+                        | "replace"
+                        | "lock"
+                        | "execute"
+                        | "prepare"
+                        | "nextval"
+                        | "setval"
+                )),
+            "执行计划仅允许无写入操作的 SELECT"
+        );
+    }
     Ok(text)
+}
+pub(super) fn is_plan(input: &str) -> bool {
+    input
+        .split_whitespace()
+        .next()
+        .is_some_and(|s| s.eq_ignore_ascii_case("explain"))
+}
+pub(super) fn explain(kind: Engine, input: &str) -> Result<String> {
+    ensure!(kind != Engine::Redis, "Redis 不支持 SQL 执行计划");
+    let query = check_statement(input, kind == Engine::SQLite)?;
+    if is_plan(query) {
+        return Ok(query.to_owned());
+    }
+    let prefix = if kind == Engine::SQLite {
+        "EXPLAIN QUERY PLAN"
+    } else {
+        "EXPLAIN"
+    };
+    let sql = format!("{prefix} {query}");
+    check_statement(&sql, kind == Engine::SQLite)?;
+    Ok(sql)
 }
 fn redis_command(text: &str) -> Result<redis::Cmd> {
     let mut words = text.split_whitespace();
@@ -164,7 +229,10 @@ impl Request {
         let mut conn = Conn::new(opts).await.context("MySQL 连接失败")?;
         conn.query_drop("START TRANSACTION READ ONLY").await?;
         let mut cursor = conn.query_iter(sql).await?;
-        let mut table = Table::default();
+        let mut table = Table {
+            plan: is_plan(sql),
+            ..Default::default()
+        };
         ensure!(cursor.columns_ref().len() <= 128, "请选择不超过 128 列");
         table.headers = cursor
             .columns_ref()
@@ -212,7 +280,10 @@ impl Request {
         });
         conn.batch_execute("BEGIN READ ONLY; SET LOCAL statement_timeout = '15s'")
             .await?;
-        let mut table = Table::default();
+        let mut table = Table {
+            plan: is_plan(sql),
+            ..Default::default()
+        };
         let mut bytes = 0;
         let mut cursor = Box::pin(conn.simple_query_raw(sql).await?);
         while let Some(msg) = cursor.try_next().await? {
@@ -341,6 +412,36 @@ mod tests {
         assert!(redis_command("SCAN 82 COUNT 50").is_ok());
         assert!(redis_command("SCAN 0 COUNT 500000").is_err());
         assert!(redis_command("SCAN 0 MATCH *").is_err());
+    }
+    #[test]
+    fn explain_is_plan_only_and_dialect_bound() {
+        assert_eq!(
+            explain(Engine::SQLite, " SELECT 1; ").unwrap(),
+            "EXPLAIN QUERY PLAN SELECT 1"
+        );
+        assert_eq!(
+            explain(Engine::Postgres, "select 1;").unwrap(),
+            "EXPLAIN select 1"
+        );
+        assert!(statement("eXpLaIn\tSeLeCt 1").is_ok());
+        assert!(statement("explain query plan select 1").is_err());
+        assert!(explain(Engine::Redis, "select 1").is_err());
+        for stmt in [
+            "show tables",
+            "explain analyze select 1",
+            "explain (analyze false) select 1",
+            "explain delete from x",
+            "explain select * into x from y",
+            "select 1; update t set v=1",
+            "explain select /*test*/ 1",
+            "select * from t for update",
+            "explain select nextval('s')",
+            "explain query plan analyze select 1",
+        ] {
+            for engine in [Engine::SQLite, Engine::MySQL, Engine::Postgres] {
+                assert!(explain(engine, stmt).is_err(), "{stmt}");
+            }
+        }
     }
     #[test]
     fn result_bounds() {

@@ -46,6 +46,14 @@ CREATE TABLE IF NOT EXISTS chat_request_access (
     mode TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS chat_attachment_previews (
+    message_id TEXT NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    png BLOB NOT NULL,
+    PRIMARY KEY(message_id,ordinal)
+);
+
 CREATE TABLE IF NOT EXISTS chat_message_steps (
     message_id TEXT PRIMARY KEY NOT NULL,
     session_id TEXT NOT NULL,

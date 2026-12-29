@@ -4,21 +4,22 @@ param(
     [Parameter(Mandatory)][string] $Exe,
     [Parameter(Mandatory)][string] $Version,
     [Parameter(Mandatory)][string] $OutDir,
-    [string] $TestInstallDir
+    [string] $TestInstallDir,
+    [ValidateSet('bls-ops-windows-work', 'airlock-windows')][string] $Product = 'bls-ops-windows-work'
 )
 $ErrorActionPreference = 'Stop'
-if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'A stable Windows Work version is required.' }
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'A stable Airlock for Windows version is required.' }
 $compiler = @(
     (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
     "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
     "$env:ProgramFiles\NSIS\makensis.exe"
     "$env:LOCALAPPDATA\tauri\NSIS\makensis.exe"
 ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
-if (!$compiler) { throw 'Install NSIS 3 to build the Windows Work installer.' }
+if (!$compiler) { throw 'Install NSIS 3 to build the Airlock for Windows installer.' }
 $exePath = (Resolve-Path -LiteralPath $Exe).Path
 $out = (Resolve-Path -LiteralPath $OutDir).Path
 $icon = (Resolve-Path -LiteralPath "$PSScriptRoot/../crates/app/assets/icon.ico").Path
-$name = "bls-ops-windows-work-$Version-x86_64-setup.exe"
+$name = "$Product-$Version-x86_64-setup.exe"
 $defines = @("/DINPUT=$exePath", "/DVERSION=$Version", "/DICON=$icon")
 if ($TestInstallDir) {
     $name = "test-$name"

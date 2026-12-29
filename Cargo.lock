@@ -7812,6 +7812,7 @@ dependencies = [
 name = "rust-ops-ai"
 version = "0.1.52"
 dependencies = [
+ "base64 0.22.1",
  "futures-util",
  "reqwest 0.13.4",
  "rust-ops-common",
@@ -7834,10 +7835,12 @@ dependencies = [
  "chrono",
  "dirs 6.0.0",
  "embed-resource",
+ "flate2",
  "futures-util",
  "gpui",
  "gpui-kit",
  "gpui_platform",
+ "image",
  "log",
  "minisign-verify",
  "mysql_async",
@@ -7861,6 +7864,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tauri-winrt-notification",
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
@@ -7871,6 +7875,7 @@ dependencies = [
  "url",
  "uuid",
  "webpki-roots",
+ "winreg",
  "winsafe",
  "wry",
 ]
@@ -7884,6 +7889,7 @@ dependencies = [
  "keyring",
  "log",
  "regex",
+ "reqwest 0.13.4",
  "serde",
  "serde_json",
  "tempfile",
@@ -7900,6 +7906,7 @@ dependencies = [
  "encoding_rs",
  "russh",
  "russh-sftp",
+ "rust-ops-common",
  "serde",
  "sha2 0.11.0",
  "tempfile",

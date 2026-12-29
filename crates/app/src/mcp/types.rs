@@ -1,13 +1,22 @@
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct McpKeyValue {
     pub name: String,
     /// **永不落库**：保存时写进系统钥匙串，配置 JSON 里留空。
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default, skip_serializing)]
     pub value: String,
     /// 钥匙串里是否已有值（前端只用来显示"已保存"，不回显明文）。
     #[serde(default)]
     pub has_value: bool,
+}
+
+impl std::fmt::Debug for McpKeyValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpKeyValue")
+            .field("name", &self.name)
+            .field("has_value", &self.has_value)
+            .finish_non_exhaustive()
+    }
 }
 
 /// 连接实例绑到哪一层：具体服务器 / 工作区 / 全局。
@@ -36,8 +45,6 @@ impl Default for McpScope {
 fn default_workspace_scope() -> String {
     "workspace".to_string()
 }
-
-
 
 // Legacy server/workspace entries have historically been global. Only newly
 // selected explicit restrictions change visibility.
@@ -404,7 +411,8 @@ pub fn store_secrets(config: &mut McpServerConfig) -> Result<()> {
                 item.has_value = keyring::read_secret(&account).is_ok();
                 continue;
             }
-            keyring::save_secret(&account, &item.value).map_err(anyhow::Error::msg)
+            keyring::save_secret(&account, &item.value)
+                .map_err(anyhow::Error::msg)
                 .with_context(|| format!("保存 MCP {} {} 失败", kind, item.name))?;
             item.value.clear();
             item.has_value = true;

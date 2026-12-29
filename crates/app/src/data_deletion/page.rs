@@ -229,6 +229,11 @@ impl DesktopApp {
             .iter()
             .filter(|i| i.selected(&state.selected))
             .count();
+        body = body.child(self.diagnostic_controls(cx)).child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(l.pick("删除本机数据", "Delete local data")),
+        );
         body=body.child(note(&p,l.pick("勾选整类，或展开后单独选择。只清理本机数据，下一步可核对明细。","Select a category or expand it to choose items. Review local changes before deleting.")));
         if let Some((msg, error)) = &state.notice {
             body = body.child(

@@ -149,9 +149,8 @@ pub(super) async fn send(cfg: ChannelInput, subject: &str, summary: &str, id: &s
         !addrs.is_empty() && addrs.iter().all(|a| public(a.ip())),
         "通知地址必须指向公网 HTTPS 服务"
     );
-    let client = Client::builder()
+    let client = rust_ops_common::network::apply(Client::builder().no_proxy())
         .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
         .resolve_to_addrs(&domain, &addrs)
         .timeout(Duration::from_secs(15))
         .build()?;
@@ -182,7 +181,7 @@ pub(super) async fn send(cfg: ChannelInput, subject: &str, summary: &str, id: &s
             let body = if cfg.kind == "sms" {
                 json!({"to":cfg.recipient,"message":text,"id":id})
             } else {
-                json!({"id":id,"title":subject,"message":summary,"source":"BLS-OPS"})
+                json!({"id":id,"title":subject,"message":summary,"source":"Airlock"})
             };
             req.header("Idempotency-Key", id).json(&body)
         }

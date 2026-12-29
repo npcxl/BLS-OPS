@@ -12,6 +12,7 @@ use rust_ops_ui::{
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(crate) enum Picker {
     NewTask,
+    Spaces,
     Servers,
     Remote(crate::gpui_app::AuxTab),
     Models,
@@ -56,6 +57,9 @@ impl DesktopApp {
         self.set_search_open(false, cx);
         self.workspace.picker_nav = Default::default();
         self.workspace.picker = Some(mode);
+        if mode == Picker::Spaces {
+            self.list_spaces(cx);
+        }
         if mode == Picker::NewTask {
             self.workspace.picker_nav.choice =
                 self.selected_server.map(Choice::Server).or_else(|| {
@@ -79,6 +83,7 @@ impl DesktopApp {
         self.workspace.input.update(cx, |input, cx| {
             input.set_placeholder(
                 match mode {
+                    Picker::Spaces => l.pick("输入新工作区名称", "New workspace name"),
                     Picker::Rename(_) => l.pick("输入对话名称", "Chat name"),
                     Picker::NewTask => l.pick("搜索服务器或数据库…", "Find a server or database…"),
                     Picker::History => l.pick(
@@ -157,6 +162,7 @@ impl DesktopApp {
             Picker::NewTask | Picker::Servers | Picker::Remote(_) => {
                 l.pick("选择服务器", "Choose a server")
             }
+            Picker::Spaces => l.pick("工作区", "Workspaces"),
             Picker::History => l.pick("任务历史", "Task history"),
             Picker::Models => l.pick("切换默认模型", "Default model"),
             Picker::Actions(_) => l.pick("对话操作", "Chat actions"),
@@ -210,7 +216,7 @@ impl DesktopApp {
                 )
         };
         if !matches!(mode, Picker::Actions(_) | Picker::Delete(_)) {
-            let rename = matches!(mode, Picker::Rename(_));
+            let rename = matches!(mode, Picker::Rename(_) | Picker::Spaces);
             let hint = l.pick("清空搜索", "Clear search");
             body = body.child(
                 div()
@@ -334,6 +340,10 @@ impl DesktopApp {
                             })),
                     );
                 }
+            }
+            Picker::Spaces => {
+                body = body.child(self.space_buttons(cx));
+                rows = self.space_rows(cx);
             }
             Picker::NewTask => return self.render_task_page(cx),
             Picker::Models => unreachable!(),
@@ -807,6 +817,7 @@ impl DesktopApp {
         cx: &mut Context<Self>,
     ) {
         match mode {
+            Picker::Spaces => self.save_space(cx),
             Picker::Rename(id) => self.finish_rename(id, w, cx),
             Picker::Models => self.submit_model(w, cx),
             Picker::NewTask if self.workspace.create_after_save => return,

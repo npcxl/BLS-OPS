@@ -100,6 +100,7 @@ pub fn bind_keys(cx: &mut App) {
 pub struct TextArea {
     materials: Vec<Material>,
     fold_paste: bool,
+    sensitive: bool,
     editor: Option<editor::History>,
     focus_handle: FocusHandle,
     edits: crate::editing::Edits<Draft>,
@@ -130,6 +131,7 @@ impl TextArea {
             editor: None,
             materials: Vec::new(),
             fold_paste: false,
+            sensitive: false,
             focus_handle: cx.focus_handle(),
             edits: Default::default(),
             content: "".into(),
@@ -267,6 +269,10 @@ impl TextArea {
         }
     }
 
+    pub fn without_history(mut self) -> Self {
+        self.sensitive = true;
+        self
+    }
     fn history_step(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.editor.is_some() {
             if undo {
@@ -276,7 +282,7 @@ impl TextArea {
             }
             return;
         }
-        if !self.fold_paste || self.marked_range.is_some() {
+        if self.sensitive || self.marked_range.is_some() {
             return;
         }
         let frame = self.draft();
@@ -839,7 +845,7 @@ impl Render for TextArea {
             )
             .on_action(
                 cx.listener(|a, _: &DeleteWordRight, w, cx| {
-                    a.word_action(false, false, true, w, cx)
+                    a.word_action(true, false, true, w, cx)
                 }),
             )
             .on_action(cx.listener(|a, _: &UndoTyping, w, cx| a.history_step(true, w, cx)))
@@ -880,7 +886,11 @@ impl Render for TextArea {
                         position: event.position,
                         focus: this.focus_handle.clone(),
                         multiline: true,
-                        history: this.editor.as_ref().map(editor::History::menu_state),
+                        history: this
+                            .editor
+                            .as_ref()
+                            .map(editor::History::menu_state)
+                            .or_else(|| (!this.sensitive).then(|| this.edits.menu_state())),
                         can_copy: !this.selected_range.is_empty(),
                         has_content: !this.content.is_empty(),
                     });
@@ -916,6 +926,9 @@ impl gpui::EventEmitter<Supplement> for TextArea {}
 
 impl TextArea {
     /// Only offer completions at the end of a draft, never while an IME owns the selection.
+    pub fn composing(&self) -> bool {
+        self.marked_range.is_some()
+    }
     pub fn completion(&self) -> Option<&str> {
         if self.marked_range.is_some()
             || !self.selected_range.is_empty()

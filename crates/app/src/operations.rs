@@ -88,7 +88,7 @@ async fn perform(ssh: ServerService, j: &Job) -> Result<String> {
     );
     if let Some(plan) = &j.publication {
         ensure!(
-            j.page == Page::Automation && !j.ai && j.every == 0 && j.updated == 0,
+            j.page == Page::Automation && !j.ai && !j.recurring() && j.updated == 0,
             "发布任务仅可执行一次，请重新核对文件"
         );
         ensure!(
@@ -132,6 +132,10 @@ async fn perform(ssh: ServerService, j: &Job) -> Result<String> {
     })
     .await??;
     let executor = ServerToolExecutor {
+        inspectors: Default::default(),
+        planning: false,
+        rules: Default::default(),
+        reviewed_files: Default::default(),
         hints: String::new(),
         server_id: j.server,
         service: ssh,
@@ -167,6 +171,7 @@ pub struct Jobs {
     pub(crate) name: Entity<TextInput>,
     pub(crate) delay: Entity<TextInput>,
     pub(crate) every: Entity<TextInput>,
+    cron_mode: bool,
     pub(crate) prompt: Entity<TextInput>,
     ai: bool,
     publish: bool,
@@ -202,6 +207,7 @@ impl Jobs {
             target: None,
             name: field("任务名称"),
             delay: field("几分钟后执行"),
+            cron_mode: false,
             every: field("重复间隔，0 表示仅一次"),
             prompt: field("描述希望执行的检查…"),
             ai: false,
@@ -272,7 +278,7 @@ impl DesktopApp {
             if this
                 .update(cx, |a, cx| {
                     #[cfg(windows)]
-                    a.poll_tray();
+                    a.poll_tray(!a.workspace.native.jobs.busy.is_empty(), cx);
                     a.watch_transports(cx);
                     a.sample_tick(cx);
                     let jobs = &a.workspace.native.jobs;
@@ -303,6 +309,20 @@ impl DesktopApp {
         })
         .detach();
     }
+    pub(crate) fn open_job_report(&mut self, id: uuid::Uuid, cx: &mut Context<Self>) {
+        let jobs = &mut self.workspace.native.jobs;
+        let key = id.to_string();
+        let Some(job) = jobs.items.iter().find(|item| item.id == key) else {
+            self.open_settings(crate::gpui_app::SettingsTab::Notifications, cx);
+            return;
+        };
+        self.workspace.native.page = Some(job.page);
+        jobs.report_view = Default::default();
+        jobs.history = Default::default();
+        jobs.details = Some(key);
+        cx.notify();
+    }
+
     fn run_job(&mut self, j: Job, cx: &mut Context<Self>) {
         let Some(rt) = self.runtime.handle() else {
             return;
@@ -345,9 +365,11 @@ impl DesktopApp {
                             } else {
                                 (NoticeLevel::Info, "报告已生成")
                             };
-                            a.runtime
+                            let sent = a
+                                .runtime
                                 .events()
                                 .notify(level, format!("{} · {msg}", j.name));
+                            a.workspace.notices.track_job(sent.seq, &j.id);
                             finished = Some(j.clone());
                             *old = j
                         }
@@ -357,6 +379,11 @@ impl DesktopApp {
                             old.recovery = None;
                             old.report = e.to_string();
                             jobs.error = Some(e.to_string());
+                            let sent = a.runtime.events().notify(
+                                NoticeLevel::Error,
+                                format!("{} · {}", old.name, old.report),
+                            );
+                            a.workspace.notices.track_job(sent.seq, &old.id);
                         }
                     }
                 }
@@ -465,6 +492,7 @@ impl DesktopApp {
             return;
         }
         jobs.baseline = old.clone();
+        jobs.cron_mode = old.as_ref().is_some_and(|j| j.cron.is_some());
         jobs.editing = Some(old.as_ref().map(|j| j.id.clone()).unwrap_or_default());
         jobs.error = None;
         jobs.target = old
@@ -509,7 +537,7 @@ impl DesktopApp {
                 &jobs.every,
                 old.as_ref()
                     .map_or(if sec { "15" } else { "0" }.into(), |j| {
-                        (j.every / 60).to_string()
+                        j.cron.clone().unwrap_or_else(|| (j.every / 60).to_string())
                     }),
             ),
             (
@@ -535,7 +563,7 @@ impl DesktopApp {
                 .target
                 .filter(|id| self.servers.iter().any(|s| s.id == *id))
                 .ok_or_else(|| anyhow::anyhow!("请先选择服务器"))?;
-            let (delay, every) = state.timing(self.lang(), cx)?;
+            let (delay, every, cron) = state.timing(self.lang(), cx)?;
             let mut j = Job::new(
                 page,
                 target,
@@ -545,6 +573,10 @@ impl DesktopApp {
                 every,
                 state.ai,
             )?;
+            if let Some((expression, next)) = cron {
+                j.cron = Some(expression);
+                j.next = next;
+            }
             if let Some(id) = state.editing.as_ref().filter(|id| !id.is_empty()) {
                 j.id = id.clone()
             }
@@ -579,7 +611,7 @@ impl DesktopApp {
             l.pick("新建任务", "New task")
         };
         let mut panel = div()
-            .id("jobs").bg(p.surface2).rounded_tl(px(8.))
+            .id(format!("jobs-{}", jobs.details.as_deref().unwrap_or_default())).bg(p.surface2).rounded_tl(px(8.))
             .size_full()
             .flex_1()
             .min_w(px(0.))
@@ -673,7 +705,7 @@ impl DesktopApp {
                 j.failure_title().into()
             } else if j.warning {
                 "需关注".into()
-            } else if j.updated != 0 && j.every == 0 {
+            } else if j.updated != 0 && !j.recurring() {
                 "已结束".into()
             } else {
                 "已暂停".into()
@@ -720,7 +752,9 @@ impl DesktopApp {
                         .child(format!(
                             "{}   ·   {}",
                             target,
-                            if j.every == 0 {
+                            if let Some(rule) = &j.cron {
+                                format!("Cron · {rule} · 本地时间")
+                            } else if !j.recurring() {
                                 "仅一次".into()
                             } else {
                                 format!("每 {} 分钟", j.every / 60)
@@ -805,7 +839,7 @@ impl DesktopApp {
                                 p.test_id.is_some() || p.verify_url.is_some() || p.bundle.is_some()
                             }))
                         || (action == "details" && j.report.is_empty())
-                        || (action == "toggle" && j.every == 0 && j.updated > 0)
+                        || (action == "toggle" && !j.recurring() && j.updated > 0)
                     {
                         continue;
                     }
@@ -839,8 +873,12 @@ impl DesktopApp {
                                     "run" => a.run_job(job, cx),
                                     "toggle" => {
                                         job.enabled = !job.enabled;
-                                        if job.enabled && job.next < Utc::now().timestamp() {
-                                            job.next = Utc::now().timestamp() + job.every
+                                        if job.enabled && job.next <= Utc::now().timestamp() {
+                                            if let Err(error) = job.advance(Utc::now().timestamp())
+                                            {
+                                                a.notify_error(error.to_string());
+                                                return;
+                                            }
                                         }
                                         a.store_job(job, false, cx)
                                     }

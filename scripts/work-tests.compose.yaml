@@ -1,0 +1,22 @@
+# From the repository root:
+# docker compose -f scripts/work-tests.compose.yaml run --rm --build test
+name: bls-work-tests
+services:
+  test:
+    image: bls-work-tests:win-dev
+    build:
+      context: ..
+      dockerfile: scripts/work-tests.Dockerfile
+      args:
+        ALPINE: ${WORK_TEST_ALPINE:-alpine:3.24}
+        APK_MIRROR: ${WORK_TEST_APK_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    cpus: 2
+    mem_limit: 2g
+    pids_limit: 256

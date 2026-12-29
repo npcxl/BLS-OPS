@@ -42,7 +42,95 @@ fn preparation(items: &[Item], target: Option<&Target>, active: bool) -> Option<
     }
 }
 
+fn attachment_icon(item: &Item, size: f32, p: &OpsPalette) -> AnyElement {
+    if let Some(Part::Media {
+        pictures: Some(pictures),
+        ..
+    }) = item.part()
+    {
+        return div()
+            .size(p.text(size))
+            .rounded(px(6.))
+            .overflow_hidden()
+            .bg(p.content)
+            .border_1()
+            .border_color(p.hairline)
+            .flex_none()
+            .child(
+                gpui::img(pictures.thumbnail.clone())
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Cover),
+            )
+            .into_any_element();
+    }
+    crate::file_icons::file(&item.name, (size - 6.) * p.scale, p.fg_muted)
+}
+
 impl DesktopApp {
+    fn route_controls(
+        &self,
+        id: SessionId,
+        item: &Item,
+        p: &OpsPalette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let l = self.lang();
+        let key = item.key;
+        let mut row = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .w_full()
+            .gap(px(3.))
+            .p(px(3.))
+            .bg(p.surface2)
+            .rounded(px(7.));
+        for (route, hint) in [
+            (
+                Route::Chat,
+                l.pick(
+                    "仅将附件内容随本次对话发送，不上传到服务器",
+                    "Include in this chat without uploading to the server",
+                ),
+            ),
+            (
+                Route::Server,
+                l.pick(
+                    "上传后只发送远程路径",
+                    "Upload and share the remote path only",
+                ),
+            ),
+            (
+                Route::Both,
+                l.pick(
+                    "上传后，将附件内容和服务器路径一起发到对话",
+                    "Upload and send the content and path to the model",
+                ),
+            ),
+        ] {
+            let selected = item.route == route;
+            let label = route.label(l);
+            row = row.child(
+                button(p, ButtonKind::Ghost)
+                    .id(format!("destination-{key}-{route:?}"))
+                    .flex_1()
+                    .min_w(px(if route == Route::Both { 106. } else { 74. }))
+                    .justify_center()
+                    .px(px(6.))
+                    .py(px(3.))
+                    .text_size(p.text(12.))
+                    .tooltip(crate::gpui_chrome::hint(p, hint))
+                    .when(selected, |d| {
+                        d.bg(p.surface1).text_color(p.accent).shadow_sm()
+                    })
+                    .child(label)
+                    .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                        a.switch_attachment(id, key, route, cx)
+                    })),
+            );
+        }
+        row
+    }
     /// Button, Enter and the queue share the same next step. This only navigates,
     /// it never grants access or starts a transfer.
     pub(crate) fn attachment_step(&self) -> Option<(AuxTab, &'static str)> {
@@ -170,7 +258,7 @@ impl DesktopApp {
             .gap(px(if panel { 10. } else { 6. }))
             .when(panel, |d| d.flex_col().flex_none())
             .when(!panel, |d| {
-                d.flex_wrap().items_start().max_h(px(26. + 70. * p.scale))
+                d.flex_wrap().items_start().max_h(px(26. + 84. * p.scale))
             });
         let (count, total) = pending_uploads(items);
         let shared = setup.filter(|_| count > 1);
@@ -285,36 +373,57 @@ impl DesktopApp {
                         .text_color(p.accent)
                 })
         };
+        if !panel && item.adjustable() {
+            let route = item.route;
+            let label = route.label(l);
+            row = row.child(
+                action("route", ButtonKind::Ghost)
+                    .aria_label(l.pick("更改附件去向", "Change destination"))
+                    .tooltip(crate::gpui_chrome::hint(
+                        p,
+                        l.pick("更改附件去向", "Choose chat, server or both"),
+                    ))
+                    .gap(px(2.))
+                    .child(label)
+                    .motion_icon(Icon::Down, 10., p.icon())
+                    .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                        a.attachment_menu_at(w.mouse_position(), id, key, route, cx)
+                    })),
+            );
+        }
         let mut detail = None;
         let mut fraction = None;
         let mut warning = false;
         let mut cancel = None;
         match &item.state {
             FileState::Reading => row = row.child(l.pick("正在读取…", "Reading…")),
-            FileState::Text(data) => {
-                let size = size_label(data.len() as u64);
-                row = row.child(if panel {
-                    format!("{size} · {}", l.pick("文本", "Text"))
-                } else {
-                    size
-                });
-                row = row.child(
-                    action("preview", ButtonKind::Ghost)
-                        .child(l.pick("预览", "Preview"))
-                        .on_click(cx.listener(move |app, _: &ClickEvent, _, cx| {
-                            if let Some(files) = app.workspace.attachments.get_mut(&id) {
-                                files.preview = Some(key);
-                                cx.notify();
-                            }
-                        })),
-                );
+            FileState::Model(part) => {
+                let size = size_label(part.original_size());
+                row = row.child(div().min_w_0().truncate().child(size));
+                if panel {
+                    detail = Some(l.pick(
+                        "附件仅用于本次对话，不上传到服务器。发送前请确认内容不含敏感信息。",
+                        "Included in this chat only. Check for sensitive information before sending."
+                    ).to_string());
+                }
+                if matches!(part, Part::Text(_)) && panel {
+                    row = row.child(
+                        action("preview", ButtonKind::Ghost)
+                            .child(l.pick("预览", "Preview"))
+                            .on_click(cx.listener(move |app, _: &ClickEvent, _, cx| {
+                                if let Some(files) = app.workspace.attachments.get_mut(&id) {
+                                    files.preview = Some(key);
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                }
             }
             FileState::Error(e) => {
                 warning = true;
                 detail = Some(e.clone());
                 row = row.child(div().text_color(p.danger).child(l.pick("失败", "Failed")));
-                // A failed clipboard write has no file to retry.
-                if !matches!(item.origin, Origin::PreparingImage) {
+                if !matches!(item.origin, Origin::Server) {
                     row = row.child(
                         action("retry", ButtonKind::Ghost)
                             .child(l.pick("重试", "Retry"))
@@ -381,7 +490,14 @@ impl DesktopApp {
                             )
                         )
                     } else {
-                        format!("{} → {dest}", l.pick("上传后仅发送路径", "Send path only"))
+                        format!(
+                            "{} → {dest}",
+                            if item.route == Route::Both {
+                                l.pick("上传后同时发送内容与路径", "Share content and path")
+                            } else {
+                                l.pick("上传后仅发送路径", "Send path only")
+                            }
+                        )
                     });
                     if panel {
                         row = with_size(row);
@@ -448,7 +564,9 @@ impl DesktopApp {
                 row = row.child(if warning {
                     l.pick("其他服务器", "Different server")
                 } else {
-                    if matches!(item.origin, Origin::Server) {
+                    if item.route == Route::Both {
+                        l.pick("已上传 · 已附到对话", "Uploaded + chat")
+                    } else if matches!(item.origin, Origin::Server) {
                         l.pick("服务器文件 · 仅发路径", "Server file · path only")
                     } else {
                         l.pick("已上传 · 仅发路径", "Uploaded · path only")
@@ -486,6 +604,14 @@ impl DesktopApp {
                 a.workspace.error = None;
                 cx.notify();
             }));
+        let label_text = crate::attachments::sent::display_name(&item.name, l).into_owned();
+        let has_thumb = matches!(
+            item.part(),
+            Some(Part::Media {
+                pictures: Some(_),
+                ..
+            })
+        );
         let name = div()
             .id(format!("attach-name-{panel}-{key}"))
             .min_w_0()
@@ -493,7 +619,7 @@ impl DesktopApp {
             .text_size(p.text(12.5))
             .line_height(p.text(18.))
             .font_weight(gpui::FontWeight::MEDIUM)
-            .child(filename(&item.name));
+            .child(filename(&label_text));
         let section = div()
             .flex_none()
             .min_w_0()
@@ -502,31 +628,31 @@ impl DesktopApp {
             .border_color(p.hairline);
         if !panel {
             let hint = match detail {
-                Some(text) => format!("{}\n{text}", item.name),
-                None => item.name.clone(),
+                Some(text) => format!("{label_text}\n{text}"),
+                None => label_text.clone(),
             };
             return section
                 .relative()
                 .w(p.text(
-                    if shared_setup && matches!(item.state, FileState::Local(_)) {
+                    if item.adjustable() && matches!(item.state, FileState::Local(_)) {
+                        252.
+                    } else if shared_setup && matches!(item.state, FileState::Local(_)) {
                         182.
+                    } else if has_thumb {
+                        178.
                     } else {
                         196.
                     },
                 ))
                 .max_w_full()
                 .items_center()
-                .rounded(px(9.))
+                .rounded(px(10.))
                 .bg(p.surface2)
-                .gap(px(6.))
-                .pl(px(8.))
+                .gap(px(7.))
+                .pl(px(if has_thumb { 6. } else { 8. }))
                 .pr(px(4.))
-                .py(px(4.))
-                .child(crate::file_icons::file(
-                    &item.name,
-                    26. * p.scale,
-                    p.fg_muted,
-                ))
+                .py(px(if has_thumb { 5. } else { 4. }))
+                .child(attachment_icon(item, if has_thumb { 40. } else { 32. }, p))
                 .child(
                     div()
                         .flex_1()
@@ -539,7 +665,7 @@ impl DesktopApp {
                                 .aria_label(format!(
                                     "{} · {}",
                                     l.pick("查看附件详情", "View attachment details"),
-                                    item.name
+                                    label_text
                                 ))
                                 .tooltip(crate::gpui_chrome::hint(p, &hint))
                                 .hover(move |d| d.text_color(p.accent))
@@ -576,17 +702,16 @@ impl DesktopApp {
                     .items_center()
                     .min_w_0()
                     .gap(px(6.))
-                    .child(crate::file_icons::file(
-                        &item.name,
-                        21. * p.scale,
-                        p.fg_muted,
-                    ))
+                    .child(attachment_icon(item, if has_thumb { 42. } else { 28. }, p))
                     .child(
                         name.flex_1()
-                            .tooltip(crate::gpui_chrome::hint(p, &item.name)),
+                            .tooltip(crate::gpui_chrome::hint(p, &label_text)),
                     )
                     .child(remove),
             )
+            .when(item.adjustable(), |el| {
+                el.child(self.route_controls(id, item, p, cx))
+            })
             .child(row)
             .when_some(detail, |d, t| {
                 d.child(
@@ -695,25 +820,21 @@ impl DesktopApp {
                     .text_size(p.text(14.))
                     .text_color(p.fg)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(l.pick("拖入文件或点击选择", "Drop files here or click to browse")),
+                    .child(l.pick("上传到服务器", "Upload to server")),
             )
             .child(
                 div()
                     .text_size(p.text(12.))
                     .text_color(p.fg_muted)
                     .child(l.pick(
-                        "确认目录后上传，对话中仅发送服务器路径",
-                        "Confirm the folder to upload. Only paths are shared.",
+                        "拖入或点击选择，上传后仅发送服务器路径",
+                        "Drop or browse. Only server paths are shared.",
                     )),
             )
             .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
                 if a.chat.current_session == Some(id) {
                     a.choose_attachment(true, cx)
                 }
-            }))
-            .on_drop(cx.listener(move |a, paths: &gpui::ExternalPaths, _, cx| {
-                cx.stop_propagation();
-                a.attach_paths(id, paths.paths().to_vec(), true, cx)
             }));
         let mut view = div()
             .w_full()
@@ -732,20 +853,21 @@ impl DesktopApp {
                     .justify_between()
                     .gap(px(6.))
                     .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(format!(
-                        "{}  {} / {MAX_FILES}",
+                        "{}  {} / {}",
                         l.pick("对话附件", "Attachments"),
-                        items.len()
+                        items.len(),
+                        MAX_FILES
                     )))
                     .child(
                         button(&p, ButtonKind::Ghost)
                             .id("panel-attach-text")
                             .motion_icon(Icon::File, 14., p.icon())
-                            .child(l.pick("附加文本", "Attach text"))
+                            .child(l.pick("添加到对话", "Add to chat"))
                             .tooltip(crate::gpui_chrome::hint(
                                 &p,
                                 l.pick(
-                                    "文本内容随消息发送，合计最多 64 KiB。",
-                                    "Include up to 64 KiB of text in the message.",
+                                    "随本轮发送图片、PDF 或文本，不上传到服务器。",
+                                    "Send images, PDFs or text directly to the model.",
                                 ),
                             ))
                             .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
@@ -757,8 +879,8 @@ impl DesktopApp {
             );
         if items.is_empty() {
             view = view.child(div().text_color(p.fg_muted).child(l.pick(
-                "已有服务器文件？在「远程文件」中右键选择「添加到对话」。",
-                "Right-click a remote file and choose Add to chat.",
+                "粘贴或拖入聊天框的文件默认仅用于对话，可单独更改去向。",
+                "Files pasted or dropped in chat default to chat only. Choose a destination for each file.",
             )));
         }
         if !items.is_empty() {
@@ -778,7 +900,7 @@ mod tests {
             FileState::Local(57),
             FileState::Local(103),
             FileState::Error("failed".into()),
-            FileState::Text("inline".into()),
+            FileState::Model(Part::Text("inline".into())),
             FileState::Reading,
             FileState::Upload {
                 task: TaskId::new(),
@@ -789,6 +911,8 @@ mod tests {
         .map(|state| Item {
             key: Uuid::new_v4(),
             name: "test.zip".into(),
+            route: Route::Server,
+            also: None,
             origin: Origin::Upload("test.zip".into()),
             state,
         });
@@ -814,6 +938,8 @@ fn preparation_preserves_automatic_send_only_for_pending_transfers_in_idle_chat(
     let make = |state| Item {
         key: Uuid::new_v4(),
         name: "docs.zip".into(),
+        route: Route::Server,
+        also: None,
         origin: Origin::Server,
         state,
     };

@@ -16,8 +16,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve locked native workspace.' }
     $workspace = $metadata | ConvertFrom-Json
     $version = ($workspace.packages | Where-Object name -eq 'rust-ops-app').version
-    if ($ReleaseTag -and $ReleaseTag -cne "win-work-v$version") {
-        throw "Expected win-work-v$version, got $ReleaseTag."
+    if ($ReleaseTag -and $ReleaseTag -cnotin @("win-work-v$version", "airlock-win-v$version")) {
+        throw "Expected win-work-v$version or airlock-win-v$version, got $ReleaseTag."
     }
     $revision = git rev-parse --short=12 HEAD
     if ($LASTEXITCODE -ne 0) { throw 'Cannot identify the source revision.' }
@@ -32,9 +32,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Native release build failed.' }
     $exe = Join-Path $workspace.target_directory 'release/bls-ops-windows.exe'
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
-    if ($info.FileDescription -cne 'BLS-OPS Work' -or $info.ProductName -cne 'BLS-OPS Work' -or
+    if ($info.FileDescription -cne 'Airlock' -or $info.ProductName -cne 'Airlock' -or
         $info.ProductVersion -cne $version -or $info.FileVersion -cne $version) {
-        throw "Missing or mismatched Windows application name or version. Expected BLS-OPS Work $version."
+        throw "Missing or mismatched Windows application name or version. Expected Airlock $version."
     }
     $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($exe))
     try {
@@ -47,7 +47,7 @@ try {
 
     $out = Join-Path $PWD 'target/windows-work'
     [void][IO.Directory]::CreateDirectory($out)
-    $name = "BLS-OPS-Windows-Work-$version-x64-$revision.zip"
+    $name = "Airlock-Windows-$version-x64-$revision.zip"
     $zip = Join-Path $out $name
     # Never copy a runtime data directory or credentials.
     $files = @($exe, "$PWD/crates/app/WINDOWS_NOTES.md", "$PWD/LICENSE", "$PWD/src/assets/ai-logos/LICENSE.txt")

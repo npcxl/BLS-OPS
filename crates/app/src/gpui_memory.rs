@@ -14,7 +14,7 @@ use rust_ops_ui::{
 };
 
 pub(crate) struct MemoryUi {
-    items: Vec<Memory>,
+    pub(crate) items: Vec<Memory>,
     corrections: Vec<crate::recovery::Record>,
     pub title: Entity<TextInput>,
     pub text: Entity<TextArea>,

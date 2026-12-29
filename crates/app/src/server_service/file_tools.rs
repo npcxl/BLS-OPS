@@ -8,23 +8,43 @@ use rust_ops_common::{
 };
 use tokio_util::sync::CancellationToken;
 
-pub(super) fn search(input: &str, query: &str) -> String {
-    let mut result = String::new();
-    for (n, line) in input
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| line.contains(query))
-    {
-        if result.len() + line.len() > 10000 {
-            result.push_str("…结果已截断");
-            break;
-        }
-        result.push_str(&format!("{}: {line}\n", n + 1));
+use crate::approval::FilePreview;
+use rust_ops_ssh::{RemoteFileContent, TransferFolder};
+
+/// Held only by one run. The original folder and version stay bound until commit.
+pub(crate) type ReviewedFiles =
+    std::sync::Mutex<std::collections::HashMap<ToolCallId, Option<Prepared>>>;
+pub(crate) struct Prepared {
+    op: ToolInvocation,
+    folder: TransferFolder,
+    name: String,
+    original: Option<RemoteFileContent>,
+    after: String,
+}
+impl Prepared {
+    fn path(&self) -> &str {
+        let ToolInvocation::FileChange { path, .. } = &self.op else {
+            unreachable!()
+        };
+        path
     }
-    if result.is_empty() {
-        "无匹配行".into()
-    } else {
-        redact_str(&result)
+    fn before(&self) -> &str {
+        self.original
+            .as_ref()
+            .and_then(|f| f.content.as_deref())
+            .unwrap_or("")
+    }
+    fn unchanged(&self) -> bool {
+        self.original.is_some() && self.before() == self.after
+    }
+    fn preview(&self, id: ToolCallId) -> FilePreview {
+        preview(
+            id,
+            self.path(),
+            self.before(),
+            &self.after,
+            self.original.is_none(),
+        )
     }
 }
 
@@ -41,44 +61,65 @@ fn replace_literal(before: &str, old: &str, text: &str) -> Result<String> {
     Ok(updated)
 }
 
-fn preview(path: &str, before: &str, after: &str, new: bool) -> String {
+fn preview(id: ToolCallId, path: &str, before: &str, after: &str, new: bool) -> FilePreview {
     let diff = diff_lines(before, after);
-    let verb = if new { "新建" } else { "编辑" };
-    let mut body = format!(
-        "SFTP · {verb} {path}\n+{}  −{}",
-        diff.additions, diff.deletions
-    );
-    if diff.too_large {
-        body.push_str("\n变更过大，无法逐行展示。")
-    }
-    for line in diff.hunks.iter().flat_map(|h| h.lines.iter()) {
-        let prefix = match line.kind {
-            DiffKind::Del => "-",
-            DiffKind::Add => "+",
-            DiffKind::Context => continue,
-        };
-        if body.len() + line.text.len() > 16000 {
-            body.push_str("\n…差异过长，预览已截断");
-            break;
+    let mut lines = Vec::new();
+    let mut partial = diff.too_large;
+    let mut size = 0;
+    // Never render fragments from a key block in isolation.
+    let unsafe_body = [before, after]
+        .into_iter()
+        .any(|s| s.contains("PRIVATE KEY-----"));
+    if unsafe_body {
+        partial = true;
+        lines.push("含私钥，未展示差异正文。".into());
+    } else {
+        for line in diff.hunks.iter().flat_map(|h| &h.lines) {
+            let (prefix, number) = match line.kind {
+                DiffKind::Add => ("+", line.new_no),
+                DiffKind::Del => ("-", line.old_no),
+                DiffKind::Context => continue,
+            };
+            size += line.text.len();
+            if lines.len() >= 160 || size > 16000 {
+                partial = true;
+                break;
+            }
+            let safe = rust_ops_common::opskey::mask(&redact_str(line.text.trim_end_matches('\r')));
+            let safe = safe.replace(
+                |c: char| {
+                    (c.is_control() && c != '\t')
+                        || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+                },
+                "�",
+            );
+            lines.push(format!(
+                "{prefix} {:>4}  {safe}",
+                number.unwrap_or_default()
+            ));
         }
-        body.push_str(&format!("\n{prefix} {}", line.text.trim_end_matches('\r')));
     }
-    if before != after && diff.additions + diff.deletions == 0 {
-        body.push_str("\n换行符或文件结尾发生变化")
+    if before != after && !partial && lines.is_empty() {
+        lines.push("换行符或文件结尾发生变化".into());
     }
-    redact_str(&body)
+    let action = if new { "新建" } else { "编辑" };
+    FilePreview {
+        id,
+        title: format!("{action} {}", redact_str(path)),
+        lines,
+        added: diff.additions,
+        removed: diff.deletions,
+        partial,
+    }
 }
 
 impl ServerToolExecutor {
-    pub(super) async fn edit_file(
+    async fn prepare_edit(
         &self,
-        id: ToolCallId,
         op: ToolInvocation,
-        approval: Option<String>,
         cancel: &CancellationToken,
-    ) -> Result<Option<String>> {
-        let gate = self.gate.as_ref().context("仅限前台会话")?;
-        let ToolInvocation::FileChange { path, old, text } = op else {
+    ) -> Result<Prepared> {
+        let ToolInvocation::FileChange { path, old, text } = &op else {
             anyhow::bail!("不是文件操作")
         };
         let (parent, name) = path.rsplit_once('/').context("请使用文件绝对路径")?;
@@ -90,7 +131,7 @@ impl ServerToolExecutor {
             .browse_folder(&server_session_key(self.server_id), Some(parent.into()))
             .await?;
         ensure!(
-            folder.path() == parent && folder.child_path(name)? == path,
+            folder.path() == parent && folder.child_path(name)? == *path,
             "实际路径不同，请使用真实路径"
         );
         let original = if old.is_some() {
@@ -106,27 +147,116 @@ impl ServerToolExecutor {
             .as_ref()
             .and_then(|f| f.content.as_deref())
             .unwrap_or("");
+
         let after = match old {
-            Some(old) => replace_literal(before, &old, &text)?,
-            None => text,
+            Some(old) => replace_literal(before, old, text)?,
+            None => text.clone(),
         };
-        if original.is_some() && before == after {
-            return Ok(Some("内容一致，未写入".into()));
-        }
-        if let Some(reason) = approval {
-            let display = ToolInvocation::RunCommand {
-                command: preview(&path, before, &after, original.is_none()),
-                timeout_seconds: 0,
-            };
-            let approved = tokio::select! {_=cancel.cancelled()=>false, ok=gate.ask(id,&display,reason,vec![])=>ok};
-            if !approved {
-                return Ok(None);
+        ensure!(
+            after.len() as u64 <= rust_ops_ssh::MAX_EDIT_BYTES,
+            "文件内容过长"
+        );
+        ensure!(
+            !after
+                .chars()
+                .any(|c| matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')),
+            "文件中有双向控制字符，无法安全预览"
+        );
+        Ok(Prepared {
+            name: name.to_owned(),
+            op,
+            folder,
+            original,
+            after,
+        })
+    }
+
+    pub(super) async fn edit_file(
+        &self,
+        id: ToolCallId,
+        op: ToolInvocation,
+        approval: Option<String>,
+        remaining: Vec<(ToolCallId, ToolInvocation)>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>> {
+        let gate = self.gate.as_ref().context("仅限前台会话")?;
+        let existing = self
+            .reviewed_files
+            .lock()
+            .map_err(|_| anyhow!("审阅失效"))?
+            .remove(&id);
+        let current = match existing {
+            Some(Some(edit)) => {
+                ensure!(
+                    edit.op == op && approval.is_some(),
+                    "审阅目标已变化，请重新检查"
+                );
+                edit
             }
-        }
+            Some(None) => return Ok(None),
+            None => {
+                let first = self.prepare_edit(op, cancel).await?;
+                if first.unchanged() {
+                    return Ok(Some("内容一致，未写入".into()));
+                }
+                if let Some(reason) = approval {
+                    let mut previews = vec![first.preview(id)];
+                    let mut pending = Vec::<(ToolCallId, Prepared)>::new();
+                    if !previews[0].partial {
+                        for (other, next) in remaining {
+                            // Repeated paths are sequential patches, never siblings in a single review.
+                            let ToolInvocation::FileChange { ref path, .. } = next else {
+                                break;
+                            };
+                            if path == first.path()
+                                || pending.iter().any(|(_, entry)| entry.path() == path)
+                            {
+                                break;
+                            }
+                            let Ok(edit) = self.prepare_edit(next, cancel).await else {
+                                break;
+                            };
+                            if edit.unchanged() {
+                                break;
+                            }
+                            let preview = edit.preview(other);
+                            if preview.partial {
+                                break;
+                            }
+                            previews.push(preview);
+                            pending.push((other, edit));
+                        }
+                    }
+                    let allowed = tokio::select! {
+                        _=cancel.cancelled()=>return Ok(None),
+                        ids=gate.files(id,previews,reason)=>ids
+                    };
+                    let mut cache = self
+                        .reviewed_files
+                        .lock()
+                        .map_err(|_| anyhow!("审阅失效"))?;
+                    for (key, item) in pending {
+                        cache.insert(key, allowed.contains(&key).then_some(item));
+                    }
+                    if !allowed.contains(&id) {
+                        return Ok(None);
+                    }
+                }
+                first
+            }
+        };
         ensure!(!cancel.is_cancelled(), "已取消");
+        let path = current.path().to_owned();
+        let Prepared {
+            folder,
+            name,
+            original,
+            after,
+            ..
+        } = current;
         let result = if let Some(original) = original {
             match folder
-                .save_edit(name, &original.version, &after, || {
+                .save_edit(&name, &original.version, &after, || {
                     ensure!(!cancel.is_cancelled(), "已取消");
                     Ok(())
                 })
@@ -135,12 +265,14 @@ impl ServerToolExecutor {
                 rust_ops_ssh::EditResult::Conflict(_) => {
                     anyhow::bail!("文件已变化，未覆盖，请重新读取并核对")
                 }
-                rust_ops_ssh::EditResult::Saved { backup, .. } => {
+                rust_ops_ssh::EditResult::Saved { file, backup } => {
+                    gate.applied(folder, file, backup.clone(), original.version.sha256)
+                        .await;
                     format!("已编辑并验证 {path}，备份 {backup}")
                 }
             }
         } else {
-            folder.create_text(name, &after, cancel).await?;
+            folder.create_text(&name, &after, cancel).await?;
             format!("已新建并回读验证 {path}")
         };
         Ok(Some(result))
@@ -148,10 +280,17 @@ impl ServerToolExecutor {
 }
 
 #[test]
-fn literal_diff_rejects_ambiguity_and_search_reports_line_numbers() {
+fn literal_diff_rejects_ambiguity_and_redacts_secret_lines() {
     assert!(replace_literal("a\na", "a", "b").is_err());
     assert_eq!(replace_literal("一\n二", "二", "三\n").unwrap(), "一\n三\n");
-    let diff = preview("/opt/test", "old", "new", false);
-    assert!(diff.contains("- old") && diff.contains("+ new"));
-    assert_eq!(search("one\ntwo", "two"), "2: two\n");
+    let diff = preview(ToolCallId::new(), "/opt/test", "old", "new", false);
+    assert_eq!((diff.added, diff.removed, diff.lines.len()), (1, 1, 2));
+    let diff = preview(
+        ToolCallId::new(),
+        "/test",
+        "",
+        "password=example-test-value",
+        true,
+    );
+    assert!(!diff.lines.join("").contains("example-test-value"));
 }

@@ -26,6 +26,27 @@ fn load_creates_first_session_and_prompt_uses_visible_history() {
 }
 
 #[test]
+fn opskey_redacts_before_storing_chat_and_deriving_titles() {
+    let (_dir, store) = test_store();
+    let workspace = store.default_workspace().unwrap();
+    let mut chat = ChatState::load(&store, workspace.id);
+    let record = chat
+        .stage_user_message("检查服务，密码是opskey-fixture-91")
+        .unwrap();
+    assert!(!record.content.contains("opskey-fixture-91"));
+    store
+        .append_request(record.id, record.session_id, &record.content, None)
+        .unwrap();
+    let reloaded = ChatState::load(&store, workspace.id);
+    assert!(reloaded.current_title.contains("检查服务"));
+    assert!(!reloaded.current_title.contains("opskey-fixture-91"));
+    assert_eq!(
+        reloaded.prompt_turns().last().unwrap().content,
+        "检查服务，密码是[REDACTED]"
+    );
+}
+
+#[test]
 fn chat_events_stream_and_finalize_message() {
     let (_dir, store) = test_store();
     let workspace = store.default_workspace().expect("workspace");

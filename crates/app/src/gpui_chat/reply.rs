@@ -36,7 +36,11 @@ impl timeline::Timeline<'_> {
         let p = self.p;
         let lang = self.lang;
         let msg = self.message;
-        let copy = msg.content.clone();
+        let copy = if user {
+            crate::attachments::sent::clean_text(&msg.content)
+        } else {
+            msg.content.to_string()
+        };
         let text = copy.clone();
         let owner = self.owner.clone();
         let time = clock(msg.created_at);
@@ -98,32 +102,39 @@ impl timeline::Timeline<'_> {
                 let issues = msg
                     .steps
                     .iter()
-                    .filter(|s| evidence::needs_review(s.status, msg.streaming))
+                    .filter(|s| {
+                        matches!(
+                            s.status,
+                            rust_ops_common::events::AgentToolStatus::Failed
+                                | rust_ops_common::events::AgentToolStatus::Unapproved
+                        )
+                    })
                     .count();
                 let id = msg.id;
                 let owner = self.owner.clone();
                 let review = issues > 0;
                 let hint = if review {
-                    lang.pick("查看本轮待核对操作", "Review actions in this turn")
+                    lang.pick("查看本轮异常操作", "Review failed actions in this turn")
                 } else {
                     lang.pick("查看本轮操作", "View actions in this turn")
                 };
                 tools = tools.child(
                     button(p, ButtonKind::Ghost)
                         .id(format!("records-{id}"))
-                        .px(px(5.))
-                        .py(px(3.))
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(6.))
                         .text_size(p.text(11.5))
                         .aria_label(hint)
                         .tooltip(crate::gpui_chrome::hint(p, hint))
                         .child(
-                            Icon::Journal.tinted(13., if review { p.warning } else { p.fg_muted }),
+                            Icon::Journal.tinted(13., if review { p.warning } else { p.fg_subtle }),
                         )
                         .child(
                             div()
                                 .text_color(if review { p.warning } else { p.fg_muted })
                                 .child(if review {
-                                    format!("{} {issues}", lang.pick("待核对", "Review"))
+                                    format!("{} {issues}", lang.pick("异常", "Issues"))
                                 } else {
                                     format!("{} {count}", lang.pick("操作", "Actions"))
                                 }),
@@ -138,11 +149,12 @@ impl timeline::Timeline<'_> {
                 tools = tools.child(label);
             }
             if !msg.model.is_empty() {
-                tools = tools.child(div().min_w(px(0.)).truncate().child(format!(
-                    "{}{}",
-                    lang.pick("模型：", "Model: "),
-                    crate::brands::model_label(&msg.model)
-                )))
+                tools = tools.child(
+                    div()
+                        .min_w(px(0.))
+                        .truncate()
+                        .child(crate::brands::model_label(&msg.model)),
+                )
             }
             if !self.app.config.ui.hide_timestamps {
                 if !msg.model.is_empty() {
@@ -202,107 +214,129 @@ impl timeline::Timeline<'_> {
         let owner = self.owner.clone();
         let reading = self.app.workspace.reading;
         let outer = reading.inner(self.app.workspace.center_width);
-        let wrap = px((outer * 0.82 - 32.).max(48.));
-        let body = m.content.to_string();
-        let run = gpui::TextRun {
-            len: body.len(),
-            font: rust_ops_ui::theme::ui_font(),
-            color: p.fg.into(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let long = window
-            .text_system()
-            .shape_text(body.clone().into(), p.text(14.), &[run], Some(wrap), None)
-            .is_ok_and(|lines| {
-                lines
-                    .iter()
-                    .map(|l| l.wrap_boundaries.len() + 1)
-                    .sum::<usize>()
-                    > 5
-            });
+        let wrap = px((outer * bubble::MAX_FRACTION - 2. * (bubble::PADDING_X + 1.)).max(48.));
+        let (body, attachments) = crate::attachments::sent::render(
+            &m.content,
+            &m.previews,
+            p,
+            l,
+            Some((
+                owner.clone(),
+                crate::attachments::viewer::Source::Sent(id, &self.app.workspace.pictures),
+            )),
+        );
+        let long = body.as_deref().is_some_and(|text| {
+            let run = gpui::TextRun {
+                len: text.len(),
+                font: rust_ops_ui::theme::ui_font(),
+                color: p.fg.into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            window
+                .text_system()
+                .shape_text(
+                    text.to_owned().into(),
+                    p.text(14.),
+                    &[run],
+                    Some(wrap),
+                    None,
+                )
+                .is_ok_and(|lines| {
+                    lines
+                        .iter()
+                        .map(|l| l.wrap_boundaries.len() + 1)
+                        .sum::<usize>()
+                        > 5
+                })
+        });
         let open = self.app.workspace.expanded_text.contains(&id);
-        let motion = self
-            .app
-            .workspace
-            .outgoing_bubble
-            .as_ref()
-            .and_then(|entrance| entrance.frame(id, self.reduce, long));
+        let motion = body.as_ref().and_then(|_| {
+            self.app
+                .workspace
+                .outgoing_bubble
+                .as_ref()
+                .and_then(|entrance| entrance.frame(id, self.reduce, long))
+        });
         if motion.is_some() {
             window.request_animation_frame();
         }
-        let bubble = div()
-            .max_w(relative(0.82))
-            .min_w(px(0.))
-            .flex()
-            .flex_col()
-            .gap(px(5.))
-            // Identical text width and row height on every frame. Only the
-            // painted outline moves independently of the message content.
-            .when(motion.is_none(), |d| {
-                d.overflow_hidden()
-                    .px(px(15.))
-                    .py(px(9.))
-                    .rounded(px(15.))
-                    .rounded_br(px(5.))
-                    .bg(p.user_bubble)
-                    .border_1()
-                    .border_color(p.user_border)
-            })
-            .when_some(motion, |d, frame| frame.decorate(d, p))
-            .text_size(p.text(14.))
-            .line_height(relative(1.65))
-            .text_color(p.fg)
-            .child(
-                div()
-                    .min_w(px(0.))
-                    .when_some(motion, |d, frame| d.opacity(frame.ink))
-                    .when(long && !open, |d| {
-                        d.max_h(p.text(14. * 1.65 * 5.)).overflow_hidden()
-                    })
-                    .child(gpui_kit::base::SelectableText::new("user-text", body).in_paint_order()),
-            )
-            .when(long, |el| {
-                el.child(
+        let bubble = body.map(|body| {
+            div()
+                .max_w(relative(bubble::MAX_FRACTION))
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                // Identical text width and row height on every frame. Only the
+                // painted outline moves independently of the message content.
+                .when(motion.is_none(), |d| {
+                    d.overflow_hidden()
+                        .px(px(bubble::PADDING_X))
+                        .py(px(bubble::PADDING_Y))
+                        .rounded(px(12.))
+                        .bg(p.surface2)
+                        .border_1()
+                        .border_color(p.hairline)
+                })
+                .when_some(motion, |d, frame| frame.decorate(d, p))
+                .text_size(p.text(14.))
+                .line_height(relative(1.65))
+                .text_color(p.fg)
+                .child(
                     div()
-                        .flex()
+                        .min_w(px(0.))
                         .when_some(motion, |d, frame| d.opacity(frame.ink))
+                        .when(long && !open, |d| {
+                            d.max_h(p.text(14. * 1.65 * 5.)).overflow_hidden()
+                        })
                         .child(
-                            button(p, ButtonKind::Ghost)
-                                .id(format!("long-{id}"))
-                                .text_size(p.text(12.))
-                                .child(if open {
-                                    l.pick("收起", "Collapse")
-                                } else {
-                                    l.pick("展开全文", "Show full message")
-                                })
-                                .on_click(move |_: &ClickEvent, window, cx| {
-                                    let _ = owner.update(cx, |a, cx| {
-                                        if !a.workspace.expanded_text.remove(&id) {
-                                            a.workspace.expanded_text.insert(id);
-                                        }
-                                        if let Some(i) =
-                                            a.chat.messages.iter().position(|m| m.id == id)
-                                        {
-                                            a.resize_disclosure(i, window, cx);
-                                        }
-                                        cx.notify();
-                                    });
-                                }),
+                            gpui_kit::base::SelectableText::new("user-text", body).in_paint_order(),
                         ),
                 )
-            });
+                .when(long, |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .when_some(motion, |d, frame| d.opacity(frame.ink))
+                            .child(
+                                button(p, ButtonKind::Ghost)
+                                    .id(format!("long-{id}"))
+                                    .text_size(p.text(12.))
+                                    .child(if open {
+                                        l.pick("收起", "Collapse")
+                                    } else {
+                                        l.pick("展开全文", "Show full message")
+                                    })
+                                    .on_click(move |_: &ClickEvent, window, cx| {
+                                        let _ = owner.update(cx, |a, cx| {
+                                            if !a.workspace.expanded_text.remove(&id) {
+                                                a.workspace.expanded_text.insert(id);
+                                            }
+                                            if let Some(i) =
+                                                a.chat.messages.iter().position(|m| m.id == id)
+                                            {
+                                                a.resize_disclosure(i, window, cx);
+                                            }
+                                            cx.notify();
+                                        });
+                                    }),
+                            ),
+                    )
+                })
+        });
         let group = format!("msg-{id}");
         div()
             .relative()
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(1.))
+            .gap(px(4.))
             .items_end()
             .group(group.clone())
-            .child(bubble)
+            .when_some(attachments, |d, v| d.child(v))
+            .when_some(bubble, |d, v| d.child(v))
             .child(self.actions(true).opacity(0.).when(motion.is_none(), |d| {
                 d.group_hover(group, |s| s.opacity(1.))
             }))
@@ -383,7 +417,7 @@ impl timeline::Timeline<'_> {
             .text_size(p.text(12.5))
             .text_color(p.fg_muted)
             .when(m.cancelled, |d| {
-                d.child(div().size(px(7.)).rounded(px(2.)).bg(p.fg_subtle))
+                d.child(Icon::Close.tinted(13., p.fg_subtle))
             })
             .when(!m.cancelled, |d| {
                 d.child(Icon::Info.tinted(14., if latest { p.danger } else { p.fg_subtle }))

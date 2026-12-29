@@ -1,8 +1,7 @@
 //! Registry data is untrusted. Only build argument vectors for known transports.
 //! Never execute arbitrary runtimeArguments, shell strings or links from a listing.
-use anyhow::{bail, ensure, Result};
+
 use serde_json::Value;
-use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Install {
@@ -124,75 +123,9 @@ pub(crate) fn choices(server: &Value) -> Vec<Install> {
     }
     result
 }
-fn locate(exe: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .filter(|p| p.is_absolute() && !p.to_string_lossy().starts_with(r"\\"))
-        .map(|p| p.join(exe))
-        .find(|p| p.is_file())
-}
-/// Resolve on the worker before saving. Pin the executable path so a change of
-/// working directory cannot replace it between testing and using the tool.
-pub(crate) fn resolve(address: &str, args: &mut Vec<String>) -> Result<String> {
-    let path = Path::new(address);
-    let exe = if path.is_absolute() {
-        ensure!(
-            !address.starts_with(r"\\") && !address.starts_with("//") && path.is_file(),
-            "请选择本机可执行文件"
-        );
-        match path
-            .extension()
-            .and_then(|x| x.to_str())
-            .unwrap_or("")
-            .to_lowercase()
-            .as_str()
-        {
-            "exe" => path.to_path_buf(),
-            "cmd" | "bat" => {
-                ensure!(
-                    address
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || r":\-._ ".contains(c))
-                        && args.iter().all(|v| v
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"/:-_=.@".contains(&b))),
-                    "批处理参数包含特殊字符，请改用 .exe"
-                );
-                args.splice(
-                    ..0,
-                    ["/d".into(), "/v:off".into(), "/c".into(), address.into()],
-                );
-                PathBuf::from(
-                    std::env::var_os("SystemRoot")
-                        .ok_or_else(|| anyhow::anyhow!("未找到 Windows"))?,
-                )
-                .join("System32/cmd.exe")
-            }
-            _ => bail!("需要 .exe、.cmd 或 .bat 文件；Python 脚本请用 python 和参数启动"),
-        }
-    } else {
-        let runtime = match address {
-            "npx" | "node" => "node.exe",
-            "python" | "python3" => "python.exe",
-            "uvx" => "uvx.exe",
-            "uv" => "uv.exe",
-            "docker" => "docker.exe",
-            "bun" => "bun.exe",
-            _ => bail!("请填写本机程序路径、npx、node、uvx、python 或 HTTPS 地址"),
-        };
-        let exe = locate(runtime).ok_or_else(|| {
-            anyhow::anyhow!("未找到 {runtime}，请安装对应运行环境，重启应用后重试")
-        })?;
-        if address == "npx" {
-            let cli = exe.with_file_name("node_modules/npm/bin/npx-cli.js");
-            ensure!(cli.is_file(), "未找到 npx，请检查 Node.js 的 npm 安装");
-            args.insert(0, cli.to_string_lossy().into_owned());
-        }
-        exe
-    };
-    ensure!(exe.is_absolute() && exe.is_file(), "没有可用的本地运行环境");
-    Ok(exe.to_string_lossy().into_owned())
-}
+
+mod runtime;
+pub(crate) use runtime::{child_path, configure_args, resolve, scan, Detected};
 #[cfg(test)]
 mod tests {
     use super::*;

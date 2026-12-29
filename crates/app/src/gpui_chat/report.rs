@@ -71,7 +71,12 @@ impl timeline::Timeline<'_> {
         }))
     }
 
-    pub(super) fn report(&self, part: usize, blocks: &[MarkdownBlock]) -> AnyElement {
+    pub(super) fn report(
+        &self,
+        part: usize,
+        blocks: &[MarkdownBlock],
+        showing_services: bool,
+    ) -> AnyElement {
         let p = self.p;
         let l = self.lang;
         let m = self.message;
@@ -84,7 +89,8 @@ impl timeline::Timeline<'_> {
                 open.as_ref().map(|h| (m.paths.as_ref(), h)),
             )
         };
-        if m.service_cards.is_empty()
+        if !showing_services
+            || m.service_cards.is_empty()
             || !blocks
                 .iter()
                 .any(|b| matches!(b, MarkdownBlock::Table { .. }))

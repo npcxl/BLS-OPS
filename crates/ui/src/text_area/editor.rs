@@ -42,6 +42,16 @@ impl TextArea {
         field
     }
 
+    /// A UTF-8 byte range into this file's exact editor text. Never expose
+    /// chat materials, credential fields or a partially composed IME input.
+    pub fn file_selection(&self) -> Option<Range<usize>> {
+        if self.editor.is_none() || self.marked_range.is_some() || !self.materials.is_empty() {
+            return None;
+        }
+        self.content.get(self.selected_range.clone())?;
+        Some(self.selected_range.clone())
+    }
+
     pub fn configure_file(
         &mut self,
         name: &str,
@@ -69,7 +79,7 @@ impl TextArea {
     }
 
     pub(super) fn checkpoint(&mut self) {
-        if self.fold_paste && self.marked_range.is_none() {
+        if self.editor.is_none() && !self.sensitive && self.marked_range.is_none() {
             let frame = self.draft();
             let size = self.edit_bytes();
             self.edits.checkpoint(frame, size);

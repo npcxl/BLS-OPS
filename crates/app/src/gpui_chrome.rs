@@ -6,12 +6,14 @@ use crate::{
 };
 use gpui::{div, prelude::*, px, AnyElement, AnyView, App, ClickEvent, Context, Window};
 use rust_ops_ui::{
-    icons::{app_mark, Icon, MotionIcon},
+    icons::{Icon, MotionIcon},
     theme::{Language, OpsPalette},
     widgets::{badge, icon_button},
 };
 
-pub(crate) const TITLE_HEIGHT: f32 = 48.;
+mod brand_motion;
+
+pub(crate) const TITLE_HEIGHT: f32 = 42.;
 
 fn drag_region() -> gpui::Div {
     div()
@@ -241,7 +243,7 @@ impl DesktopApp {
     pub(crate) fn render_topbar(
         &self,
         sidebar: f32,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.palette();
@@ -254,72 +256,43 @@ impl DesktopApp {
 
         let back = self.history_arrow(false, cx);
         let forward = self.history_arrow(true, cx);
+        let menu = brand_motion::menu(&p, window, cx);
+        let workspace_menu = self.dropdown_button(
+            crate::gpui_menu::Dropdown::Workspace,
+            menu.aria_label(format!(
+                "Airlock · {} · {}",
+                crate::display::workspace_name(l, &self.chat.workspace_name),
+                l.pick("工作区工具", "Workspace tools")
+            ))
+            .mr(px(6.)),
+            cx,
+        );
         let action = |id: &'static str, icon: Icon, label: &str, command: CommandAction| {
             icon_button(&p)
                 .id(id)
                 .flex_none()
-                .h(px(32.))
+                .size(px(28.))
+                .justify_center()
+                .rounded(px(6.))
                 .active(move |s| s.bg(p.active))
                 .aria_label(label.to_owned())
                 .tooltip(hint(&p, label))
                 .when(id == "toggle-right" && open, |button| button.bg(p.active))
-                .motion_icon(icon, 16., p.nav_icon(id == "toggle-right" && open))
+                .motion_icon(icon, 15.5, p.nav_icon(id == "toggle-right" && open))
                 .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                     this.execute_command(command.clone(), w, cx)
                 }))
-        };
-        let quick = |id: &'static str, icon: Icon, label: &'static str, language: bool| {
-            icon_button(&p)
-                .id(id)
-                .flex_none()
-                .size(px(32.))
-                .justify_center()
-                .aria_label(label)
-                .tooltip(hint(&p, label))
-                .motion_icon(icon, 16., p.icon())
-                .on_click(cx.listener(move |a, e: &ClickEvent, _, cx| {
-                    a.appearance_menu(language, e.position(), cx)
-                }))
-        };
-        let theme_icon = match self.config.ui.theme {
-            rust_ops_ui::theme::ThemeMode::System => Icon::Display,
-            rust_ops_ui::theme::ThemeMode::Light => Icon::Sun,
-            rust_ops_ui::theme::ThemeMode::Dark => Icon::Moon,
         };
         let brand = div()
             .flex()
             .flex_none()
             .items_center()
+            .gap(px(2.))
             .w(px((sidebar + GUTTER)
-                .clamp(232., 280.)
+                .clamp(216., 272.)
                 .max(if native_buttons { 306. } else { 0. })))
             .pl(px(if native_buttons { 80. } else { 10. }))
-            .child(
-                icon_button(&p)
-                    .id("app-menu")
-                    .px(px(1.))
-                    .mr(px(6.))
-                    .tooltip(hint(
-                        &p,
-                        &format!(
-                            "{} · {}",
-                            crate::display::workspace_name(l, &self.chat.workspace_name),
-                            l.pick("工作区工具", "Workspace tools")
-                        ),
-                    ))
-                    .child(app_mark(&p, 24.))
-                    .child(
-                        div()
-                            .text_color(p.fg)
-                            .text_size(px(14.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("BLS-OPS"),
-                    )
-                    .child(Icon::Down.symbol(10., p.fg_muted))
-                    .on_click(cx.listener(|a, e: &ClickEvent, _, cx| {
-                        a.workspace_menu_at(e.position(), cx)
-                    })),
-            )
+            .child(workspace_menu)
             .child(action(
                 "sidebar-switch",
                 Icon::LeftPanel,
@@ -343,67 +316,21 @@ impl DesktopApp {
             .flex_none()
             .h(px(TITLE_HEIGHT))
             .items_center()
+            .gap(px(2.))
             .pr(px(if caption_buttons { 0. } else { 12. }))
             .relative()
             .child(brand)
             .child(drag_region().flex_1().min_w(px(12.)))
-            .child(quick(
-                "theme-menu",
-                theme_icon,
-                l.pick("主题", "Theme"),
-                false,
-            ))
-            .child(quick(
-                "language-menu",
-                Icon::Languages,
-                l.pick("语言", "Language"),
-                true,
-            ))
-            .map(|bar| {
-                #[cfg(windows)]
-                {
-                    let pinned = self.window_pinned;
-                    let label = if pinned {
-                        l.pick("取消窗口置顶", "Unpin window")
-                    } else {
-                        l.pick("窗口置顶", "Always on top")
-                    };
-                    bar.child(
-                        icon_button(&p)
-                            .id("pin-window")
-                            .flex_none()
-                            .size(px(32.))
-                            .justify_center()
-                            .aria_label(label)
-                            .tooltip(hint(&p, label))
-                            .when(pinned, |b| b.bg(p.active))
-                            .motion_icon(Icon::Pin, 16., p.nav_icon(pinned))
-                            .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
-                                if let Some(pinned) = crate::platform::toggle_window_pin(w) {
-                                    a.window_pinned = pinned;
-                                } else {
-                                    a.notify_error(l.pick(
-                                        "无法调整窗口置顶状态",
-                                        "Could not change window pinning",
-                                    ));
-                                }
-                                cx.notify()
-                            })),
-                    )
-                }
-                #[cfg(not(windows))]
-                {
-                    bar
-                }
-            })
             .child(
                 icon_button(&p)
                     .id("notice-center")
                     .aria_label(l.pick("通知中心", "Notifications"))
                     .flex_none()
-                    .h(px(32.))
+                    .size(px(28.))
+                    .justify_center()
+                    .rounded(px(6.))
                     .tooltip(hint(&p, l.pick("通知中心", "Notifications")))
-                    .motion_icon(Icon::Bell, 16., p.icon())
+                    .motion_icon(Icon::Bell, 15.5, p.icon())
                     .on_click(cx.listener(|app, event: &ClickEvent, _, cx| {
                         app.open_notice_menu(event.position(), cx);
                     }))
@@ -415,7 +342,7 @@ impl DesktopApp {
                                 .right(px(4.))
                                 .top(px(3.))
                                 .rounded_full()
-                                .size(px(7.))
+                                .size(px(6.5))
                                 .bg(p.ai),
                         )
                     }),
@@ -423,14 +350,8 @@ impl DesktopApp {
             .child(action(
                 "toggle-right",
                 Icon::RightPanel,
-                l.pick("切换工作区", "Toggle workspace"),
+                l.pick("切换工作区面板", "Toggle side panel"),
                 CommandAction::ToggleRightPanel,
-            ))
-            .child(action(
-                "top-history",
-                Icon::History,
-                l.pick("任务历史", "Task history"),
-                CommandAction::TaskHistory,
             ))
             .child(self.title_search(window, cx))
             .when(caption_buttons, |bar| {

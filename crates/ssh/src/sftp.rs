@@ -93,6 +93,14 @@ fn location(path: &str, kind: FileType) -> Result<(&str, Option<&str>)> {
     }
 }
 
+impl crate::TransferFolder {
+    /// Search reads never follow a child symlink, and remain on the listing connection.
+    pub async fn read_search_file(&self, name: &str, max_len: u64) -> Result<RemoteFileContent> {
+        let client = self.client().await?;
+        read_snapshot(&client, self.child_path(name)?, max_len).await
+    }
+}
+
 impl SshSessionManager {
     /// Opens SFTP and resolves the login home directory.
     pub async fn sftp_open(&self, session_id: &str) -> Result<String> {

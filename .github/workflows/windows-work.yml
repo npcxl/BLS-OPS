@@ -1,10 +1,10 @@
-name: Windows Work
+name: Airlock Windows
 
 # Also keep this workflow on prod (default branch) so "Run workflow" is visible.
 on:
   push:
     branches: [win-dev]
-    tags: ["win-work-v*"]
+    tags: ["win-work-v*", "airlock-win-v*"]
     paths:
       - ".github/workflows/windows-work.yml"
       - "scripts/package-windows-work.ps1"
@@ -15,6 +15,8 @@ on:
       - "Cargo.*"
       - "crates/**"
       - "public/logo.png"
+      - "public/logo-white.png"
+      - "public/airlock-*.svg"
       - "src/assets/ai-logos/**"
       - "src/lib/icons/vscode-file-icons.ts"
       - "src-tauri/tauri.conf.json"
@@ -53,14 +55,16 @@ jobs:
         if: github.event_name == 'push' && github.ref_type == 'tag'
         shell: pwsh
         run: |
-          if ($env:GITHUB_REF_NAME -match '^win-work-v(\d+\.\d+\.\d+)$') {
+          if ($env:GITHUB_REF_NAME -cmatch '^(?:win-work-v|airlock-win-v)(\d+\.\d+\.\d+)$') {
             $version = $Matches[1]
+            $product = if ($env:GITHUB_REF_NAME.StartsWith('airlock-win-v')) { 'airlock-windows' } else { 'bls-ops-windows-work' }
+            Add-Content $env:GITHUB_OUTPUT "product=$product"
             if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
               choco install nsis --no-progress -y
               if ($LASTEXITCODE) { throw 'NSIS installation failed' }
             }
-            ./scripts/build-work-installer.ps1 -Exe target/release/bls-ops-windows.exe -Version $version -OutDir target/windows-work
-            node scripts/windows-work-manifest.mjs prepare target/windows-work $version
+            ./scripts/build-work-installer.ps1 -Exe target/release/bls-ops-windows.exe -Version $version -OutDir target/windows-work -Product $product
+            node scripts/windows-work-manifest.mjs prepare target/windows-work $version $product
             if ($LASTEXITCODE) { throw 'Manifest preparation failed' }
             Add-Content $env:GITHUB_OUTPUT "version=$version"
           }
@@ -84,8 +88,9 @@ jobs:
         shell: pwsh
         env:
           VERSION: ${{ steps.native.outputs.version }}
+          PRODUCT: ${{ steps.native.outputs.product }}
         run: |
-          node scripts/windows-work-manifest.mjs seal target/windows-work $env:VERSION
+          node scripts/windows-work-manifest.mjs seal target/windows-work $env:VERSION $env:PRODUCT
           if ($LASTEXITCODE) { throw 'Cannot seal update' }
           $env:WORK_RELEASE_DIR = (Resolve-Path target/windows-work).Path
           cargo test --locked -p rust-ops-app --lib -j 3 verify_release_artifacts -- --ignored
@@ -102,18 +107,32 @@ jobs:
           retention-days: 30
 
   publish:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/win-work-v')
+    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/win-work-v') || startsWith(github.ref, 'refs/tags/airlock-win-v'))
     needs: package
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+      - name: Require the published bridge before switching native installer names
+        if: startsWith(github.ref, 'refs/tags/airlock-win-v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^airlock-win-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 0
+          git fetch --no-tags origin refs/heads/win-work-updates
+          git cat-file -e FETCH_HEAD:airlock-windows.json
+          legacy=$(git show FETCH_HEAD:windows-work.json | jq -er .payload | base64 -d)
+          jq -e '.product == "bls-ops-windows-work"' <<< "$legacy" >/dev/null
+          version=${TAG#airlock-win-v}
+          bridge=$(jq -er .version <<< "$legacy")
+          [[ "$bridge" != "$version" && $(printf '%s\n' "$bridge" "$version" | sort -V | tail -n1) == "$version" ]]
       - uses: actions/download-artifact@v4
         with:
           name: Windows-Work-x64-${{ github.run_id }}
           path: dist-native
-      - name: Release Windows Work separately from the Tauri channel
+      - name: Release Airlock for Windows separately from the Tauri channel
         working-directory: dist-native
         env:
           GH_TOKEN: ${{ github.token }}
@@ -122,10 +141,13 @@ jobs:
           set -euo pipefail
           sha256sum -c ./*.sha256
           unzip -p ./*.zip WINDOWS_NOTES.md > notes.md
-          if [[ "$TAG" =~ ^win-work-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          version=${TAG#*-v}
+          product=bls-ops-windows-work
+          if [[ "$TAG" == airlock-win-v* ]]; then product=airlock-windows; fi
+          if [[ "$TAG" =~ ^(win-work-v|airlock-win-v)[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             assets=(./*.exe ./windows-work.json)
             test -s ./windows-work.json
-            test -s "./bls-ops-windows-work-${TAG#win-work-v}-x86_64-setup.exe"
+            test -s "./${product}-${version}-x86_64-setup.exe"
           else
             assets=(--prerelease)
           fi
@@ -136,28 +158,40 @@ jobs:
             done
           else
             gh release create "$TAG" ./*.zip ./*.sha256 "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
-              --verify-tag --latest=false --title "Windows Work ${TAG#win-work-v} (x64)" --notes-file notes.md
+              --verify-tag --latest=false --title "Airlock · Windows ${version} (x64)" --notes-file notes.md
           fi
       - name: Advance the native feed only after release
         env:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          [[ "$TAG" =~ ^win-work-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 0
+          [[ "$TAG" =~ ^(win-work-v|airlock-win-v)[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 0
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           branch=win-work-updates
+          version=${TAG#*-v}
+          # Publish both files for the bridge. Keep the last legacy-compatible
+          # installer reachable even after the new product takes over.
+          bridge=""
+          latest=""
           parents=()
           remote=$(git ls-remote --heads origin "refs/heads/$branch")
           if [[ -n "$remote" ]]; then
             git fetch --no-tags origin "refs/heads/$branch"
             old=$(git rev-parse FETCH_HEAD)
-            prev=$(git show "$old:windows-work.json" | jq -er .payload | base64 -d | jq -er .version)
-            version=${TAG#win-work-v}
+            bridge=$(git rev-parse "$old:windows-work.json")
+            latest=$(git rev-parse --verify "$old:airlock-windows.json" 2>/dev/null || true)
+            prev=$(git cat-file blob "${latest:-$bridge}" | jq -er .payload | base64 -d | jq -er .version)
             [[ $(printf '%s\n' "$prev" "$version" | sort -V | tail -n1) == "$version" ]] || exit 0
             parents=(-p "$old")
           fi
           blob=$(git hash-object -w dist-native/windows-work.json)
-          tree=$(printf '100644 blob %s\twindows-work.json\n' "$blob" | git mktree)
+          if [[ "$TAG" == win-work-v* ]]; then
+            bridge=$blob
+          elif [[ -z "$latest" || -z "$bridge" ]]; then
+            echo "Publish a win-work-v bridge release first." >&2
+            exit 1
+          fi
+          tree=$(printf '100644 blob %s\tairlock-windows.json\n100644 blob %s\twindows-work.json\n' "$blob" "$bridge" | git mktree)
           commit=$(git commit-tree "$tree" "${parents[@]}" -m "publish $TAG")
           git push origin "$commit:refs/heads/$branch"

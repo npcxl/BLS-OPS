@@ -4,6 +4,7 @@ fn main() {
     {
         println!("cargo:rerun-if-changed=assets/windows.rc");
         println!("cargo:rerun-if-changed=assets/icon.ico");
+        println!("cargo:rerun-if-changed=assets/tray-white.ico");
         // Windows version numbers have four numeric fields. Keep the full
         // Cargo version (including any preview suffix) in the display strings.
         let version = [
@@ -14,7 +15,7 @@ fn main() {
         ];
         embed_resource::compile("assets/windows.rc", version)
             .manifest_required()
-            .expect("failed to embed the BLS-OPS icon and version information");
+            .expect("failed to embed the Airlock icon and version information");
     }
 }
 

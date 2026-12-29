@@ -9,6 +9,7 @@ use std::time::Duration;
 #[derive(Clone, Debug)]
 pub(super) enum Part {
     Text(Vec<MarkdownBlock>),
+    Supplement(String),
     Archive(usize),
     Activity(std::ops::Range<usize>),
 }
@@ -77,7 +78,9 @@ pub(super) fn parts(content: &str, steps: &[AgentToolStep]) -> Vec<Part> {
     let text = content.trim_start();
     let mut parts = Vec::new();
     let mut cursor = 0;
-    for (index, s) in steps.iter().enumerate() {
+    let mut index = 0;
+    let mut previous = None;
+    for s in steps {
         let end = s.content_offset.clamp(cursor, text.len());
         let end = if text.is_char_boundary(end) {
             end
@@ -88,11 +91,19 @@ pub(super) fn parts(content: &str, steps: &[AgentToolStep]) -> Vec<Part> {
         if !segment.is_empty() {
             parts.push(Part::Text(rust_ops_ui::markdown::parse_blocks(segment)));
         }
+        cursor = end;
+        if steering::is_receipt(s) {
+            parts.push(Part::Supplement(s.output.clone()));
+            continue;
+        }
         match parts.last_mut() {
-            Some(Part::Activity(r)) if !boundary(&steps[r.end - 1], s) => r.end = index + 1,
+            Some(Part::Activity(r)) if previous.is_some_and(|prev| !boundary(prev, s)) => {
+                r.end = index + 1
+            }
             _ => parts.push(Part::Activity(index..index + 1)),
         }
-        cursor = end;
+        previous = Some(s);
+        index += 1;
     }
     let end = text[cursor..].trim();
     if !end.is_empty() {
@@ -100,7 +111,7 @@ pub(super) fn parts(content: &str, steps: &[AgentToolStep]) -> Vec<Part> {
     }
     parts
 }
-pub(super) fn kind(tool: &str, l: Language) -> (Icon, &'static str) {
+pub(crate) fn kind(tool: &str, l: Language) -> (Icon, &'static str) {
     match tool {
         "run_command" => (Icon::Terminal, l.pick("执行命令", "Command")),
         "grep_search" => (Icon::Search, l.pick("搜索文件", "Search files")),
@@ -170,39 +181,6 @@ fn skill_tag(
     };
     Some((Icon::Sparkles, name))
 }
-fn badge(p: &OpsPalette, l: Language, (icon, name): (Icon, &'static str), more: usize) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .min_w(px(0.))
-        .rounded_md()
-        .bg(p.surface2)
-        .text_color(p.fg_muted)
-        .text_size(p.text(11.))
-        .px(px(6.))
-        .py(px(2.))
-        .child(icon.tinted(12., p.fg_muted))
-        .child(
-            div()
-                .min_w(px(0.))
-                .truncate()
-                .child(if icon == Icon::Sparkles {
-                    format!("{} · {name}", l.pick("技能", "Skill"))
-                } else {
-                    name.to_owned()
-                }),
-        )
-        .when(more > 0, |el| {
-            el.child(
-                div()
-                    .flex_none()
-                    .text_color(p.fg_subtle)
-                    .child(format!("+{more}")),
-            )
-        })
-}
-
 fn describe(steps: &[AgentToolStep], live: bool, pending: bool, l: Language) -> String {
     if let [s] = steps {
         if s.status == AgentToolStatus::Succeeded {
@@ -308,30 +286,29 @@ fn toggle(
         cx.notify();
     });
 }
-pub(crate) fn dots(p: &OpsPalette, reduce: bool) -> Div {
-    let mut line = div()
-        .flex()
-        .items_center()
-        .gap(px(3.))
-        .h(px(14.))
-        .flex_none();
-    for i in 0usize..3 {
-        let dot = div().size(px(3.5)).rounded_full().bg(p.fg_muted);
-        line = if reduce {
-            line.child(dot)
-        } else {
-            line.child(dot.with_animation(
-                ("working-dot", i),
-                Animation::new(Duration::from_millis(1200)).repeat(),
-                move |e, t| {
-                    let v = (std::f32::consts::TAU * (t - i as f32 * 0.17)).sin();
-                    e.opacity(0.57 + 0.4 * v).relative().top(px(-1.35 * v))
-                },
-            ))
-        }
-    }
-    line
+pub(crate) fn activity(p: &OpsPalette, reduce: bool) -> Div {
+    activity_ring(14., p.fg_muted, reduce)
 }
+
+pub(crate) fn activity_ring(side: f32, color: gpui::Rgba, reduce: bool) -> Div {
+    const ARC: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round"><path d="M12 2a10 10 0 1 1-9.4 6.58"/></svg>"#;
+    let frame = div().size(px(side)).flex_none();
+    let arc = gpui::svg().data(ARC).size_full().text_color(color);
+    if reduce {
+        return frame.child(arc);
+    }
+    frame.child(arc.with_animation(
+        "task-progress-ring",
+        Animation::new(Duration::from_millis(1050)).repeat(),
+        |e, t| {
+            e.with_transformation(
+                gpui::Transformation::alpha(1.)
+                    .with_rotation(gpui::radians(std::f32::consts::TAU * t)),
+            )
+        },
+    ))
+}
+
 pub(super) fn elapsed(ms: u64) -> String {
     if ms == 0 {
         return "<1 ms".into();
@@ -377,48 +354,79 @@ impl Timeline<'_> {
         let p = self.p;
         let mut body = div().w_full().min_w(px(0.)).flex().flex_col().gap(px(14.));
         let latest = results::ResultIndex::for_message(m);
-        for (i, part) in m.parts.iter().enumerate() {
+        let view = self.presentation();
+        let mut parts = m.parts.iter().enumerate().peekable();
+        while let Some((i, part)) = parts.next() {
             match part {
+                Part::Supplement(text) => {
+                    body = body.child(pending::applied_supplements(
+                        std::slice::from_ref(text),
+                        p,
+                        l,
+                    ));
+                }
                 Part::Archive(index) => {
                     let snapshot = &m.history_layout.cards[*index];
-                    body = body.child(self.services(
-                        format!("archive-{}-{index}", m.id),
-                        snapshot,
-                        true,
-                    ));
+                    let key = format!("archive-{}-{index}", m.id);
+                    if view.service.as_ref() == Some(&key) {
+                        body = body.child(self.requested_services(&view, key, snapshot, true));
+                    }
                 }
                 Part::Text(blocks) => {
                     body = body.child(
                         div()
                             .id(format!("text-{}-{i}", m.id))
                             .w_full()
-                            .child(self.report(i, blocks)),
+                            .child(self.report(i, blocks, view.service.is_some())),
                     )
                 }
                 Part::Activity(range) => {
-                    let group = &m.steps[range.clone()];
-                    if group.iter().all(|s| s.tool == "parallel_inspections") {
-                        body = body.child(self.inspections(group));
-                        continue;
+                    let mut range = range.clone();
+                    while let Some((_, Part::Activity(next))) = parts.peek() {
+                        let a = &m.steps[range.end - 1];
+                        let b = &m.steps[next.start];
+                        if view.service.is_some()
+                            || a.context.as_ref().map(|c| (&c.server, &c.phase))
+                                != b.context.as_ref().map(|c| (&c.server, &c.phase))
+                            || (a.tool == "parallel_inspections")
+                                != (b.tool == "parallel_inspections")
+                        {
+                            break;
+                        }
+                        range.end = next.end;
+                        parts.next();
                     }
+                    let group = &m.steps[range.clone()];
                     body = body.child(self.group(group));
-                    if let Some(card) = self.result_card(range.clone(), &latest) {
+                    if let Some(card) = self.result_card(range, &latest, view.deployment) {
                         body = body.child(card);
                     }
-                    for step in group {
-                        if let Some(snapshot) = m.service_cards.get(&step.step_id) {
-                            body = body.child(self.services(
-                                step.step_id.to_string(),
-                                snapshot,
-                                false,
-                            ));
+                    if let Some(key) = view.service.as_ref() {
+                        for step in group {
+                            if step.step_id.to_string() != *key {
+                                continue;
+                            }
+                            if let Some(snapshot) = m.service_cards.get(&step.step_id) {
+                                body = body.child(self.requested_services(
+                                    &view,
+                                    key.clone(),
+                                    snapshot,
+                                    false,
+                                ));
+                            }
                         }
                     }
                 }
             }
         }
+        if view.deployment && !m.streaming && m.question.is_none() {
+            if let Some(card) = self.deployment_card() {
+                body = body.child(card);
+            }
+        }
         let busy = m.steps.iter().any(|s| s.status == AgentToolStatus::Running);
         if m.streaming
+            && !self.app.stopping_reply()
             && !busy
             && m.question.is_none()
             && !self.app.pending_approval()
@@ -430,7 +438,10 @@ impl Timeline<'_> {
                 .is_some_and(|r| r.message_id == m.id)
             && (self.app.workspace.model_retry.contains_key(&m.id)
                 || m.content.trim().is_empty()
-                || matches!(m.parts.last(), Some(Part::Activity(_))))
+                || matches!(
+                    m.parts.last(),
+                    Some(Part::Activity(_) | Part::Supplement(_))
+                ))
         {
             let retry_label;
             let title = if let Some((attempt, limit)) = self.app.workspace.model_retry.get(&m.id) {
@@ -441,6 +452,8 @@ impl Timeline<'_> {
                 retry_label.as_str()
             } else if self.app.workspace.compacting.contains(&m.id) {
                 l.pick("正在压缩上下文", "Compacting context")
+            } else if matches!(m.parts.last(), Some(Part::Supplement(_))) {
+                l.pick("正在处理追加消息", "Processing your update")
             } else {
                 l.pick("正在思考", "Thinking")
             };
@@ -544,45 +557,54 @@ impl Timeline<'_> {
         } else {
             describe(steps, m.streaming, pending, l)
         };
+        let all_ok = running.is_none()
+            && !review
+            && steps.iter().all(|s| s.status == AgentToolStatus::Succeeded);
         let owner = self.owner.clone();
         let hover = p.hover;
+        let lead: AnyElement = if running.is_some() && !pending {
+            activity_ring(14., p.ai, self.reduce).into_any_element()
+        } else if pending || review {
+            Icon::Info.tinted(13., p.warning).into_any_element()
+        } else if inventory.is_some() {
+            icon.tinted(13.5, p.fg_subtle).into_any_element()
+        } else if all_ok {
+            Icon::Check.tinted(12.5, p.fg_subtle).into_any_element()
+        } else {
+            icon.tinted(13., tone).into_any_element()
+        };
         let mut header = div()
             .id(format!("steps-{msg}-{key}"))
             .aria_label(summary.clone())
             .w_full()
             .flex()
-            .gap(px(7.))
+            .gap(px(6.))
             .items_center()
-            .rounded_md()
-            .py(px(5.))
+            .rounded(px(7.))
+            .px(px(6.))
+            .py(px(4.))
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
-            .text_size(p.text(13.))
-            .text_color(tone)
-            .child(icon.tinted(14., tone))
-            .child(div().min_w(px(0.)).truncate().child(summary))
+            .text_size(p.text(12.5))
+            .text_color(if running.is_some() { p.fg_muted } else { tone })
+            .child(lead)
+            .child(
+                div()
+                    .min_w(px(0.))
+                    .truncate()
+                    .when(running.is_some(), |d| d.text_color(p.fg))
+                    .child(summary),
+            )
             .on_click(move |_: &ClickEvent, w, cx| toggle(&owner, msg, key, false, w, cx));
-        if !expanded {
-            let mut seen = Vec::new();
-            for s in running.into_iter().chain(steps) {
-                if let Some(tag) = skill_tag(s, m.streaming, self.app.approval_for(s.step_id), l) {
-                    if !seen.contains(&tag) {
-                        seen.push(tag);
-                    }
-                }
-            }
-            if let Some(&tag) = seen.first() {
-                header = header.child(badge(p, l, tag, seen.len() - 1));
-            }
-        }
         if let Some(step) = running {
             header = header
-                .child(if pending {
-                    div()
-                        .text_color(p.warning)
-                        .child(l.pick("待确认", "Approval"))
-                } else {
-                    dots(p, self.reduce)
+                .when(pending, |h| {
+                    h.child(
+                        div()
+                            .flex_none()
+                            .text_color(p.warning)
+                            .child(l.pick("待确认", "Approval")),
+                    )
                 })
                 .child(
                     div()
@@ -592,6 +614,8 @@ impl Timeline<'_> {
                         .text_color(p.fg_muted)
                         .child(step.summary.clone()),
                 );
+        } else {
+            header = header.child(div().flex_1());
         }
         if running.is_none() && !steps.iter().any(|s| s.tool == "parallel_inspections") {
             if let Some(ms) = steps.iter().map(|s| s.elapsed_ms).sum::<Option<u64>>() {
@@ -606,6 +630,9 @@ impl Timeline<'_> {
         }
         header = header.child(if expanded { Icon::Down } else { Icon::Next }.tinted(12., tone));
         let mut el = div().flex().flex_col().w_full().gap(px(4.)).child(header);
+        if expanded && steps.iter().all(|s| s.tool == "parallel_inspections") {
+            return el.child(self.inspections(steps));
+        }
         if expanded {
             let mut list = div()
                 .id(format!("batch-{key}"))
@@ -652,11 +679,21 @@ impl Timeline<'_> {
         let msg = self.message.id;
         let key = s.step_id;
         let (icon, name) = kind(&s.tool, l);
-        let (color, status) = status(s, self.message.streaming, self.app.approval_for(key), p, l);
+        let waiting = self.app.approval_for(key);
+        let running = self.message.streaming && s.status == AgentToolStatus::Running && !waiting;
+        let succeeded = s.status == AgentToolStatus::Succeeded;
+        let (color, status) = status(s, self.message.streaming, waiting, p, l);
         let open = self.app.workspace.show_output.contains(&key)
             ^ (!self.app.config.ui.compact_steps && self.message.steps.len() == 1);
         let owner = self.owner.clone();
         let hover = p.hover;
+        let indicator: AnyElement = if running {
+            activity_ring(14., p.ai, self.reduce).into_any_element()
+        } else if succeeded {
+            Icon::Check.tinted(11.5, p.fg_subtle).into_any_element()
+        } else {
+            icon.tinted(12., color).into_any_element()
+        };
         let mut entry = div().flex().flex_col().gap(px(4.)).w_full().child(
             div()
                 .id(format!("tool-{key}"))
@@ -664,29 +701,41 @@ impl Timeline<'_> {
                 .flex()
                 .items_center()
                 .gap(px(7.))
-                .rounded_md()
-                .py(px(6.))
-                .px(px(5.))
+                .rounded(px(6.))
+                .py(px(5.))
+                .px(px(6.))
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
                 .text_size(p.text(12.))
                 .text_color(p.fg_muted)
-                .child(icon.tinted(12., color))
-                .child(name)
-                .when_some(
-                    skill_tag(s, self.message.streaming, self.app.approval_for(key), l),
-                    |el, tag| el.child(badge(p, l, tag, 0)),
-                )
+                .child(indicator)
+                .child(div().flex_none().text_color(p.fg_subtle).child(name))
                 .child(
                     div()
                         .min_w(px(0.))
                         .flex_1()
                         .truncate()
-                        .text_color(p.fg)
+                        .text_color(if succeeded { p.fg_muted } else { p.fg })
                         .child(s.summary.clone()),
                 )
-                .child(div().text_color(color).child(status))
-                .when_some(s.elapsed_ms, |el, ms| el.child(elapsed(ms)))
+                .when(!succeeded, |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .text_size(p.text(11.))
+                            .text_color(color)
+                            .child(status),
+                    )
+                })
+                .when_some(s.elapsed_ms, |el, ms| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .text_size(p.text(11.5))
+                            .text_color(p.fg_subtle)
+                            .child(elapsed(ms)),
+                    )
+                })
                 .child(if open { Icon::Down } else { Icon::Next }.tinted(11., p.fg_subtle))
                 .on_click(move |_: &ClickEvent, w, cx| toggle(&owner, msg, key, true, w, cx)),
         );
@@ -704,33 +753,58 @@ impl Timeline<'_> {
             };
             let copy = output.clone();
             let owner = self.owner.clone();
+            let tag = skill_tag(s, self.message.streaming, waiting, l).map(|(_, label)| label);
             entry = entry.child(
                 div()
-                    .rounded_md()
-                    .p(px(8.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(p.hairline)
                     .bg(p.surface1)
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .gap(px(7.))
-                    .child(
-                        div()
-                            .id(format!("log-{key}"))
-                            .max_h(px(168.))
-                            .overflow_scroll()
-                            .font(mono_font())
-                            .text_size(p.text(12.))
-                            .line_height(relative(1.5))
-                            .child(output),
-                    )
                     .child(
                         div()
                             .flex()
-                            .flex_wrap()
-                            .gap(px(7.))
+                            .items_center()
+                            .gap(px(6.))
+                            .px(px(9.))
+                            .py(px(5.))
+                            .bg(p.surface2)
+                            .border_b_1()
+                            .border_color(p.hairline)
+                            .text_size(p.text(11.5))
+                            .text_color(p.fg_muted)
+                            .child(icon.tinted(12., p.fg_subtle))
                             .child(
-                                button(p, ButtonKind::Ghost)
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .font(mono_font())
+                                    .child(s.summary.clone()),
+                            )
+                            .when_some(tag, |row, label| {
+                                row.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(p.text(11.))
+                                        .text_color(p.fg_subtle)
+                                        .child(label),
+                                )
+                            })
+                            .child(
+                                icon_button(p)
                                     .id(format!("copy-log-{key}"))
-                                    .child(l.pick("复制详情", "Copy details"))
+                                    .size(px(22.))
+                                    .p(px(0.))
+                                    .justify_center()
+                                    .rounded(px(5.))
+                                    .tooltip(crate::gpui_chrome::hint(
+                                        p,
+                                        l.pick("复制详情", "Copy details"),
+                                    ))
+                                    .motion_icon(Icon::Copy, 12.5, p.icon())
                                     .on_click(move |_: &ClickEvent, _, cx: &mut App| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             copy.clone(),
@@ -738,15 +812,36 @@ impl Timeline<'_> {
                                     }),
                             )
                             .child(
-                                button(p, ButtonKind::Ghost)
+                                icon_button(p)
                                     .id(format!("right-log-{key}"))
-                                    .child(l.pick("在右侧查看这一步", "Open step in panel"))
+                                    .size(px(22.))
+                                    .p(px(0.))
+                                    .justify_center()
+                                    .rounded(px(5.))
+                                    .tooltip(crate::gpui_chrome::hint(
+                                        p,
+                                        l.pick("在右侧面板查看", "Open in panel"),
+                                    ))
+                                    .motion_icon(Icon::Expand, 12.5, p.icon())
                                     .on_click(move |_: &ClickEvent, _, cx| {
                                         let _ = owner.update(cx, |a, cx| {
                                             a.inspect_turn(msg, Some(key), false, cx)
                                         });
                                     }),
                             ),
+                    )
+                    .child(
+                        div()
+                            .id(format!("log-{key}"))
+                            .max_h(px(180.))
+                            .overflow_scroll()
+                            .px(px(10.))
+                            .py(px(8.))
+                            .font(mono_font())
+                            .text_size(p.text(12.))
+                            .line_height(relative(1.5))
+                            .text_color(p.fg)
+                            .child(output),
                     ),
             );
         }
@@ -779,6 +874,7 @@ mod tests {
             server: rust_ops_common::ids::ServerId::new(),
             phase: None,
             batch: 1,
+            deployment: None,
             skill_id: Some("nginx".into()),
         });
         let mut saved = serde_json::to_value(&s).unwrap();
@@ -815,6 +911,18 @@ mod tests {
             Some((Icon::Plug, "MCP"))
         );
     }
+    #[test]
+    fn updates_split_the_active_group_before_the_next_step_or_reply() {
+        let offset = "收到。".len();
+        let mut marker = step(offset);
+        marker.tool = steering::RECEIPT.into();
+        marker.output = "先检查再更新".into();
+        let result = parts("收到。下一步", &[step(offset), marker, step(offset)]);
+        assert!(
+            matches!(&result[..], [Part::Text(_),Part::Activity(a),Part::Supplement(t),Part::Activity(b),Part::Text(_)] if *a==(0..1) && *b==(1..2) && t=="先检查再更新")
+        );
+    }
+
     #[test]
     fn narration_and_retries_keep_their_order() {
         let result = parts(
@@ -863,6 +971,7 @@ mod tests {
             .map(|i| {
                 let mut s = step(0);
                 s.context = Some(rust_ops_common::events::StepContext {
+                    deployment: None,
                     skill_id: None,
                     server: host,
                     batch: i / 4,

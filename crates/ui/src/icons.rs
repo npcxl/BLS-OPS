@@ -24,18 +24,27 @@ impl Icon {
     }
 }
 
-/// The same transparent artwork used by BrandLogoMark, embedded for offline use.
-pub fn app_mark(_p: &OpsPalette, size: f32) -> Div {
-    use std::sync::{Arc, OnceLock};
-    static LOGO: OnceLock<Arc<gpui::Image>> = OnceLock::new();
-    let image = LOGO.get_or_init(|| {
-        Arc::new(gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
-            include_bytes!("../../../public/logo.png").to_vec(),
-        ))
-    });
-    div()
-        .size(px(size))
+/// Tint the original Airlock silhouette with the current action color.
+pub fn app_mark(p: &OpsPalette, size: f32) -> Div {
+    div().size(px(size)).flex_none().child(
+        svg()
+            .data(include_bytes!("../../../public/airlock-mark.svg"))
+            .size_full()
+            .text_color(p.accent),
+    )
+}
+
+/// The supplied Airlock lettering contains the A mark. Display it on its own.
+pub fn app_wordmark(p: &OpsPalette, height: f32) -> Svg {
+    let art: &[u8] = if p.dark {
+        include_bytes!("../../../public/airlock-white.svg")
+    } else {
+        include_bytes!("../../../public/airlock-ink.svg")
+    };
+    svg()
+        .data(art)
+        .w(px(height * 3.46))
+        .h(px(height))
+        .text_color(p.accent)
         .flex_none()
-        .child(gpui::img(image.clone()).size_full())
 }

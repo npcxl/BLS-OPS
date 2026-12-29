@@ -1,6 +1,6 @@
 [package]
 name = "rust-ops-agent"
-description = "Autonomous multi-round tool-calling agent loop for Rust-OPS"
+description = "Autonomous multi-round tool-calling agent loop for Airlock"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

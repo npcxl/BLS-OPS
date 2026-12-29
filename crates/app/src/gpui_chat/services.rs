@@ -90,18 +90,18 @@ fn state_group(item: &Observed) -> &'static str {
 }
 
 pub(super) fn state_badge(p: &OpsPalette, item: &Observed, l: Language) -> Div {
-    let tone = match state_group(item) {
-        "!issues" => p.danger,
-        "!running" | "!enabled" => p.success,
-        "!restarting" => p.warning,
-        _ => p.fg_subtle,
+    let (icon, tone) = match state_group(item) {
+        "!issues" => (Icon::Info, p.danger),
+        "!running" | "!enabled" => (Icon::Check, p.success),
+        "!restarting" => (Icon::Refresh, p.warning),
+        _ => (Icon::Clock, p.fg_subtle),
     };
     div()
         .flex()
         .items_center()
         .gap(px(7.))
         .min_w(px(0.))
-        .child(div().size(px(7.)).rounded_full().flex_none().bg(tone))
+        .child(icon.tinted(13., tone))
         .line_height(p.text(18.))
         .text_size(p.text(13.))
         .text_color(tone)

@@ -148,6 +148,31 @@ impl Render for DesktopApp {
         }
 
         self.sync_native(window, cx);
+        let elapsed = self.workspace.started_at.elapsed();
+        let splash = elapsed < std::time::Duration::from_millis(240);
+        if splash {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(palette.app)
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(40.))
+                        .window_control_area(gpui::WindowControlArea::Drag),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .pb(px(40.))
+                        .child(rust_ops_ui::icons::app_mark(&palette, 56.)),
+                )
+                .into_any_element();
+        }
         let viewport_width: f32 = window.viewport_size().width.into();
         let new_task = self.workspace.picker == Some(Picker::NewTask);
         let managing = self.workspace.native.page.is_some();
@@ -240,7 +265,7 @@ impl Render for DesktopApp {
                     .flex()
                     .bg(palette.content)
                     .border_t_1()
-                    .when(sidebar_width > 0., |s| s.border_l_1().rounded_tl(px(8.)))
+                    .when(sidebar_width > 0., |s| s.border_l_1().rounded_tl(px(10.)))
                     .border_color(palette.hairline)
                     .overflow_hidden();
                 if managing {
@@ -347,5 +372,6 @@ impl Render for DesktopApp {
             |el, notice| el.child(notice),
         )
         .when_some(self.render_menu(window, cx), |el, menu| el.child(menu))
+        .into_any_element()
     }
 }

@@ -274,8 +274,8 @@ pub fn build_commands(
         entry(
             lang,
             CommandAction::OpenSettings(SettingsTab::About),
-            "关于 BLS-OPS",
-            "About BLS-OPS",
+            "关于 Airlock",
+            "About Airlock",
             "版本和运行环境",
             "Version and runtime",
             "设置",

@@ -6,7 +6,7 @@
 //! * `tools/call` 执行，供超能 Agent 把启用的 MCP 工具当成普通工具调用。
 //!
 //! 设计取舍：
-//! * 仅在同一前台任务、相同连接及配置版本内复用握手。取消或结束任务就释放资源。
+//! * 仅在同一对话、服务器、权限和连接版本内短时复用。取消、断开、变更或超时即失效。
 //! * 每次调用前重新核验本地工具和作用范围，不将整个工具目录发送给模型。
 //! * env / headers 里的值写进系统钥匙串（`mcp:<id>:header|env:<name>`），
 //!   SQLite 只存名字与是否已设置；连接/调用前再从钥匙串取出。
@@ -51,5 +51,6 @@ const HTTP_MIN_PROTOCOL: &str = "2025-03-26";
 include!("types.rs");
 include!("catalog.rs");
 include!("transport.rs");
+mod privacy;
 mod reuse;
-pub(crate) use reuse::during_run;
+pub(crate) use reuse::{during_run, SessionCache};

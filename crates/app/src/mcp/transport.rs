@@ -46,17 +46,26 @@ where
     let mut owned = config.clone();
     resolve_secrets(&mut owned);
     let config = &owned;
-    match config.transport.as_str() {
+    if config
+        .headers
+        .iter()
+        .chain(&config.env)
+        .any(|v| v.has_value && v.value.is_empty())
+    {
+        return Err(anyhow!("MCP 凭据不可用，请在本机重新填写并检测"));
+    }
+    let output = match config.transport.as_str() {
         "http" => http_session(config, &plan, request_timeout).await,
         _ => stdio_session(config, &plan, request_timeout).await,
-    }
+    };
+    privacy::filter(config, output)
 }
 
 fn initialize_params() -> Value {
     json!({
         "protocolVersion": CLIENT_PROTOCOL_VERSION,
         "capabilities": {},
-        "clientInfo": { "name": "BLS-OPS", "version": env!("CARGO_PKG_VERSION") }
+        "clientInfo": { "name": "Airlock", "version": env!("CARGO_PKG_VERSION") }
     })
 }
 
@@ -69,30 +78,39 @@ where
     F: Fn(&Value) -> Vec<(String, Value)> + ?Sized,
 {
     // Caller validates and pins a local .exe when saving the connection.
-    if let Some(mut warm)=reuse::take_local(config) {
-        if warm.child.try_wait()?.is_none(){
-            let mut results=Vec::new();
-            let mut log=String::new();
-            for (method,params) in plan(&warm.init) {
-                warm.last_id+=1;
-                let id=warm.last_id;
+    if let Some(mut warm) = reuse::take_local(config) {
+        if warm.child.child().try_wait()?.is_none() {
+            let mut results = Vec::new();
+            let mut log = String::new();
+            for (method, params) in plan(&warm.init) {
+                warm.last_id += 1;
+                let id = warm.last_id;
                 // Never retry an operation after dispatch, even if the transport broke.
-                write_rpc(&mut warm.input,id,&method,params).await?;
-                let result=read_response(&mut warm.lines,id,request_timeout,&mut log,&method).await?;
-                results.push((method,result));
+                write_rpc(&mut warm.input, id, &method, params).await?;
+                let result =
+                    read_response(&mut warm.lines, id, request_timeout, &mut log, &method).await?;
+                results.push((method, result));
             }
-            let initialize=warm.init.clone();
-            reuse::keep_local(config,warm);
-            return Ok(SessionOutput{initialize,results});
+            let initialize = warm.init.clone();
+            reuse::keep_local(config, warm);
+            return Ok(SessionOutput {
+                initialize,
+                results,
+            });
         }
     }
-    let program=Path::new(&config.command);
-    let args=&config.args;
-    if !program.is_absolute() || !program.is_file() || !program.extension().is_some_and(|x|x.eq_ignore_ascii_case("exe")) {
+    let program = Path::new(&config.command);
+    let args = &config.args;
+    if !program.is_absolute()
+        || !program.is_file()
+        || !program
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("exe"))
+    {
         return Err(anyhow!("请填写可信本地 .exe 文件的完整路径"));
     }
-    let mut command=tokio::process::Command::new(program);
-    command.args(args);
+    let mut command = tokio::process::Command::new(program);
+    crate::mcp_market::configure_args(&mut command, program, args)?;
     #[cfg(windows)]
     command.creation_flags(0x08000000);
     command
@@ -108,14 +126,16 @@ where
     // Unix / macOS 下让 stdio 子进程自成进程组，关闭时按进程组回收 npx/uvx 拉起的孙子进程。
     #[cfg(unix)]
     command.process_group(0);
-    // 子进程可能再拉起 node / python / docker：把补全后的 PATH 一并交给它。
+    if let Some(path) = crate::mcp_market::child_path(program) {
+        command.env("PATH", path);
+    }
 
     for item in &config.env {
         if !item.name.trim().is_empty() {
             command.env(&item.name, &item.value);
         }
     }
-    let mut child = command.spawn().map_err(|error| {
+    let child = command.spawn().map_err(|error| {
         let reason = match error.kind() {
             std::io::ErrorKind::NotFound => "可执行文件不存在或已被移动",
             std::io::ErrorKind::PermissionDenied => "没有执行权限",
@@ -129,6 +149,8 @@ where
             error
         )
     })?;
+    let mut process = reuse::Process::new(child);
+    let child = process.child();
     let stdin = child
         .stdin
         .take()
@@ -206,32 +228,25 @@ where
     }
     .await;
 
-    if reuse::enabled(){
-        if let Ok(output)=&result {
-            reuse::keep_local(config,reuse::Local{
-                child,input,lines,errors:stderr_task,init:output.initialize.clone(),last_id:output.results.len() as u64+1,
-            });
+    if reuse::enabled() {
+        if let Ok(output) = &result {
+            reuse::keep_local(
+                config,
+                reuse::Local {
+                    child: process,
+                    input,
+                    lines,
+                    errors: stderr_task,
+                    init: output.initialize.clone(),
+                    last_id: output.results.len() as u64 + 1,
+                },
+            );
             return result;
         }
     }
     // 进程若已自己退出，先把退出码取出来；提前退出正是最常见的失败。
     let exit_status = child.try_wait().ok().flatten();
-    // `cmd /C npx` 会再起 node：只杀 cmd 会留下孤儿子进程，Windows 上按树杀。
-    #[cfg(windows)]
-    if let Some(pid) = child.id() {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = std::process::Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-    }
-    #[cfg(unix)]
-    if let Some(pid) = child.id() {
-        let _ = std::process::Command::new("kill")
-            .args(["-KILL", "--", &format!("-{pid}")])
-            .output();
-    }
-    let _ = child.kill().await;
+    drop(process);
     let stderr_text = timeout(Duration::from_secs(2), stderr_task)
         .await
         .ok()
@@ -350,7 +365,10 @@ fn redact_logs(logs: &str) -> String {
 fn failure_hint(command: &str, logs: &str) -> Option<String> {
     let lower = logs.to_ascii_lowercase();
     let runtime = runtime_label(command);
-    if logs.to_ascii_lowercase().contains("cannot connect to the docker daemon") {
+    if logs
+        .to_ascii_lowercase()
+        .contains("cannot connect to the docker daemon")
+    {
         return Some(
             "提示：Docker 已安装，但服务尚未启动。请先启动 Docker Desktop / dockerd，再点「重试」。\n\
              Hint: Docker is installed but the service is not running. Start Docker, then retry."
@@ -431,12 +449,16 @@ async fn http_session<F>(
 where
     F: Fn(&Value) -> Vec<(String, Value)> + ?Sized,
 {
-    let mut warm=reuse::take_http(config);
-    let client = if let Some(w)=&warm {w.client.clone()} else {reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(request_timeout)
-        .build()
-        .context("创建 MCP HTTP 客户端失败")?};
+    let mut warm = reuse::take_http(config);
+    let client = if let Some(w) = &warm {
+        w.client.clone()
+    } else {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(request_timeout)
+            .build()
+            .context("创建 MCP HTTP 客户端失败")?
+    };
     let mut headers = reqwest::header::HeaderMap::new();
     for item in &config.headers {
         // 只有名字、没有值的项是"已删除的令牌"或未填写的模板字段，不发送。
@@ -480,32 +502,37 @@ where
         request.send()
     };
 
-    let (init,session_id,protocol,mut next_id)=if let Some(w)=warm.as_ref(){
-        (w.init.clone(),w.session.clone(),w.protocol.clone(),w.last_id)
-    }else{
-    let response = post(Some(1), "initialize", initialize_params(), None, None)
-        .await
-        .context("连接 MCP HTTP 服务失败")?;
-    let session_id = response
-        .headers()
-        .get("mcp-session-id")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string);
-    let init = parse_http_response(response)
-        .await?
-        .map_err(|error| anyhow!(error))?;
-    let protocol = validate_protocol("http", &init)?;
-    // initialized 通知：多数服务会返回 202，失败不影响后续请求。
-    let _ = post(
-        None,
-        "notifications/initialized",
-        json!({}),
-        session_id.as_deref(),
-        Some(&protocol),
-    )
-    .await;
+    let (init, session_id, protocol, mut next_id) = if let Some(w) = warm.as_ref() {
+        (
+            w.init.clone(),
+            w.session.clone(),
+            w.protocol.clone(),
+            w.last_id,
+        )
+    } else {
+        let response = post(Some(1), "initialize", initialize_params(), None, None)
+            .await
+            .context("连接 MCP HTTP 服务失败")?;
+        let session_id = response
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let init = parse_http_response(response)
+            .await?
+            .map_err(|error| anyhow!(error))?;
+        let protocol = validate_protocol("http", &init)?;
+        // initialized 通知：多数服务会返回 202，失败不影响后续请求。
+        let _ = post(
+            None,
+            "notifications/initialized",
+            json!({}),
+            session_id.as_deref(),
+            Some(&protocol),
+        )
+        .await;
 
-    (init,session_id,protocol,1u64)
+        (init, session_id, protocol, 1u64)
     };
     let mut out = Vec::new();
     for (method, params) in plan(&init) {
@@ -524,19 +551,38 @@ where
         };
         out.push((method, result));
     }
-    if reuse::enabled(){
-        if out.iter().all(|(_,result)|result.is_ok()) {
-            let mut handle=warm.take().unwrap_or_else(||{
-                let close=session_id.as_deref().map(|session|client.delete(&config.url)
-                    .headers(headers.clone()).header("mcp-session-id",session)
-                    .header("mcp-protocol-version",&protocol));
-                reuse::Http{client:client.clone(),init:init.clone(),session:session_id.clone(),protocol:protocol.clone(),last_id:next_id,close}
+    if reuse::enabled() {
+        if out.iter().all(|(_, result)| result.is_ok()) {
+            let mut handle = warm.take().unwrap_or_else(|| {
+                let close = session_id.as_deref().map(|session| {
+                    client
+                        .delete(&config.url)
+                        .headers(headers.clone())
+                        .header("mcp-session-id", session)
+                        .header("mcp-protocol-version", &protocol)
+                });
+                reuse::Http {
+                    client: client.clone(),
+                    init: init.clone(),
+                    session: session_id.clone(),
+                    protocol: protocol.clone(),
+                    last_id: next_id,
+                    close,
+                }
             });
-            handle.last_id=next_id;
-            reuse::keep_http(config,handle);
-            return Ok(SessionOutput{initialize:init,results:out});
+            handle.last_id = next_id;
+            reuse::keep_http(config, handle);
+            return Ok(SessionOutput {
+                initialize: init,
+                results: out,
+            });
         }
-        if warm.is_some(){return Ok(SessionOutput{initialize:init,results:out});}
+        if warm.is_some() {
+            return Ok(SessionOutput {
+                initialize: init,
+                results: out,
+            });
+        }
     }
     // Streamable HTTP：会话用完主动结束，别把服务端会话一直挂着。
     if let Some(session) = session_id.as_deref() {

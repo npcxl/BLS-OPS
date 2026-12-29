@@ -82,6 +82,8 @@ fn stop_wins_over_a_late_success_and_preserves_unread_text() {
     assert!(inbox.receive().is_empty());
     assert_eq!(q[1].draft.text(), "second");
     assert!(q[0].needs_review() && q[1].needs_review());
+    assert!(q[0].state == State::Paused(Pause::Interrupted));
+    assert!(q[1].state == State::Paused(Pause::Interrupted));
     assert!(q[2].state == State::Waiting);
 }
 #[test]
@@ -171,4 +173,25 @@ fn change_of_target_or_authority_invalidates_scope() {
     scope = p.scope.clone();
     scope.server = Some((ServerId::new(), "other".into(), 22, "ops".into()));
     assert!(scope != p.scope);
+}
+
+#[test]
+fn queued_plan_cannot_become_a_supplement_to_a_running_turn() {
+    let mailbox = Mailbox::default();
+    let mut planned = queued(MessageId::new(), "先规划再发布");
+    planned.offer(&mailbox);
+    assert!(planned.offered.is_none());
+    assert!(mailbox.receive().is_empty());
+    let mut ordinary = queued(planned.after, "只看今天的日志");
+    ordinary.offer(&mailbox);
+    assert_eq!(mailbox.receive(), vec!["只看今天的日志"]);
+}
+
+#[test]
+fn ordinary_text_appends_by_default_and_queue_is_an_opt_out() {
+    assert!(should_append(false, false, false, false));
+    assert!(!should_append(true, false, false, false));
+    assert!(should_append(true, true, false, false));
+    assert!(!should_append(false, true, true, false));
+    assert!(!should_append(false, true, false, true));
 }

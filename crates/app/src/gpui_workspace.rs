@@ -1,9 +1,9 @@
 //! Workspace state and session-scoped draft controls.
 use crate::{gpui_app::DesktopApp, gpui_inspector::FilesState, gpui_picker::Picker};
-use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, Entity};
+use gpui::{div, prelude::*, px, AnyElement, Context, Entity};
 use rust_ops_common::ids::{ServerId, SessionId};
 use rust_ops_ui::{
-    icons::{Icon, MotionIcon},
+    icons::Icon,
     text_input::{TextInput, TextInputEvent},
     theme::OpsPalette,
     widgets::icon_button,
@@ -55,6 +55,8 @@ impl Reading {
 }
 
 pub(crate) struct WorkspaceUi {
+    pub work: crate::workflow::State,
+    pub spaces: crate::spaces::Spaces,
     pub key_path: Option<std::path::PathBuf>,
     pub jump: Option<ServerId>,
     pub form_epoch: u64,
@@ -78,8 +80,7 @@ pub(crate) struct WorkspaceUi {
             crate::gpui_chat::pending::Scope,
         ),
     >,
-    pub prefer_steer: std::collections::HashSet<SessionId>,
-    pub dock: HashMap<SessionId, (crate::gpui_chat::Dock, bool)>,
+    pub prefer_queue: std::collections::HashSet<SessionId>,
     pub input_usage: HashMap<SessionId, (usize, bool, Option<u64>)>,
     pub interruptions: crate::checkpoint::Interruptions,
     pub model_retry: std::collections::HashMap<rust_ops_common::ids::MessageId, (usize, usize)>,
@@ -89,12 +90,14 @@ pub(crate) struct WorkspaceUi {
         rust_ops_common::ids::MessageId,
         gpui::Entity<rust_ops_ui::text_input::TextInput>,
     )>,
+    pub expanded_files: std::collections::HashSet<rust_ops_common::ids::ToolCallId>,
     pub expanded_steps: std::collections::HashSet<rust_ops_common::ids::ToolCallId>,
     pub evidence: crate::gpui_chat::evidence::View,
     pub show_output: std::collections::HashSet<rust_ops_common::ids::ToolCallId>,
     pub expanded_services: std::collections::HashSet<String>,
     pub service_pages: HashMap<String, ServicePage>,
     pub service_preview: Option<crate::gpui_chat::ServicePreview>,
+    pub pictures: crate::attachments::viewer::Pictures,
     pub expanded_plans: std::collections::HashSet<rust_ops_common::ids::MessageId>,
     pub outgoing_bubble: Option<crate::gpui_chat::Entrance>,
     pub expanded_text: std::collections::HashSet<rust_ops_common::ids::MessageId>,
@@ -110,7 +113,6 @@ pub(crate) struct WorkspaceUi {
     pub card_query: Entity<TextInput>,
     pub card_search: Option<(rust_ops_common::ids::MessageId, String, String)>,
     pub service_owner: Option<(SessionId, ServerId)>,
-    pub running_only: bool,
     pub files: FilesState,
     pub editors: crate::gpui_editor::EditorBook,
     pub transfers: crate::gpui_transfers::Transfers,
@@ -118,6 +120,7 @@ pub(crate) struct WorkspaceUi {
     pub attachments: HashMap<SessionId, crate::attachments::Files>,
     pub drafts: HashMap<SessionId, rust_ops_ui::text_area::Draft>,
     pub material_count: usize,
+    pub started_at: std::time::Instant,
     pub error: Option<String>,
 }
 
@@ -163,6 +166,8 @@ impl WorkspaceUi {
         })
         .detach();
         Self {
+            spaces: Default::default(),
+            work: crate::workflow::State::new(p, cx),
             native: crate::native::Native::new(p, cx),
             service_scroll: gpui::UniformListScrollHandle::new(),
             service_query,
@@ -189,18 +194,19 @@ impl WorkspaceUi {
             expanded: false,
             stopping: Default::default(),
             steering: Default::default(),
-            prefer_steer: Default::default(),
-            dock: Default::default(),
+            prefer_queue: Default::default(),
             pending: Default::default(),
             input_usage: Default::default(),
             interruptions: Default::default(),
             model_retry: Default::default(),
             compacting: Default::default(),
             has_draft: false,
+            expanded_files: Default::default(),
             expanded_steps: Default::default(),
             expanded_services: Default::default(),
             service_pages: Default::default(),
             service_preview: None,
+            pictures: Default::default(),
             expanded_plans: Default::default(),
             outgoing_bubble: None,
             expanded_text: Default::default(),
@@ -209,7 +215,6 @@ impl WorkspaceUi {
             reply_durations: Default::default(),
             create_after_save: false,
             folded_groups: Default::default(),
-            running_only: false,
             files: FilesState::default(),
             editors: Default::default(),
             transfers: crate::gpui_transfers::Transfers::new(p, cx),
@@ -217,6 +222,7 @@ impl WorkspaceUi {
             attachments: HashMap::new(),
             drafts: HashMap::new(),
             material_count: 0,
+            started_at: std::time::Instant::now(),
             error: None,
         }
     }
@@ -280,6 +286,7 @@ impl DesktopApp {
         self.composer
             .update(cx, |input, cx| input.load_draft(text, cx));
         self.workspace.files.clear();
+        self.workspace.expanded_files.clear();
         self.workspace.expanded_steps.clear();
         self.workspace.evidence = Default::default();
         self.workspace.show_output.clear();
@@ -325,132 +332,51 @@ impl DesktopApp {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let l = self.lang();
-        let Some(id) = self.chat.current_session else {
+        if self.chat.current_session.is_none() {
             return div().into_any_element();
-        };
-        let single = self.config.ui.single_turn.contains(&id);
-        let budget = self
-            .config
-            .ui
-            .history_limit
-            .get(&id)
-            .copied()
-            .filter(|n| matches!(n, 4 | 12 | 24));
-        let scope = if single {
-            l.pick("仅本条", "This turn").to_owned()
-        } else if let Some(n) = budget {
-            format!("{n} {}", l.pick("条", "messages"))
-        } else {
-            l.pick("当前会话 · 自动", "This chat · Auto").to_owned()
-        };
-        let estimate = self.workspace.input_usage.get(&id).copied();
-        let details = estimate
-            .map(|(n, measured, cached)| {
-                let source = if measured {
-                    l.pick(
-                        "最近一次实际输入（含工具）",
-                        "Last request input incl. tools",
-                    )
-                } else {
-                    l.pick(
-                        "最近一轮上下文与工具定义估算",
-                        "Estimated context and tools",
-                    )
-                };
-                let hit = cached
-                    .map(|c| format!(" · {} {c}", l.pick("其中缓存命中", "of which cached")))
-                    .unwrap_or_default();
-                format!("{scope} · {source} {n} tokens{hit}")
-            })
-            .unwrap_or_else(|| scope.clone());
-        let usage = match estimate {
-            Some((n, measured, _)) => {
-                let prefix = if measured { "" } else { "≈" };
-                if n >= 1000 {
-                    format!("{prefix}{:.1}K", n as f64 / 1000.)
-                } else {
-                    format!("{prefix}{n}")
-                }
-            }
-            None if single || budget.is_some() => scope,
-            None => String::new(),
-        };
-        let locked = matches!(self.access(), rust_ops_agent::PermissionMode::ReadOnly);
+        }
         let db_access = self.database_access();
+        let access_label = self.access_label();
+        let (access_icon, ink) = match db_access.as_ref() {
+            Some(crate::data_tools::db_chat::Access::Off) => (Icon::Lock, p.fg_muted),
+            Some(crate::data_tools::db_chat::Access::On(_)) => (Icon::Disk, p.fg_muted),
+            None => match self.access() {
+                rust_ops_agent::PermissionMode::Full => (Icon::Shield, p.warning),
+                rust_ops_agent::PermissionMode::Ask => (Icon::Shield, p.accent),
+                rust_ops_agent::PermissionMode::ReadOnly => (Icon::Lock, p.fg_muted),
+            },
+        };
         div()
             .flex()
             .items_center()
             .flex_none()
-            .gap(px(3.))
-            .when_some(db_access.as_ref(), |v, access| {
-                let label = if matches!(access, crate::data_tools::db_chat::Access::On(_)) {
-                    l.pick("数据库只读", "DB read-only")
-                } else {
-                    l.pick("数据库未授权", "DB access off")
-                };
+            .gap(px(2.))
+            .when(self.selected_server.is_some() || db_access.is_some(), |v| {
+                let opened = self.dropdown_open(crate::gpui_menu::Dropdown::Access);
                 v.child(
-                    icon_button(p)
-                        .id("database-permissions")
-                        .px(px(6.))
-                        .motion_icon(Icon::Disk, 14., p.icon())
-                        .when(!compact, |v| v.child(label))
-                        .aria_label(label)
-                        .tooltip(crate::gpui_chrome::hint(p, label))
-                        .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
-                            if let Some(profile) = a.bound_database() {
-                                a.open_database_from_chat(Some(profile.group_label().0), w, cx);
-                            }
-                        })),
+                    self.dropdown_button(
+                        crate::gpui_menu::Dropdown::Access,
+                        icon_button(p)
+                            .id("permission-mode")
+                            .h(px(24.))
+                            .rounded(px(6.))
+                            .px(px(6.))
+                            .py(px(0.))
+                            .gap(px(5.))
+                            .text_size(p.text(12.))
+                            .text_color(p.fg_muted)
+                            .when(opened, |d| d.bg(p.active).text_color(p.fg))
+                            .child(access_icon.tinted(13., ink))
+                            .when(!compact, |el| el.child(access_label))
+                            .child(
+                                if opened { Icon::Up } else { Icon::Down }.tinted(9.5, p.fg_subtle),
+                            )
+                            .tooltip(crate::gpui_chrome::hint(p, access_label))
+                            .aria_label(access_label),
+                        cx,
+                    ),
                 )
             })
-            .when(db_access.is_none(), |v| {
-                v.child(
-                    icon_button(p)
-                        .id("permission-mode")
-                        .rounded(px(4.))
-                        .px(px(if compact { 5. } else { 8. }))
-                        .when(
-                            matches!(self.access(), rust_ops_agent::PermissionMode::Full),
-                            |d| d.bg(p.warning.opacity(0.095)),
-                        )
-                        .motion_icon(
-                            if locked { Icon::Lock } else { Icon::Shield },
-                            14.,
-                            p.icon(),
-                        )
-                        .when(!compact, |el| {
-                            el.child(self.access_label())
-                                .child(Icon::Down.tinted(10., p.fg_muted))
-                        })
-                        .aria_label(self.access_label())
-                        .tooltip(crate::gpui_chrome::hint(p, self.access_label()))
-                        .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
-                            a.access_menu_at(w.mouse_position(), cx)
-                        })),
-                )
-            })
-            .child(
-                icon_button(p)
-                    .id("context-mode")
-                    .rounded_full()
-                    .px(px(4.))
-                    .text_size(p.text(11.5))
-                    .child(Icon::ContextRing.tinted(
-                        18.,
-                        if estimate.is_some() {
-                            p.ai
-                        } else {
-                            p.fg_subtle
-                        },
-                    ))
-                    .aria_label(l.pick("上下文用量与范围", "Context usage and scope"))
-                    .when(!usage.is_empty() && !compact, |el| el.child(usage))
-                    .tooltip(crate::gpui_chrome::hint(p, &details))
-                    .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
-                        a.context_menu_at(id, w.mouse_position(), false, cx)
-                    })),
-            )
             .into_any_element()
     }
 }

@@ -95,12 +95,30 @@ pub enum AgentToolStatus {
     Unapproved,
 }
 
+/// Model-selected purpose of a deployment command. Display only. The executor
+/// reports its outcome separately and never grants privileges from this label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeploymentStage {
+    /// Build or prepare the candidate.
+    Build,
+    /// Publish the candidate.
+    Publish,
+    /// Check the published target.
+    Verify,
+    /// Restore the previous target.
+    Rollback,
+}
+
 /// Execution context recorded at the start of a call, absent in older histories.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepContext {
     /// Built-in playbook or reviewed MCP route selected for this call. Display only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill_id: Option<String>,
+    /// Missing from old history and unrelated operations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment: Option<DeploymentStage>,
     /// Bound host, never derived from the text of a command.
     pub server: ServerId,
     /// Model request that initiated this batch.

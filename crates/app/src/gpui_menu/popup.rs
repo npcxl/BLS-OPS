@@ -33,6 +33,9 @@ impl Menu {
     // The browser host must reserve exactly the width used by the popup.
     pub(crate) fn width(&self, window: &Window, p: OpsPalette) -> Pixels {
         let limit = window.viewport_size().width - px(2. * MARGIN);
+        if self.depth.is_some() {
+            return px(256.).min(limit);
+        }
         if self.notifications {
             return px(386.).min(limit);
         }
@@ -55,6 +58,13 @@ impl Menu {
     fn anchor(&self, width: Pixels, browser_left: Option<Pixels>) -> gpui::Anchored {
         let at = self.position(width, browser_left);
         let layer = gpui::anchored().snap_to_window_with_margin(px(MARGIN));
+        if let Some(trigger) = self.trigger {
+            return if trigger.above() {
+                layer.anchor(Anchor::BottomLeft).position(at)
+            } else {
+                layer.anchor(Anchor::TopLeft).position(at)
+            };
+        }
         if self.notifications {
             return layer.anchor(Anchor::TopRight).position(at);
         }
@@ -181,7 +191,7 @@ impl DesktopApp {
             .occlude()
             .w(width)
             .p(px(PADDING))
-            .rounded(px(9.))
+            .rounded(px(if menu.depth.is_some() { 14. } else { 9. }))
             .border_1()
             .border_color(if p.dark { p.fg.opacity(0.16) } else { p.line })
             .shadow(vec![
@@ -210,23 +220,28 @@ impl DesktopApp {
             .when(menu.notifications, |popup| {
                 popup.child(self.recent_notices(cx))
             })
-            .child(
-                div()
-                    .id("popup-commands")
-                    .role(gpui::Role::Menu)
-                    .w_full()
-                    .max_h(w.viewport_size().height - px(2. * (MARGIN + PADDING + 1.)))
-                    .overflow_y_scroll()
-                    .track_scroll(&menu.scroll)
-                    .flex()
-                    .flex_col()
-                    .children(
-                        menu.items
-                            .iter()
-                            .enumerate()
-                            .map(|(i, item)| self.menu_row(i, item, menu, p, cx)),
-                    ),
-            );
+            .when_some(menu.depth.as_ref(), |el, picker| {
+                el.child(self.depth_panel(picker, p, cx))
+            })
+            .when(menu.depth.is_none(), |el| {
+                el.child(
+                    div()
+                        .id("popup-commands")
+                        .role(gpui::Role::Menu)
+                        .w_full()
+                        .max_h(w.viewport_size().height - px(2. * (MARGIN + PADDING + 1.)))
+                        .overflow_y_scroll()
+                        .track_scroll(&menu.scroll)
+                        .flex()
+                        .flex_col()
+                        .children(
+                            menu.items
+                                .iter()
+                                .enumerate()
+                                .map(|(i, item)| self.menu_row(i, item, menu, p, cx)),
+                        ),
+                )
+            });
         let mut dismiss = div().id("dismiss-context").absolute().inset_0().occlude();
         for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
             dismiss = dismiss.on_mouse_down(

@@ -71,6 +71,7 @@ where
 /// Right auxiliary panel tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuxTab {
+    Overview,
     Launcher,
     /// Background tasks and notices.
     Tasks,
@@ -111,6 +112,12 @@ pub enum SettingsTab {
     Recovery,
     Shortcuts,
     Git,
+    OpsKey,
+    TerminalFiles,
+    Workflow,
+    Skills,
+    Network,
+    Rules,
     External,
     Scope,
     DataDeletion,
@@ -119,7 +126,7 @@ pub enum SettingsTab {
     About,
 }
 
-/// Root GPUI view for Rust-OPS Extreme Mode.
+/// Root GPUI view for Airlock Extreme Mode.
 pub struct DesktopApp {
     pub(crate) workspace: crate::gpui_workspace::WorkspaceUi,
     pub(crate) paths: AppPaths,
@@ -213,6 +220,7 @@ impl DesktopApp {
     ) -> Self {
         let palette = OpsPalette::resolve(config.ui.theme, false).with_scale(config.ui.font_scale);
         let fg = palette.fg.into();
+        let _ = rust_ops_common::network::configure(&config.ui.work.proxy, &config.ui.work.bypass);
         let lang = config.ui.language;
         let composer = cx.new(|cx| {
             TextArea::new(
@@ -294,6 +302,7 @@ impl DesktopApp {
                 palette.text(12.),
                 cx,
             )
+            .without_history()
         });
         let selected_server = chat
             .current_session
@@ -455,6 +464,8 @@ impl DesktopApp {
             return;
         }
         self.deletion = Default::default();
+        self.workspace.native.opskey.reset(cx);
+        self.workspace.work.binding = None;
         self.settings_open = false;
         self.settings_search
             .update(cx, |input, cx| input.clear(window, cx));
@@ -632,353 +643,6 @@ impl DesktopApp {
         self.following = true;
     }
 
-    fn on_new_chat(&mut self, _: &NewChat, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_open {
-            return;
-        }
-        self.new_chat(window, cx);
-    }
-
-    fn on_toggle_sidebar(
-        &mut self,
-        _: &ToggleSidebar,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.settings_open {
-            return;
-        }
-        self.config.ui.sidebar_visible = !self.config.ui.sidebar_visible;
-        self.persist_config();
-        cx.notify();
-    }
-
-    fn on_toggle_right_panel(
-        &mut self,
-        _: &ToggleRightPanel,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.settings_open {
-            return;
-        }
-        self.return_to_chat(_window, cx);
-        self.workspace.expanded = false;
-        self.config.ui.right_panel_visible = !self.config.ui.right_panel_visible;
-        self.refresh_inspector(cx);
-        self.persist_config();
-        cx.notify();
-    }
-
-    fn on_open_settings(&mut self, _: &OpenSettings, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_open {
-            self.close_settings(_window, cx)
-        } else {
-            self.open_settings(self.settings_tab, cx);
-        }
-    }
-
-    fn on_open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_open {
-            return;
-        }
-        self.open_palette(window, cx);
-    }
-
-    fn on_focus_composer(
-        &mut self,
-        _: &FocusComposer,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.settings_open && !self.palette_open && self.workspace.picker.is_none() {
-            self.return_to_chat(window, cx);
-            self.workspace.expanded = false;
-            cx.notify();
-            self.focus_composer(window, cx);
-        }
-    }
-
-    fn on_show_aux_tasks(
-        &mut self,
-        _: &ShowAuxTasks,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.settings_open {
-            return;
-        }
-        self.return_to_chat(_window, cx);
-        self.show_inspector(AuxTab::Tasks, cx);
-    }
-
-    fn on_show_aux_server(
-        &mut self,
-        _: &ShowAuxServer,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.settings_open {
-            return;
-        }
-        self.return_to_chat(_window, cx);
-        self.show_inspector(AuxTab::Server, cx);
-    }
-
-    fn on_show_aux_system(
-        &mut self,
-        _: &ShowAuxSystem,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.settings_open {
-            return;
-        }
-        self.return_to_chat(_window, cx);
-        self.show_inspector(AuxTab::System, cx);
-    }
-
-    fn on_close_modal(&mut self, _: &CloseModal, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace.menu.take().is_some() {
-            cx.notify();
-        } else if self.settings_open {
-            self.close_settings(window, cx);
-        } else if self.workspace.create_after_save {
-            self.cancel_server_form(window, cx);
-        } else if self.workspace.picker.is_some() {
-            self.close_picker(window, cx);
-        } else if self.palette_open {
-            self.close_palette(window, cx);
-        } else if self.file_dialog_open() {
-            self.close_file_dialog(true, cx);
-        } else if self.aux_tab == AuxTab::Files
-            && self.config.ui.right_panel_visible
-            && self.workspace.files.renaming.is_some()
-            && self.workspace.native.page.is_none()
-        {
-            self.cancel_file_rename(window, cx);
-        } else if self.workspace.native.page.take().is_some() {
-            self.focus_composer(window, cx);
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn decision_keys_enabled(&self) -> bool {
-        !self.settings_open
-            && !self.file_dialog_open()
-            && !self.palette_open
-            && !self.workspace.create_after_save
-            && self.workspace.picker.is_none()
-            && self.workspace.menu.is_none()
-            && self.workspace.native.page.is_none()
-            && self.workspace.loading.is_none()
-            && !self.workspace.expanded
-    }
-
-    fn on_root_key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.palette_open {
-            if self.navigate_picker(event, window, cx) {
-                return;
-            }
-            if event.keystroke.key == "tab"
-                && !event.keystroke.modifiers.modified()
-                && self.decision_keys_enabled()
-                && self
-                    .composer
-                    .read(cx)
-                    .focus_handle_clone()
-                    .is_focused(window)
-                && (self.pending_approval() || self.pending_question().is_some())
-            {
-                window.focus_next(cx);
-                cx.stop_propagation();
-            }
-            return;
-        }
-        self.navigate_palette(event, window, cx);
-    }
-
-    fn on_resize_drag(
-        &mut self,
-        event: &gpui::DragMoveEvent<crate::gpui_views::ResizeDrag>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let pointer: f32 = event.event.position.x.into();
-        let viewport: f32 = window.viewport_size().width.into();
-        let side = *event.drag(cx);
-        self.resize_pane(side, side.width_at(pointer, viewport), viewport, cx);
-    }
-
-    fn subscribe_inputs(&mut self, cx: &mut Context<Self>) {
-        self.subscribe_paste(cx);
-        cx.subscribe(
-            &self.workspace.input,
-            |this, _, event: &TextInputEvent, cx| {
-                if this.workspace.picker.is_none() {
-                    return;
-                }
-                if matches!(event, TextInputEvent::Changed) {
-                    this.workspace.picker_nav = Default::default();
-                }
-                if matches!(event, TextInputEvent::Submit) {
-                    cx.dispatch_action(&SubmitInput);
-                }
-                cx.notify();
-            },
-        )
-        .detach();
-        cx.subscribe(
-            &self.composer,
-            |a, _, _: &rust_ops_ui::text_area::Supplement, cx| {
-                if a.chat.active_in_current()
-                    && !a.settings_open
-                    && a.workspace.menu.is_none()
-                    && a.workspace.picker.is_none()
-                {
-                    a.queue_chat_prepared(true, cx);
-                }
-            },
-        )
-        .detach();
-        cx.subscribe(
-            &self.composer,
-            |this, input, event: &TextInputEvent, cx| match event {
-                TextInputEvent::Submit => cx.dispatch_action(&SubmitInput),
-                TextInputEvent::Changed
-                    if this.workspace.native.health.has_pending_send()
-                        || this.workspace.has_draft == input.read(cx).is_empty()
-                        || input.read(cx).materials().len() != this.workspace.material_count =>
-                {
-                    this.workspace.material_count = input.read(cx).materials().len();
-                    this.workspace.has_draft = !input.read(cx).is_empty();
-                    cx.notify();
-                }
-                _ => {}
-            },
-        )
-        .detach();
-        cx.subscribe(
-            &self.settings_search,
-            |_, _, event: &TextInputEvent, cx| match event {
-                TextInputEvent::Submit => cx.dispatch_action(&SubmitInput),
-                TextInputEvent::Changed => cx.notify(),
-            },
-        )
-        .detach();
-        for input in [
-            &self.form_name,
-            &self.form_base_url,
-            &self.form_model,
-            &self.form_api_key,
-        ] {
-            cx.subscribe(input, |_this, _input, event: &TextInputEvent, cx| {
-                if matches!(event, TextInputEvent::Submit) {
-                    cx.dispatch_action(&SubmitInput);
-                }
-            })
-            .detach();
-        }
-        cx.subscribe(
-            &self.palette_input,
-            |this, input, event: &TextInputEvent, cx| match event {
-                TextInputEvent::Changed => {
-                    this.palette_query = input.read(cx).text();
-                    this.search_messages(cx);
-                    this.palette_selected = 0;
-                    this.palette_scroll = gpui::UniformListScrollHandle::new();
-                    cx.notify();
-                }
-                TextInputEvent::Submit => {
-                    cx.dispatch_action(&SubmitInput);
-                }
-            },
-        )
-        .detach();
-    }
-
-    fn on_submit_input(&mut self, _: &SubmitInput, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_open {
-            if self
-                .settings_search
-                .read(cx)
-                .focus_handle_clone()
-                .is_focused(window)
-            {
-                if let Some(tab) =
-                    crate::preferences::first_match(&self.settings_search.read(cx).text())
-                {
-                    window.focus(&self.settings_focus, cx);
-                    self.select_management_tab(tab, cx);
-                }
-                return;
-            }
-            if self.settings_tab == SettingsTab::Model
-                && [
-                    &self.form_name,
-                    &self.form_base_url,
-                    &self.form_model,
-                    &self.form_api_key,
-                ]
-                .iter()
-                .any(|input| input.read(cx).focus_handle_clone().is_focused(window))
-            {
-                self.save_provider(window, cx)
-            }
-            return;
-        }
-        if let Some(mode) = self.workspace.picker {
-            self.handle_picker_enter(mode, window, cx);
-        } else if self.palette_open {
-            self.confirm_palette(window, cx);
-        } else if self.workspace.native.page.is_some() {
-            // Task editing requires an explicit action in the task form.
-        } else if self.aux_tab == AuxTab::Launcher
-            && self.config.ui.right_panel_visible
-            && self
-                .workspace
-                .native
-                .launch_query
-                .read(cx)
-                .focus_handle_clone()
-                .is_focused(window)
-        {
-            self.submit_launcher(window, cx);
-        } else if self.aux_tab == AuxTab::Browser
-            && self
-                .workspace
-                .native
-                .browser
-                .address
-                .read(cx)
-                .focus_handle_clone()
-                .is_focused(window)
-        {
-            self.browse(window, cx);
-        } else if self.server_form_visible
-            && !self
-                .composer
-                .read(cx)
-                .focus_handle_clone()
-                .is_focused(window)
-        {
-            self.save_server_form(window, cx);
-        } else if self.workspace.native.page.is_none()
-            && self
-                .composer
-                .read(cx)
-                .focus_handle_clone()
-                .is_focused(window)
-        {
-            self.send_message(window, cx);
-        }
-    }
-
     /// Persists config and stops the background runtime exactly once.
     pub fn prepare_exit(&mut self, window: &Window) {
         if self.exit_prepared {
@@ -987,14 +651,18 @@ impl DesktopApp {
         self.exit_prepared = true;
         log::info!("开始正常退出流程");
         self.config.window = platform::restore_state(window.window_bounds(), &self.config.window);
+        self.flush_usage();
         self.config_writer.finish(&self.config);
         self.workspace.logs.clear();
         self.runtime.shutdown(DEFAULT_SHUTDOWN_TIMEOUT);
         #[cfg(windows)]
         drop(self.tray.take());
-        log::info!("BLS-OPS 已退出");
+        log::info!("Airlock 已退出");
     }
 }
 
 #[path = "root_view.rs"]
 mod root_view;
+
+mod actions;
+mod inputs;

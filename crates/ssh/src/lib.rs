@@ -1,4 +1,4 @@
-//! SSH transport for Rust-OPS: sessions, exec channels, SFTP and host-key
+//! SSH transport for Airlock: sessions, exec channels, SFTP and host-key
 //! verification.
 //!
 //! The registry lock is never held across network I/O, non-interactive

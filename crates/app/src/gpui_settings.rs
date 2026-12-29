@@ -8,7 +8,7 @@ use rust_ops_ui::theme::{Language, OpsPalette, ThemeMode};
 use rust_ops_ui::widgets::{badge, button, h_line, ButtonKind};
 
 use crate::gpui_app::{DesktopApp, SettingsTab};
-use crate::gpui_panels::{empty_hint, meta_line, section_label, shortcut_groups};
+use crate::gpui_panels::{empty_hint, meta_line, section_label};
 
 impl DesktopApp {
     pub(crate) fn settings_content(&self, cx: &mut Context<Self>) -> Div {
@@ -20,7 +20,7 @@ impl DesktopApp {
             SettingsTab::Access => div().child(self.render_access(cx)),
             SettingsTab::Memory => self.memory_page(cx),
             SettingsTab::Market | SettingsTab::Connections => self.mcp_page(cx),
-            SettingsTab::Shortcuts => self.shortcut_list(&p, &lang),
+            SettingsTab::Shortcuts => self.custom_shortcuts(cx),
             SettingsTab::DataDeletion => self.deletion_page(cx),
             SettingsTab::About => self.settings_about(&p, &lang, cx),
             tab => self.settings_detail(tab, cx),
@@ -221,7 +221,7 @@ impl DesktopApp {
             },
         );
 
-        div()
+        let page = div()
             .flex()
             .flex_col()
             .gap(px(18.))
@@ -268,7 +268,22 @@ impl DesktopApp {
                             a.restore_workspace_layout(w, cx)
                         })),
                 ),
+            ));
+        #[cfg(windows)]
+        let page = page
+            .child(h_line(p.hairline))
+            .child(section_label(
+                p,
+                lang.pick("窗口与启动", "Window & startup"),
             ))
+            .child(self.work_window_options(cx))
+            .child(self.startup_panel(cx));
+        #[cfg(not(windows))]
+        let page = page
+            .child(h_line(p.hairline))
+            .child(section_label(p, lang.pick("窗口与模式", "Window & mode")))
+            .child(self.work_window_options(cx));
+        page
     }
 
     fn segmented_row(
@@ -493,7 +508,7 @@ impl DesktopApp {
                         "API key (leave empty to keep the saved key)",
                     )
                 } else {
-                    lang.pick("API Key", "API key")
+                    lang.pick("API Key 或 OPSKey 引用", "API key or OPSKey reference")
                 },
                 self.form_api_key.clone(),
             ));
@@ -539,7 +554,7 @@ impl DesktopApp {
                     .child(
                         button(p, ButtonKind::Secondary)
                             .id("test-provider")
-                            .child(lang.pick("测试连接", "Test connection"))
+                            .child(lang.pick("测试并保管密钥", "Test & store key"))
                             .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
                                 this.test_provider(cx);
                             })),
@@ -567,20 +582,15 @@ impl DesktopApp {
             )
     }
 
-    fn shortcut_list(&self, p: &OpsPalette, lang: &Language) -> Div {
-        shortcut_groups(p, *lang)
-    }
-
     fn settings_about(&self, p: &OpsPalette, lang: &Language, cx: &mut Context<Self>) -> Div {
         let mut column = div()
             .flex()
             .flex_col()
             .gap(px(8.))
             .child(div().flex().items_center().gap(px(12.)).pb(px(8.))
-                .child(rust_ops_ui::icons::app_mark(p,40.))
-                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(p.text(18.)).child("BLS-OPS Work")))
+                .child(rust_ops_ui::icons::app_wordmark(p, 34.)))
             .when_some(self.config.ui.import_report.as_ref(),|d,report| d
-              .child(section_label(p, lang.pick("旧版 Work", "Previous Work data")))
+              .child(section_label(p, lang.pick("旧版数据导入", "Legacy data import")))
               .child(div().text_color(p.fg_muted).text_size(p.text(12.)).child(if *lang==Language::Zh{report.summary()}else{report.english_summary()}))
               .child(div().text_color(p.fg_muted).text_size(p.text(12.)).child(lang.pick("密码和密钥仍在原系统凭据库中。定时任务和值守未启用。","Credentials remain in the original vault. No schedules or watches were enabled."))))
             .child(section_label(p, lang.pick("运行环境", "Runtime")))
@@ -623,7 +633,7 @@ impl DesktopApp {
     }
 }
 
-fn setting_block(p: &OpsPalette, title: &str, hint: &str, control: Div) -> Div {
+pub(crate) fn setting_block(p: &OpsPalette, title: &str, hint: &str, control: Div) -> Div {
     div()
         .flex()
         .flex_col()
@@ -644,7 +654,7 @@ fn setting_block(p: &OpsPalette, title: &str, hint: &str, control: Div) -> Div {
         .child(control)
 }
 
-fn label_input(p: &OpsPalette, label: &str, input: Entity<TextInput>) -> Div {
+pub(crate) fn label_input(p: &OpsPalette, label: &str, input: Entity<TextInput>) -> Div {
     div()
         .flex()
         .flex_col()

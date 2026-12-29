@@ -221,12 +221,30 @@ impl TransferFolder {
         text: &str,
         begin_publish: impl FnOnce() -> Result<()> + Send,
     ) -> Result<EditResult> {
+        self.save_checked_edit(name, expected, text, false, begin_publish)
+            .await
+    }
+
+    /// Only used from a reviewed main configuration in the native file editor.
+    /// Testing a config may load modules or open referenced files on the host.
+    pub async fn save_checked_edit(
+        &self,
+        name: &str,
+        expected: &RemoteFileVersion,
+        text: &str,
+        test_nginx: bool,
+        begin_publish: impl FnOnce() -> Result<()> + Send,
+    ) -> Result<EditResult> {
+        ensure!(
+            !test_nginx || name == "nginx.conf",
+            "仅支持检查 Nginx 主配置"
+        );
         ensure!(
             text.len() as u64 <= MAX_EDIT_BYTES && !text.contains('\0'),
             "仅支持不超过 128 KiB 的 UTF-8 文本"
         );
         ensure!(!expected.sha256.is_empty(), "缺少原始版本，请重新打开文件");
-        self.replace_file(name, &expected.sha256, text, begin_publish)
+        self.replace_file(name, &expected.sha256, text, test_nginx, begin_publish)
             .await
     }
 
@@ -252,6 +270,7 @@ impl TransferFolder {
                     path: source,
                     digest,
                 },
+                false,
                 || Ok(()),
             )
             .await?
@@ -266,6 +285,7 @@ impl TransferFolder {
         name: &str,
         expected: &str,
         data: &R,
+        test_nginx: bool,
         begin_publish: impl FnOnce() -> Result<()> + Send,
     ) -> Result<EditResult<R::Snapshot>> {
         let path = self.child_path(name)?;
@@ -281,6 +301,19 @@ impl TransferFolder {
         let backup = self.child_path(&format!(".rust-ops-{unique}.bak"))?;
         prepare(&sftp, &part, data, &original).await?;
         let result = async {
+            if test_nginx {
+                let command = test_command(&part)?;
+                let output = self
+                    .live()?
+                    .exec(&command, std::time::Duration::from_secs(15))
+                    .await
+                    .context("无法完成 nginx -t，未替换原配置")?;
+                check_nginx_output(output, &part)?;
+                ensure!(
+                    data.matches(&R::read(&sftp, &part).await?),
+                    "预检后临时文件发生变化，未替换原配置"
+                );
+            }
             let current = R::read(&sftp, &path).await?;
             if R::hash(&current) != expected {
                 return Ok(EditResult::Conflict(current));
@@ -325,5 +358,62 @@ impl TransferFolder {
             let _ = sftp.remove_file(&part).await;
         }
         result
+    }
+}
+
+// Validate the same-directory temporary file, preserving relative include semantics.
+// Neither the editor buffer nor user-supplied arguments are interpolated into a shell.
+fn test_command(path: &str) -> Result<String> {
+    ensure!(
+        path.starts_with('/') && !path.chars().any(char::is_control),
+        "无效的预检路径"
+    );
+    Ok(format!("nginx -t -q -c '{}'", path.replace('\'', "'\\''")))
+}
+
+fn check_nginx_output(output: crate::ExecOutput, staged: &str) -> Result<()> {
+    if output.exit_code == Some(0) {
+        return Ok(());
+    }
+    let reason = if output.exit_code == Some(127) {
+        "服务器找不到 nginx，请检查安装位置和 PATH".to_string()
+    } else {
+        let detail =
+            rust_ops_common::redact::redact_str(&output.stderr.replace(staged, "nginx.conf"));
+        detail
+            .lines()
+            .next()
+            .filter(|line| !line.trim().is_empty())
+            .unwrap_or("未返回成功状态")
+            .chars()
+            .take(400)
+            .collect()
+    };
+    bail!("预检未通过 · nginx -t 失败，未替换原配置 · {reason}")
+}
+
+#[cfg(test)]
+mod preflight_tests {
+    use super::*;
+    #[test]
+    fn checked_edit_quotes_the_path_and_requires_confirmed_exit() {
+        assert_eq!(
+            test_command("/ng'inx/$dir/.part").unwrap(),
+            r"nginx -t -q -c '/ng'\''inx/$dir/.part'"
+        );
+        assert!(test_command("/dir\nfile").is_err());
+        for code in [None, Some(0), Some(1), Some(127)] {
+            let output = crate::ExecOutput {
+                stdout: String::new(),
+                stderr: "bad syntax at /tmp/.part:23".into(),
+                exit_code: code,
+                truncated: false,
+            };
+            let result = check_nginx_output(output, "/tmp/.part");
+            assert_eq!(result.is_ok(), code == Some(0));
+            if code == Some(1) {
+                assert!(result.unwrap_err().to_string().contains("nginx.conf:23"));
+            }
+        }
     }
 }

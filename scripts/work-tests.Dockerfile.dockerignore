@@ -1,0 +1,9 @@
+**
+!Cargo.lock
+!Cargo.toml
+!crates/*/Cargo.toml
+!crates/common/src/**/*.rs
+!crates/storage/src/**/*.rs
+!crates/ai/src/**/*.rs
+!crates/ssh/src/**/*.rs
+!crates/agent/src/**/*.rs

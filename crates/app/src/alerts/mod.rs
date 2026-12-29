@@ -73,7 +73,9 @@ impl Alerts {
         }
     }
 }
-fn store_channel(cfg: ChannelInput) -> Result<Channel> {
+fn store_channel(mut cfg: ChannelInput) -> Result<Channel> {
+    cfg.secret = crate::opskey::form_secret(cfg.secret)?;
+    cfg.endpoint = crate::opskey::form_secret(cfg.endpoint)?;
     delivery::validate(&cfg)?;
     let channel = Channel {
         id: Uuid::new_v4(),
@@ -102,7 +104,7 @@ async fn transmit(channel: Channel, summary: String) -> Result<()> {
     let id = Uuid::new_v4().to_string();
     tokio::time::timeout(
         Duration::from_secs(25),
-        delivery::send(cfg, "BLS-OPS · Work", &summary, &id),
+        delivery::send(cfg, "Airlock", &summary, &id),
     )
     .await
     .context("发送超时，请核对收件记录")?
@@ -213,6 +215,7 @@ impl DesktopApp {
                         field.update(cx, |i, cx| i.reset_text(cx))
                     }
                     form.edit = None;
+                    a.opskey_notice("通知渠道凭据", "Notification credentials");
                     a.config.ui.channels.push(ch);
                     a.persist_config();
                 }

@@ -1,5 +1,9 @@
 //! Shared cursor menus. Mouse and keyboard commands run through the same handlers.
+mod depth;
+mod dropdown;
+pub(crate) use dropdown::Dropdown;
 mod popup;
+mod transcript;
 use crate::{
     gpui_app::{AuxTab, DesktopApp},
     gpui_commands::CommandAction,
@@ -40,6 +44,8 @@ pub(crate) struct Menu {
     selected: Option<usize>,
     scroll: gpui::ScrollHandle,
     keyboard_at: Option<Point<Pixels>>,
+    trigger: Option<Dropdown>,
+    depth: Option<depth::DepthPicker>,
     notifications: bool,
     message: bool,
     pub(crate) session: Option<SessionId>,
@@ -52,6 +58,8 @@ impl Menu {
             selected: None,
             scroll: gpui::ScrollHandle::new(),
             keyboard_at: None,
+            trigger: None,
+            depth: None,
             notifications: false,
             message: false,
             session: None,
@@ -88,6 +96,9 @@ impl Menu {
     // WebView2 paints above GPUI. Keep the popup inside the chat column.
     fn position(&self, width: Pixels, browser_left: Option<Pixels>) -> Point<Pixels> {
         let mut point = self.point;
+        if self.trigger.is_some_and(Dropdown::align_right) {
+            point.x -= width;
+        }
         if let Some(left) = browser_left {
             let right = (left - px(8.)).max(width + px(6.));
             point.x = point.x.min(if self.notifications {
@@ -131,7 +142,11 @@ impl DesktopApp {
         let view = cx.weak_entity();
         cx.intercept_keystrokes(move |event, window, cx| {
             if window.window_handle().window_id() == id {
-                let _ = view.update(cx, |app, cx| app.menu_key(event, window, cx));
+                let _ = view.update(cx, |app, cx| {
+                    if !app.work_key(event, window, cx) {
+                        app.menu_key(event, window, cx)
+                    }
+                });
             }
         })
         .detach();
@@ -159,6 +174,15 @@ impl DesktopApp {
                         },
                     );
                 };
+            macro_rules! action {
+                ($name:ident) => {
+                    if req.multiline {
+                        Box::new(text_area::$name)
+                    } else {
+                        Box::new(text_input::$name)
+                    }
+                };
+            }
             if let Some(history) = req.history {
                 edit(
                     &mut menu,
@@ -166,7 +190,7 @@ impl DesktopApp {
                     l.pick("撤销", "Undo"),
                     "cmd-z",
                     history.can_undo,
-                    Box::new(text_area::UndoEdit),
+                    action!(UndoTyping),
                 );
                 edit(
                     &mut menu,
@@ -178,18 +202,9 @@ impl DesktopApp {
                         "cmd-shift-z"
                     },
                     history.can_redo,
-                    Box::new(text_area::RedoEdit),
+                    action!(RedoTyping),
                 );
                 menu.separate();
-            }
-            macro_rules! action {
-                ($name:ident) => {
-                    if req.multiline {
-                        Box::new(text_area::$name)
-                    } else {
-                        Box::new(text_input::$name)
-                    }
-                };
             }
             edit(
                 &mut menu,
@@ -252,19 +267,48 @@ impl DesktopApp {
         self.show_menu(menu, cx);
     }
 
+    pub(crate) fn attachment_menu_at(
+        &mut self,
+        point: Point<Pixels>,
+        id: SessionId,
+        key: uuid::Uuid,
+        current: crate::attachments::Route,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::attachments::Route;
+        if self.chat.current_session != Some(id) {
+            return;
+        }
+        let mut menu = Menu::at(point);
+        for (route, icon) in [
+            (Route::Chat, Icon::Chat),
+            (Route::Server, Icon::Upload),
+            (Route::Both, Icon::Paperclip),
+        ] {
+            menu.add(
+                icon,
+                route.label(self.lang()),
+                Hint::Choice(current == route),
+                true,
+                move |app, _, cx| app.switch_attachment(id, key, route, cx),
+            );
+        }
+        self.show_menu(menu, cx);
+    }
+
     pub(crate) fn compose_menu_at(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
         let l = self.lang();
         let mut menu = Menu::at(point);
         menu.add(
             Icon::Paperclip,
-            l.pick("上传附件…", "Upload files…"),
+            l.pick("上传附件到服务器…", "Upload to server…"),
             Hint::None,
             true,
             |a, _, cx| a.choose_attachment(true, cx),
         );
         menu.add(
             Icon::File,
-            l.pick("附加文本…", "Attach text…"),
+            l.pick("添加到对话…", "Add to chat…"),
             Hint::None,
             true,
             |a, _, cx| a.choose_attachment(false, cx),
@@ -297,6 +341,15 @@ impl DesktopApp {
             });
         }
         menu.separate();
+        if let Some(session) = self.chat.current_session {
+            menu.add(
+                Icon::History,
+                l.pick("上下文范围", "Context scope"),
+                Hint::Next,
+                true,
+                move |a, _, cx| a.context_menu_at(session, point, false, cx),
+            );
+        }
         menu.add(
             Icon::Plug,
             l.pick("管理 MCP 工具", "Manage MCP tools"),
@@ -376,46 +429,6 @@ impl DesktopApp {
         self.show_menu(menu, cx);
     }
 
-    pub(crate) fn access_menu_at(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
-        use crate::gpui_app::SettingsTab;
-        use rust_ops_agent::PermissionMode;
-        let bound = self.chat.current_session.zip(self.selected_server);
-        if bound.is_none() || self.offline() {
-            return self.open_settings(SettingsTab::Access, cx);
-        }
-        let mut menu = Menu::at(point);
-        let l = self.lang();
-        for (mode, icon, label) in [
-            (
-                PermissionMode::ReadOnly,
-                Icon::Lock,
-                l.pick("只读", "Read only"),
-            ),
-            (PermissionMode::Ask, Icon::Shield, l.pick("按需确认", "Ask")),
-            (
-                PermissionMode::Full,
-                Icon::Shield,
-                l.pick("完全访问", "Full access"),
-            ),
-        ] {
-            menu.add(
-                icon,
-                label,
-                Hint::Choice(self.access() == mode),
-                !self.chat.active_in_current(),
-                move |a, _, cx| a.choose_access(bound, mode, cx),
-            );
-        }
-        menu.separate();
-        menu.add(
-            Icon::Tune,
-            l.pick("权限设置", "Access settings"),
-            Hint::None,
-            true,
-            |a, _, cx| a.open_settings(SettingsTab::Access, cx),
-        );
-        self.show_menu(menu, cx);
-    }
     pub(crate) fn context_menu_at(
         &mut self,
         id: SessionId,
@@ -554,78 +567,6 @@ impl DesktopApp {
             self.chat.active_for(id).is_none() && !self.scheduling(id),
             move |a, w, cx| a.open_picker(Picker::Delete(id), w, cx),
         );
-        self.show_menu(menu, cx);
-    }
-
-    pub(crate) fn quote_draft(&self, text: &str, w: &mut Window, cx: &mut Context<Self>) {
-        self.composer
-            .update(cx, |input, cx| input.add_quote(text, cx));
-        self.focus_composer(w, cx);
-    }
-
-    pub(crate) fn message_menu(
-        &mut self,
-        selection: String,
-        whole: Rc<str>,
-        point: Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) {
-        let mut menu = Menu::at(point);
-        let l = self.lang();
-        menu.message = true;
-        let partial = !selection.is_empty() && !whole.is_empty() && selection != whole.as_ref();
-        let text = if selection.is_empty() {
-            whole.to_string()
-        } else {
-            selection
-        };
-        let copy = text.clone();
-        menu.add(
-            Icon::Copy,
-            l.pick("复制", "Copy"),
-            Hint::Shortcut("cmd-c"),
-            !copy.is_empty(),
-            move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())),
-        );
-        let link = if !text.chars().any(char::is_whitespace)
-            && (text.starts_with("http://")
-                || text.starts_with("https://")
-                || text.starts_with("www."))
-        {
-            crate::browser::http_url(&text)
-        } else {
-            None
-        };
-        menu.add(
-            Icon::Chat,
-            l.pick("添加到对话", "Add to chat"),
-            Hint::None,
-            !text.is_empty(),
-            move |a, w, cx| {
-                a.quote_draft(&text, w, cx);
-            },
-        );
-        if partial || link.is_some() {
-            menu.separate();
-        }
-        if partial {
-            menu.add(
-                Icon::Copy,
-                l.pick("复制整条消息", "Copy full message"),
-                Hint::None,
-                true,
-                move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(whole.to_string())),
-            );
-        }
-        if let Some(url) = link {
-            menu.add(
-                Icon::Globe,
-                l.pick("在右侧打开", "Open in browser pane"),
-                Hint::None,
-                true,
-                move |a, w, cx| a.open_web_page(&url, w, cx),
-            );
-        }
         self.show_menu(menu, cx);
     }
 
@@ -820,10 +761,31 @@ impl DesktopApp {
     pub(crate) fn workspace_menu_at(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
         let l = self.lang();
         let mut menu = Menu::at(point);
-        for tab in AuxTab::ALL {
-            if matches!(tab, AuxTab::Files | AuxTab::Server) {
-                menu.separate();
-            }
+        menu.add(
+            Icon::Folder,
+            l.pick("切换和管理工作区", "Manage workspaces"),
+            Hint::Next,
+            true,
+            |a, w, cx| a.open_picker(Picker::Spaces, w, cx),
+        );
+        menu.add(
+            Icon::History,
+            l.pick("任务历史", "Task history"),
+            Hint::None,
+            true,
+            |a, w, cx| a.execute_command(CommandAction::TaskHistory, w, cx),
+        );
+        menu.separate();
+        for tab in [
+            AuxTab::Overview,
+            AuxTab::Terminal,
+            AuxTab::Files,
+            AuxTab::Services,
+            AuxTab::Docker,
+            AuxTab::Sql,
+            AuxTab::Logs,
+            AuxTab::Browser,
+        ] {
             let (icon, label) = tab.presentation(l);
             menu.add(
                 icon,
@@ -834,12 +796,55 @@ impl DesktopApp {
             );
         }
         menu.separate();
+        let theme_icon = match self.config.ui.theme {
+            rust_ops_ui::theme::ThemeMode::System => Icon::Display,
+            rust_ops_ui::theme::ThemeMode::Light => Icon::Sun,
+            rust_ops_ui::theme::ThemeMode::Dark => Icon::Moon,
+        };
+        menu.add(
+            theme_icon,
+            l.pick("外观主题", "Theme"),
+            Hint::Next,
+            true,
+            move |a, _, cx| a.appearance_menu(false, point, cx),
+        );
+        menu.add(
+            Icon::Languages,
+            l.pick("界面语言", "Language"),
+            Hint::Next,
+            true,
+            move |a, _, cx| a.appearance_menu(true, point, cx),
+        );
+        #[cfg(windows)]
+        menu.add(
+            Icon::Pin,
+            l.pick("窗口置顶", "Always on top"),
+            Hint::Choice(self.window_pinned),
+            true,
+            move |a, w, cx| {
+                if let Some(pinned) = crate::platform::toggle_window_pin(w) {
+                    a.window_pinned = pinned;
+                } else {
+                    a.notify_error(
+                        l.pick("无法调整窗口置顶状态", "Could not change window pinning"),
+                    );
+                }
+                cx.notify();
+            },
+        );
         menu.add(
             Icon::Restore,
             l.pick("恢复三栏布局", "Restore three columns"),
             Hint::None,
             true,
             |a, w, cx| a.restore_workspace_layout(w, cx),
+        );
+        menu.add(
+            Icon::Settings,
+            l.pick("设置", "Settings"),
+            Hint::Shortcut("cmd-,"),
+            true,
+            |a, w, cx| a.execute_command(CommandAction::OpenSettings(a.settings_tab), w, cx),
         );
         self.show_menu(menu, cx);
     }
@@ -857,6 +862,9 @@ impl DesktopApp {
         let Some(menu) = self.workspace.menu.as_mut() else {
             return;
         };
+        if menu.depth.is_some() {
+            return self.depth_key(event, w, cx);
+        }
         if menu.message
             && matches!(
                 event.keystroke.key.as_str(),

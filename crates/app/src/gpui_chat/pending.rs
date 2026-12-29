@@ -1,7 +1,9 @@
 //! A queued message is bound to the active response and its execution scope.
 //! Nothing is replayed after an interruption, target change, or restart.
 use super::*;
-use gpui::{Div, Window};
+mod bubbles;
+pub(crate) use bubbles::applied as applied_supplements;
+use gpui::Window;
 use rust_ops_agent::PermissionMode;
 use rust_ops_common::events::ChatOutcome;
 use rust_ops_common::ids::{ProviderId, ServerId, SessionId};
@@ -62,6 +64,7 @@ pub(crate) struct Pending {
     after: MessageId,
     draft: Draft,
     preview: SharedString,
+    requests_plan: bool,
     files: Option<crate::attachments::Files>,
     scope: Scope,
     state: State,
@@ -80,6 +83,12 @@ fn preview(text: &str) -> SharedString {
     }
     short.into()
 }
+// Only an explicit opt-out queues normal text. Readiness is rechecked at
+// submission because the target, task and permissions can change while typing.
+fn should_append(queue_selected: bool, force_append: bool, files: bool, plan: bool) -> bool {
+    !files && !plan && (force_append || !queue_selected)
+}
+
 impl Pending {
     fn new(
         after: MessageId,
@@ -87,11 +96,13 @@ impl Pending {
         draft: Draft,
         files: Option<crate::attachments::Files>,
     ) -> Self {
+        let text = draft.text();
         Self {
             id: Uuid::new_v4(),
             after,
             scope,
-            preview: preview(&draft.text()),
+            preview: preview(&crate::attachments::sent::clean_text(&text)),
+            requests_plan: crate::workflow::requests_plan(&text),
             draft,
             files,
             state: State::Waiting,
@@ -104,7 +115,8 @@ impl Pending {
     }
 
     fn offer(&mut self, b: &Mailbox) {
-        if self.files.is_none() && self.offered.is_none() {
+        // A steering message cannot add a review gate to an already running task.
+        if self.files.is_none() && self.offered.is_none() && !self.requests_plan {
             b.offer(self.id, self.draft.text());
             self.offered = Some((b.clone(), Instant::now()));
         }
@@ -160,6 +172,15 @@ fn release(entries: &mut VecDeque<Pending>, after: MessageId, pause: Option<Paus
         }
         if p.state == State::Waiting {
             p.state = pause.map_or(State::Ready, State::Paused);
+        } else if p.state == State::Paused(Pause::StopRequested)
+            && pause != Some(Pause::StopRequested)
+        {
+            // Even a late success must not send a message after the user stopped.
+            p.state = State::Paused(match pause {
+                Some(Pause::Failed) => Pause::Failed,
+                Some(Pause::MissingReceipt) => Pause::MissingReceipt,
+                _ => Pause::Interrupted,
+            });
         }
         true
     });
@@ -199,7 +220,6 @@ impl DesktopApp {
     // Cancellation can race with an already emitted successful completion.
     // Pause before requesting the stop, so that receipt cannot start another turn.
     pub(crate) fn pause_chat_queue(&mut self, task: Option<rust_ops_common::ids::TaskId>) {
-        let mut consumed = false;
         for reply in self
             .chat
             .running_replies()
@@ -208,10 +228,7 @@ impl DesktopApp {
             self.workspace.stopping.insert(reply.message_id);
             self.workspace.steering.remove(&reply.message_id);
             if let Some(q) = self.workspace.pending.get_mut(&reply.session_id) {
-                let before = q.len();
                 release(q, reply.message_id, Some(Pause::StopRequested));
-                consumed |=
-                    before != q.len() && self.chat.current_session == Some(reply.session_id);
             }
         }
         if task.is_none() {
@@ -222,9 +239,6 @@ impl DesktopApp {
             for q in self.workspace.pending.values_mut() {
                 pause_dispatch(q);
             }
-        }
-        if consumed {
-            self.notify_supplement();
         }
     }
 
@@ -260,7 +274,7 @@ impl DesktopApp {
         let active = self.chat.current_active()?;
         let (b, scope) = self.workspace.steering.get(&active.message_id)?;
         (scope == &self.send_scope()
-            && !self.pending_approval()
+            && self.workspace.native.approvals.can_steer(active.message_id)
             && !self.connecting()
             && self.chat.messages.last().is_some_and(|m| {
                 m.id == active.message_id
@@ -276,6 +290,9 @@ impl DesktopApp {
         self.focus_composer(w, cx)
     }
     pub(crate) fn queue_chat_prepared(&mut self, steer: bool, cx: &mut Context<Self>) {
+        if self.protect_composer(None, Some(steer), cx) {
+            return;
+        }
         if self.stopping_reply() {
             self.notify_error(self.lang().pick(
                 "正在停止任务，草稿已保留。",
@@ -310,9 +327,17 @@ impl DesktopApp {
         }
         let files = self.workspace.attachments.remove(&session);
         let mut item = Pending::new(after, self.send_scope(), draft, files);
-        if steer || self.workspace.prefer_steer.contains(&session) {
+        if should_append(
+            self.workspace.prefer_queue.contains(&session),
+            steer,
+            item.files.is_some(),
+            item.requests_plan,
+        ) {
             if let Some(b) = self.steer_target() {
                 item.offer(&b);
+                if item.offered.is_some() {
+                    self.workspace.native.approvals.withdraw_for_update(after);
+                }
             }
         }
         self.workspace
@@ -320,9 +345,6 @@ impl DesktopApp {
             .entry(session)
             .or_default()
             .push_back(item);
-        self.workspace
-            .dock
-            .insert(session, (super::Dock::Queue, true));
         self.composer.update(cx, |i, cx| i.reset_text(cx));
         cx.notify();
     }
@@ -357,21 +379,8 @@ impl DesktopApp {
             _ => Some(Pause::Review),
         };
         if let Some(q) = self.workspace.pending.get_mut(&session) {
-            let before = q.len();
             release(q, after, pause);
-            if before != q.len() && self.chat.current_session == Some(session) {
-                self.notify_supplement();
-            }
         }
-    }
-    fn notify_supplement(&self) {
-        self.runtime.events().notify(
-            rust_ops_common::events::NoticeLevel::Info,
-            self.lang().pick(
-                "当前任务已接收补充",
-                "Supplement received by the active run",
-            ),
-        );
     }
 
     fn hold(&self, session: SessionId, p: &Pending) -> Option<&'static str> {
@@ -395,7 +404,10 @@ impl DesktopApp {
             Some(l.pick("等待当前操作结束", "Waiting for current action"))
         } else if !self.composer_available(session) {
             Some(l.pick("请先处理输入框草稿", "Finish your draft first"))
-        } else if self.selected_server.is_some() && self.file_target().is_none() {
+        } else if self.selected_server.is_some()
+            && self.file_target().is_none()
+            && !p.files.as_ref().is_some_and(|files| files.chat_only())
+        {
             Some(l.pick("等待重新连接", "Waiting for connection"))
         } else if self.chat.messages.last().is_none_or(|m| {
             m.id != p.after
@@ -421,11 +433,7 @@ impl DesktopApp {
         let Some(q) = self.workspace.pending.get_mut(&session) else {
             return;
         };
-        let old = q.len();
         q.retain_mut(|item| item.settle(false));
-        if old != q.len() {
-            self.notify_supplement();
-        }
         let Some(q) = self.workspace.pending.get(&session) else {
             return;
         };
@@ -510,47 +518,52 @@ impl DesktopApp {
         let Some(id) = self.chat.current_session else {
             return div().into_any_element();
         };
-        let enabled = !self.has_files() && self.steer_target().is_some();
-        let steer = enabled && self.workspace.prefer_steer.contains(&id);
+        let plan = crate::workflow::requests_plan(&self.composer.read(cx).text());
+        let files = self.has_files();
+        let enabled = !files && !plan && self.steer_target().is_some();
+        let steer = enabled && !self.workspace.prefer_queue.contains(&id);
         let label = if steer {
-            l.pick("补充", "Steer")
+            l.pick("追加消息", "Append")
         } else {
-            l.pick("排队", "Queue")
+            l.pick("排队发送", "Queue")
         };
         let hint = if !enabled {
             l.pick(
-                "附件或待确认操作只能排队",
-                "Attachments and pending decisions require queueing",
+                "当前任务暂不能接收追加消息，将排队发送",
+                "Cannot append right now. This message will be queued.",
             )
         } else if steer {
             l.pick(
-                "优先补充本轮，正常结束时未接收则排队发送。点击切换为排队",
+                "追加到当前任务。本轮正常结束时若未接收，将排队发送。点击切换为排队",
                 "Steer this turn. Unread, unexpired messages queue after a clean finish. Click to queue.",
             )
         } else {
             l.pick(
-                "完成后发送，点击切换为补充给当前任务 · Alt+Enter",
+                "本轮完成后发送。点击切换为追加消息 · Alt+Enter",
                 "Send after completion. Click to steer · Alt+Enter",
             )
         };
         div()
             .id("queue-policy")
-            .rounded_full()
+            .aria_label(label)
+            .flex_none()
+            .whitespace_nowrap()
+            .h(px(26.))
+            .rounded(px(6.))
             .flex()
             .items_center()
             .gap(px(4.))
-            .px(px(7.))
-            .py(px(4.))
+            .px(px(8.))
             .text_size(p.text(12.))
             .bg(p.hover)
             .tooltip(crate::gpui_chrome::hint(p, hint))
+            .child(if steer { Icon::Plus } else { Icon::Clock }.tinted(12., p.fg_muted))
             .child(label)
             .when(enabled, |b| {
                 b.cursor_pointer()
-                    .child(Icon::Down.tinted(11., p.fg_muted))
                     .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
-                        if !a.workspace.prefer_steer.remove(&id) {
-                            a.workspace.prefer_steer.insert(id);
+                        if !a.workspace.prefer_queue.remove(&id) {
+                            a.workspace.prefer_queue.insert(id);
                         }
                         cx.notify();
                     }))
@@ -615,6 +628,39 @@ impl DesktopApp {
         let active = self.chat.current_active().map(|m| m.message_id);
         let current_scope = self.send_scope();
         let p = self.palette();
+        if matches!(action, Action::Save) {
+            if let Some(input) = self
+                .workspace
+                .pending
+                .get(&session)
+                .and_then(|q| q.iter().find(|p| p.id == id))
+                .and_then(|p| p.editor.clone())
+            {
+                let text = input.read(cx).text();
+                let original = text.clone();
+                if self.protect_input(&text, cx, move |a, clean, cx| {
+                    if let Some(item) = a.workspace.pending.get_mut(&session).and_then(|q| {
+                        q.iter_mut().find(|p| {
+                            p.id == id && p.offered.is_none() && p.editor.as_ref() == Some(&input)
+                        })
+                    }) {
+                        if input.read(cx).text() == original {
+                            input.update(cx, |i, cx| {
+                                i.reset_text(cx);
+                                i.restore_draft(clean, cx)
+                            });
+                            item.draft = input.read(cx).draft();
+                            item.requests_plan = crate::workflow::requests_plan(&item.draft.text());
+                            item.preview =
+                                preview(&crate::attachments::sent::clean_text(&item.draft.text()));
+                            item.editor = None;
+                        }
+                    }
+                }) {
+                    return;
+                }
+            }
+        }
         let Some(q) = self.workspace.pending.get_mut(&session) else {
             return;
         };
@@ -632,7 +678,7 @@ impl DesktopApp {
                     self.runtime.events().notify(
                         rust_ops_common::events::NoticeLevel::Info,
                         self.lang().pick(
-                            "任务已接收这条补充，无法撤回。",
+                            "任务已接收这条消息，无法撤回。",
                             "The task already received this message. It cannot be withdrawn.",
                         ),
                     );
@@ -670,7 +716,8 @@ impl DesktopApp {
                     );
                     return;
                 }
-                q[i].preview = preview(&text);
+                q[i].preview = preview(&crate::attachments::sent::clean_text(&text));
+                q[i].requests_plan = crate::workflow::requests_plan(&text);
                 q[i].draft = draft;
                 q[i].editor = None;
                 self.focus_composer(w, cx);
@@ -694,6 +741,12 @@ impl DesktopApp {
             Action::Steer if active == Some(q[i].after) && q[i].scope == current_scope => {
                 if let Some(b) = mailbox {
                     q[i].offer(&b);
+                    if q[i].offered.is_some() {
+                        self.workspace
+                            .native
+                            .approvals
+                            .withdraw_for_update(q[i].after);
+                    }
                 }
             }
             _ => {}
@@ -714,233 +767,6 @@ impl DesktopApp {
                 i.set_wrap_width(px((width - 160.).max(60.)), cx)
             });
         }
-    }
-
-    pub(super) fn pending_bar(
-        &self,
-        p: &OpsPalette,
-        width: f32,
-        cx: &Context<Self>,
-    ) -> Option<Div> {
-        let session = self.chat.current_session?;
-        let queue = self
-            .workspace
-            .pending
-            .get(&session)
-            .filter(|q| !q.is_empty())?;
-        let l = self.lang();
-        let mut list = div()
-            .id("queue-rows")
-            .max_h(px(156.))
-            .overflow_y_scroll()
-            .pb(px(5.));
-        let active = self.chat.current_active().map(|m| m.message_id);
-        let can_steer = self.steer_target().is_some();
-        let scope = self.send_scope();
-        for (index, item) in queue.iter().enumerate() {
-            let id = item.id;
-            let control = |label: &'static str, action: Action| {
-                button(p, ButtonKind::Ghost)
-                    .id(format!("q-{id}-{label}"))
-                    .px(px(5.))
-                    .py(px(3.))
-                    .text_size(p.text(12.))
-                    .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
-                        a.queue_action(session, id, action, w, cx)
-                    }))
-            };
-            let mut row = div()
-                .flex()
-                .items_center()
-                .gap(px(7.))
-                .px(px(10.))
-                .py(px(6.))
-                .when(index > 0, |d| d.border_t_1().border_color(p.hairline))
-                .w_full()
-                .min_w(px(0.))
-                .child(
-                    div()
-                        .min_w(px(16.))
-                        .text_size(p.text(11.5))
-                        .text_color(p.fg_subtle)
-                        .child(format!("{}.", index + 1)),
-                );
-            if let Some(input) = item.editor.as_ref() {
-                let material_count = input.read(cx).materials().len();
-                row = row
-                    .child(
-                        div()
-                            .min_w(px(0.))
-                            .flex_1()
-                            .overflow_hidden()
-                            .bg(p.content)
-                            .px(px(5.))
-                            .when(material_count > 0, |d| {
-                                d.child(div().text_size(p.text(11.)).text_color(p.fg_muted).child(
-                                    format!(
-                                        "{} · {material_count}",
-                                        l.pick("保留引用和粘贴文本", "Kept quotes and pasted text")
-                                    ),
-                                ))
-                            })
-                            .child(input.clone()),
-                    )
-                    .child(control("save", Action::Save).child(l.pick("保存", "Save")))
-                    .child(control("discard", Action::Discard).child(l.pick("取消", "Cancel")));
-            } else {
-                let offered = item.offered.is_some();
-                let note = if offered {
-                    l.pick("等待本轮任务接收", "Waiting for the current task")
-                } else if item.state == State::Expired {
-                    l.pick("60 秒内未接收，已撤回", "Withdrawn after 60s")
-                } else if let State::Paused(reason) = item.state {
-                    reason.label(l)
-                } else if item.scope != scope {
-                    l.pick("目标、模型或权限已变化", "Target, model or access changed")
-                } else if index > 0 {
-                    l.pick("等待前面的消息", "Waiting in queue")
-                } else if queue.iter().any(|e| e.editor.is_some()) {
-                    l.pick("等待编辑完成", "Waiting for edits")
-                } else if active.is_some() {
-                    l.pick("本轮正常结束后发送", "Send after this turn completes")
-                } else {
-                    self.hold(session, item)
-                        .unwrap_or(l.pick("准备发送", "Ready to send"))
-                };
-                let summary =
-                    div()
-                        .min_w(px(0.))
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(div().truncate().text_color(p.fg).child(
-                            if item.preview.is_empty() {
-                                SharedString::from(l.pick("附件", "Attachments"))
-                            } else {
-                                item.preview.clone()
-                            },
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(5.))
-                                .when(item.files.is_some(), |d| {
-                                    d.child(Icon::Paperclip.tinted(12., p.fg_muted))
-                                })
-                                .child(
-                                    div()
-                                        .id(format!("queue-status-{id}"))
-                                        .min_w(px(0.))
-                                        .truncate()
-                                        .text_size(p.text(11.5))
-                                        .text_color(if item.needs_review() || item.scope != scope {
-                                            p.warning
-                                        } else {
-                                            p.fg_muted
-                                        })
-                                        .tooltip(crate::gpui_chrome::hint(p, note))
-                                        .child(note),
-                                ),
-                        );
-                let actions = div()
-                    .flex()
-                    .items_center()
-                    .flex_wrap()
-                    .gap(px(3.))
-                    .when(!offered, |r| {
-                        r.when(
-                            index > 0
-                                && queue[index - 1].offered.is_none()
-                                && queue[index - 1].after == item.after,
-                            |r| {
-                                r.child(
-                                    control("earlier", Action::Earlier)
-                                        .tooltip(crate::gpui_chrome::hint(
-                                            p,
-                                            l.pick("上移", "Move up"),
-                                        ))
-                                        .aria_label(l.pick("上移", "Move up"))
-                                        .child(Icon::Up.tinted(13., p.fg_muted)),
-                                )
-                            },
-                        )
-                        .when(
-                            can_steer
-                                && item.files.is_none()
-                                && active == Some(item.after)
-                                && item.scope == scope,
-                            |r| {
-                                r.child(
-                                    control("steer", Action::Steer)
-                                        .child(l.pick("立即补充", "Steer")),
-                                )
-                            },
-                        )
-                        .when(
-                            index == 0
-                                && matches!(item.state, State::Expired)
-                                && self.hold(session, item).is_none()
-                                && self.composer.read(cx).is_empty(),
-                            |r| {
-                                r.child(
-                                    control("send-next", Action::SendNext)
-                                        .child(l.pick("作为新消息发送", "Send as new")),
-                                )
-                            },
-                        )
-                        .when(active.is_none(), |r| {
-                            r.child(
-                                control("draft", Action::Restore)
-                                    .child(l.pick("移回输入框", "Restore")),
-                            )
-                        })
-                        .child(
-                            control("edit", Action::Edit)
-                                .tooltip(crate::gpui_chrome::hint(
-                                    p,
-                                    l.pick("编辑消息", "Edit message"),
-                                ))
-                                .aria_label(l.pick("编辑", "Edit"))
-                                .child(Icon::Compose.tinted(13., p.fg_muted)),
-                        )
-                    })
-                    .child(
-                        control("cancel", Action::Cancel)
-                            .tooltip(crate::gpui_chrome::hint(
-                                p,
-                                if offered {
-                                    l.pick("撤回补充", "Withdraw message")
-                                } else {
-                                    l.pick("移出队列", "Remove from queue")
-                                },
-                            ))
-                            .aria_label(if offered {
-                                l.pick("撤回补充", "Withdraw message")
-                            } else {
-                                l.pick("移出队列", "Remove from queue")
-                            })
-                            .child(Icon::Close.tinted(13., p.fg_muted)),
-                    );
-                row = if width < 480. {
-                    row.child(
-                        div()
-                            .min_w(px(0.))
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.))
-                            .child(summary.flex_none().w_full())
-                            .child(actions.justify_end()),
-                    )
-                } else {
-                    row.child(summary).child(actions.flex_none())
-                };
-            }
-            list = list.child(row);
-        }
-        Some(div().child(list))
     }
 }
 #[cfg(test)]

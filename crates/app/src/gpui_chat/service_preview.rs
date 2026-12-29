@@ -934,6 +934,7 @@ mod tests {
                 status: AgentToolStatus::Succeeded,
                 output: serde_json::to_string(&snapshot).unwrap(),
             }],
+            previews: Default::default(),
             history_layout: std::sync::Arc::new(Layout {
                 cards: vec![snapshot],
                 segments: vec![],

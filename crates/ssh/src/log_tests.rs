@@ -47,6 +47,18 @@ impl server::Handler for Peer {
                 session.data(id, "日志\n")?;
                 return Ok(());
             }
+            cmd if cmd.starts_with("nginx -t -q -c '/projects/.rust-ops-")
+                && cmd.ends_with(".part'") =>
+            {
+                session.channel_success(id)?;
+                session.exit_status_request(id, 0)?;
+            }
+            cmd if cmd.starts_with("nginx -t -q -c '/invalid/.rust-ops-")
+                && cmd.ends_with(".part'") =>
+            {
+                session.channel_success(id)?;
+                session.exit_status_request(id, 1)?;
+            }
             _ => session.channel_failure(id)?,
         }
         session.eof(id)?;
@@ -90,6 +102,7 @@ pub(crate) async fn fixture() -> Result<(Arc<SshSession>, mpsc::UnboundedReceive
     let mut handle = client::connect_stream(Arc::default(), local, handler).await?;
     assert!(handle.authenticate_none("fixture").await?.success());
     let session = SshSession {
+        endpoint: Default::default(),
         handle,
         writer: Mutex::new(None),
         closed: watch::channel(false).0,

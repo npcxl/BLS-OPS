@@ -173,24 +173,24 @@ impl DesktopApp {
             .occlude()
             .absolute()
             .left(px(((viewport - width) / 2.).round()))
-            .top(px(10. - 2. * t))
+            .top(px(7. - 1.5 * t))
             .w(px(width))
-            .h(px(28. + 4. * t))
+            .h(px(28. + 3. * t))
             .px(px(10.))
-            .rounded(px(9. - 3. * t))
+            .rounded(px(8. - 1.5 * t))
             .flex()
             .items_center()
             .gap(px(7.))
             .bg(if self.palette_open {
                 p.surface1
             } else {
-                p.fg.opacity(0.065)
+                p.fg.opacity(0.04)
             })
             .border_1()
             .border_color(if self.palette_open {
-                p.line
+                p.line_strong
             } else {
-                p.fg.opacity(0.)
+                p.hairline
             })
             .text_size(p.text(12.5))
             .text_color(p.fg_muted)

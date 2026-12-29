@@ -79,8 +79,8 @@ fn request(
             input.push(json!({"type":"function_call_output","call_id":id,"output":turn.content}));
             continue;
         }
-        if !turn.content.is_empty() {
-            input.push(json!({"role":turn.role,"content":turn.content}));
+        if !turn.content.is_empty() || !turn.media.is_empty() {
+            input.push(json!({"role":turn.role,"content":turn.wire_content(true)}));
         }
         for call in turn.tool_calls.iter().flatten() {
             input.push(json!({"type":"function_call","call_id":call.id,"name":call.name,"arguments":call.arguments}));
@@ -146,6 +146,11 @@ impl Stream {
         }
         let mut event: Value = serde_json::from_str(data).map_err(|_| AiError::IncompleteStream)?;
         match event["type"].as_str() {
+            Some("response.reasoning_summary_text.delta") => {
+                if let Some(s) = event["delta"].as_str() {
+                    crate::run_options::summary(s)
+                }
+            }
             Some("response.output_text.delta" | "response.refusal.delta") => {
                 if let Some(delta) = event["delta"].as_str() {
                     self.text.push_str(delta);
@@ -288,7 +293,7 @@ impl OpenAiClient {
         let model = self.model();
         let body = request(base, model, turns, tools)?;
         let response = self
-            .post_stream(format!("{base}/responses"), &body, cancel, retry)
+            .post_configured(format!("{base}/responses"), &body, cancel, retry, true)
             .await?;
         let mut state = Stream::default();
         if response

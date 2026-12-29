@@ -321,3 +321,19 @@ async fn retry_limit_and_long_retry_after_end_the_request() {
     retry.used = 5;
     assert_eq!(retry.wait(&cancel, None).await, Ok(false));
 }
+
+#[test]
+fn opskey_protects_history_and_tool_results_before_either_transport() {
+    let mut turns = vec![
+        ChatTurn::new("system", "Work"),
+        ChatTurn::new("user", "旧的密码是TestOnly42，⟦OPSKey⟧"),
+        ChatTurn::tool_result("id", "access_token=TestOnly43\nother TestKey44"),
+    ];
+    protect_turns(&mut turns, "TestKey44");
+    let text = serde_json::to_string(&turns).unwrap();
+    for raw in ["TestOnly42", "TestOnly43", "TestKey44"] {
+        assert!(!text.contains(raw));
+    }
+    assert!(turns[0].content.contains("OPSKey"));
+    assert_eq!(turns[2].tool_call_id.as_deref(), Some("id"));
+}

@@ -27,13 +27,8 @@ pub(crate) fn prepare_run_input(
     // Large parameter schemas compete with history for the same prompt budget.
     let encoded = schema.map(|s| s.to_string());
     let schema_bytes = encoded.as_ref().map_or(0, String::len);
-    compact_to(
-        m,
-        HISTORY_BYTES
-            .saturating_sub(schema_bytes)
-            .max(HISTORY_BYTES / 2),
-        goal,
-    );
+    let budget = rust_ops_ai::run_options::budget(HISTORY_BYTES);
+    compact_to(m, budget.saturating_sub(schema_bytes).max(budget / 2), goal);
     let after = m.iter().map(size).sum::<usize>();
     let mut tokens = 0;
     let mut count = |text: &str| {

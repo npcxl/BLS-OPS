@@ -139,6 +139,14 @@ impl DesktopApp {
                     self.workspace.model_retry.remove(message_id);
                     self.workspace.compacting.remove(message_id);
                     if let AppEvent::ChatCompleted { outcome, .. } = &envelope.event {
+                        if matches!(
+                            outcome,
+                            rust_ops_common::events::ChatOutcome::Completed { .. }
+                        ) {
+                            self.workspace.work.interrupted.remove(session_id);
+                        } else {
+                            self.workspace.work.interrupted.insert(*session_id);
+                        }
                         if self.chat.current_session == Some(*session_id) {
                             if let Some(active) = self
                                 .chat

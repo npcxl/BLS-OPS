@@ -171,6 +171,67 @@ impl DesktopApp {
                         })),
                 );
             }
+            let mut meta = div()
+                .flex_none()
+                .w_full()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(p.hairline)
+                .bg(p.surface2)
+                .px(px(11.))
+                .py(px(9.))
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .child(icon.tinted(14., p.fg_muted))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.fg)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded_full()
+                                .bg(color.opacity(0.12))
+                                .text_size(p.text(11.))
+                                .text_color(color)
+                                .child(status),
+                        )
+                        .child(div().flex_1())
+                        .when_some(s.elapsed_ms, |d, ms| {
+                            d.child(
+                                div()
+                                    .text_size(p.text(11.5))
+                                    .text_color(p.fg_subtle)
+                                    .child(timeline::elapsed(ms)),
+                            )
+                        }),
+                );
+            if let Some(context) = &s.context {
+                if let Some((_, phase)) = &context.phase {
+                    meta = meta.child(
+                        div()
+                            .text_size(p.text(11.5))
+                            .text_color(p.fg_subtle)
+                            .child(phase.clone()),
+                    );
+                }
+            }
+            meta = meta.child(
+                div()
+                    .font(mono_font())
+                    .text_size(p.text(12.))
+                    .text_color(p.fg_muted)
+                    .child(s.summary.clone()),
+            );
             let mut detail = div()
                 .id(format!("output-detail-{msg}-{key}"))
                 .flex_1()
@@ -179,35 +240,13 @@ impl DesktopApp {
                 .flex()
                 .flex_col()
                 .gap(px(10.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(7.))
-                        .child(icon.tinted(15., p.fg_muted))
-                        .child(title)
-                        .child(div().text_color(color).child(status))
-                        .when_some(s.elapsed_ms, |d, ms| {
-                            d.child(div().text_color(p.fg_muted).child(timeline::elapsed(ms)))
-                        }),
-                );
-            if let Some(context) = &s.context {
-                if let Some((_, phase)) = &context.phase {
-                    detail = detail.child(
-                        div()
-                            .flex_none()
-                            .text_color(p.fg_muted)
-                            .child(phase.clone()),
-                    );
-                }
-            }
-            detail = detail.child(div().flex_none().child(s.summary.clone()));
+                .child(meta);
             if let Some(grid) = results::database_detail(s, &p, l) {
                 detail = detail.child(grid);
             } else if text.is_empty() {
                 detail = detail.child(
                     div()
+                        .px(px(4.))
                         .text_color(p.fg_subtle)
                         .child(l.pick("暂无输出记录", "No output recorded")),
                 );
@@ -219,9 +258,12 @@ impl DesktopApp {
                         .w_full()
                         .overflow_x_scroll()
                         .bg(p.code_bg)
-                        .rounded_md()
-                        .p(px(10.))
+                        .border_1()
+                        .border_color(p.hairline)
+                        .rounded(px(10.))
+                        .p(px(11.))
                         .text_size(p.text(12.))
+                        .line_height(gpui::relative(1.55))
                         .font(mono_font())
                         .child(text),
                 );
@@ -238,33 +280,55 @@ impl DesktopApp {
         } else {
             l.pick("全部", "All")
         };
+        let mut track = div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(8.))
+            .bg(p.surface2);
         for (review, title) in [
             (false, format!("{scope} {total}")),
-            (true, format!("{} {issues}", l.pick("待核对", "Review"))),
+            (
+                true,
+                if issues > 0 {
+                    format!("{} {issues}", l.pick("异常", "Issues"))
+                } else {
+                    l.pick("异常", "Issues").to_owned()
+                },
+            ),
         ] {
             let active = view.review == review;
-            bar = bar.child(
-                button(
-                    &p,
-                    if active {
-                        ButtonKind::Secondary
-                    } else {
-                        ButtonKind::Ghost
-                    },
-                )
-                .id(format!("output-filter-{review}"))
-                .child(title)
-                .on_click(choose(View {
-                    review,
-                    extra: 0,
-                    ..view
-                })),
+            track = track.child(
+                div()
+                    .id(format!("output-filter-{review}"))
+                    .h(px(24.))
+                    .px(px(9.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(p.text(11.5))
+                    .text_color(if active { p.fg } else { p.fg_muted })
+                    .when(active, |d| d.bg(p.content).font_weight(FontWeight::MEDIUM))
+                    .when(!active, |d| d.hover(move |s| s.text_color(p.fg)))
+                    .child(title)
+                    .on_click(choose(View {
+                        review,
+                        extra: 0,
+                        ..view
+                    })),
             );
         }
+        bar = bar.child(track);
         if view.turn.is_some() {
             bar = bar.child(div().flex_1()).child(
                 button(&p, ButtonKind::Ghost)
                     .id("output-all")
+                    .h(px(26.))
+                    .px(px(8.))
+                    .py(px(0.))
+                    .text_size(p.text(12.))
                     .child(l.pick("全部记录", "All turns"))
                     .on_click(choose(View::default())),
             );
@@ -279,7 +343,7 @@ impl DesktopApp {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(3.));
+            .gap(px(5.));
         let count = if view.review { issues } else { total };
         if count == 0 {
             list = list.child(
@@ -303,6 +367,7 @@ impl DesktopApp {
             .take(limit)
         {
             let (icon, title) = timeline::kind(&s.tool, l);
+            let succeeded = s.status == AgentToolStatus::Succeeded;
             let (color, status) =
                 timeline::status(s, m.streaming, self.approval_for(s.step_id), &p, l);
             let key = (m.id, s.step_id);
@@ -311,23 +376,55 @@ impl DesktopApp {
                     .id(format!("record-{}-{}", key.0, key.1))
                     .w_full()
                     .flex_none()
-                    .rounded_md()
-                    .px(px(8.))
-                    .py(px(9.))
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(p.hairline)
+                    .bg(p.surface1)
+                    .px(px(10.))
+                    .py(px(8.))
                     .cursor_pointer()
-                    .hover(move |b| b.bg(p.hover))
+                    .hover(move |b| b.bg(p.hover).border_color(p.line))
                     .flex()
                     .flex_col()
-                    .gap(px(5.))
+                    .gap(px(4.))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(7.))
-                            .child(icon.tinted(14., p.fg_muted))
-                            .child(title)
-                            .child(div().text_color(color).child(status))
+                            .gap(px(6.))
+                            .child(if succeeded {
+                                Icon::Check.tinted(12.5, p.fg_subtle)
+                            } else {
+                                icon.tinted(13., color)
+                            })
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_size(p.text(12.))
+                                    .text_color(p.fg)
+                                    .child(title),
+                            )
+                            .when(!succeeded, |r| {
+                                r.child(
+                                    div()
+                                        .px(px(5.))
+                                        .py(px(1.))
+                                        .rounded_full()
+                                        .bg(color.opacity(0.12))
+                                        .text_size(p.text(10.5))
+                                        .text_color(color)
+                                        .child(status),
+                                )
+                            })
                             .child(div().flex_1())
+                            .when_some(s.elapsed_ms, |r, ms| {
+                                r.child(
+                                    div()
+                                        .text_size(p.text(11.))
+                                        .text_color(p.fg_subtle)
+                                        .child(timeline::elapsed(ms)),
+                                )
+                            })
                             .when(!self.config.ui.hide_timestamps, |r| {
                                 r.child(
                                     div()
@@ -336,12 +433,14 @@ impl DesktopApp {
                                         .child(reply::clock(m.created_at)),
                                 )
                             })
-                            .child(Icon::Next.tinted(12., p.fg_subtle)),
+                            .child(Icon::Next.tinted(11.5, p.fg_subtle)),
                     )
                     .child(
                         div()
                             .min_w(px(0.))
                             .truncate()
+                            .font(mono_font())
+                            .text_size(p.text(11.5))
                             .text_color(p.fg_muted)
                             .child(s.summary.clone()),
                     )
@@ -401,6 +500,7 @@ mod tests {
             error: None,
             steps,
             sent_access: None,
+            previews: Default::default(),
             history_layout: Default::default(),
         }
     }

@@ -38,11 +38,9 @@ impl Language {
     }
 }
 
-/// Resolved Rust-OPS palette for light or dark appearance.
+/// Resolved Airlock palette for light or dark appearance.
 ///
-/// The visual language is intentionally quiet: neutral grays,
-/// stable surfaces with hairline borders, and a restrained blue accent used
-/// only for focus, links and primary emphasis.
+/// Keep navigation neutral and reserve stronger colors for actions and status.
 #[derive(Debug, Clone, Copy)]
 pub struct OpsPalette {
     /// Whether dark colors are active.
@@ -83,7 +81,7 @@ pub struct OpsPalette {
     pub on_accent: Rgba,
     /// Soft accent surface.
     pub accent_soft: Rgba,
-    /// Brand / assistant accent (blue).
+    /// Brand / assistant accent.
     pub ai: Rgba,
     /// Soft brand accent tint.
     pub ai_soft: Rgba,
@@ -120,87 +118,91 @@ pub struct OpsPalette {
 }
 
 impl OpsPalette {
-    /// Light theme: paper-white conversation on a soft neutral shell.
+    /// White canvas with black actions and a warm sidebar.
     pub fn light() -> Self {
+        let accent = rgb(0x000000);
+        let accent_soft = rgb(0xededed);
         Self {
             dark: false,
             scale: 1.0,
-            app: rgb(0xeff4f9),
+            app: rgb(0xf5f3eb),
             content: rgb(0xffffff),
             surface1: rgb(0xffffff),
-            surface2: rgb(0xf5f7fa),
-            surface3: rgb(0xe9eef3),
-            hover: rgb(0xe6edf4),
-            active: rgb(0xdfe7ef),
-            line: rgb(0xdfe3e8),
-            line_strong: rgb(0xaeb8c2),
-            hairline: rgb(0x242527).opacity(0.07),
-            fg: rgb(0x1a1a1a),
-            fg_muted: rgb(0x444b53),
-            fg_subtle: rgb(0x606b75),
-            accent: rgb(0x0067c0),
-            accent_hover: rgb(0x005fb1),
+            surface2: rgb(0xf5f3eb),
+            surface3: rgb(0xebe9df),
+            hover: rgb(0xeeece3),
+            active: rgb(0xe6e4da),
+            line: rgb(0xdedcd2),
+            line_strong: rgb(0xb6b6a9),
+            hairline: accent.opacity(0.075),
+            fg: rgb(0x1c1c1c),
+            fg_muted: rgb(0x555555),
+            fg_subtle: rgb(0x707070),
+            accent,
+            accent_hover: rgb(0x292929),
             on_accent: rgb(0xffffff),
-            accent_soft: rgb(0xe5effa),
-            ai: rgb(0x005fb8),
-            ai_soft: rgb(0xeaf3fc),
-            success: rgb(0x10713a),
-            warning: rgb(0x975600),
-            danger: rgb(0xc42b1c),
-            user_bubble: rgb(0xedf4fc),
-            user_border: rgb(0xdbe9f9),
-            code_bg: rgb(0xf5f7fa),
-            code_inline: rgb(0x242527).opacity(0.06),
-            overlay: rgb(0x111114).opacity(0.34),
-            selection: rgb(0x0078d4).opacity(0.21),
-            focus_ring: rgb(0x0067c0),
-            syn_keyword: rgb(0x7c3aed),
-            syn_string: rgb(0x15803d),
-            syn_comment: rgb(0x7a7c84),
-            syn_number: rgb(0xb45309),
-            syn_variable: rgb(0x465bd8),
+            accent_soft,
+            ai: accent,
+            ai_soft: accent_soft,
+            success: rgb(0x226346),
+            warning: rgb(0x804000),
+            danger: rgb(0xb01c2a),
+            user_bubble: rgb(0xedebe2),
+            user_border: rgb(0xe1dfd3),
+            code_bg: rgb(0xf1efe6),
+            code_inline: accent.opacity(0.06),
+            overlay: accent.opacity(0.32),
+            selection: accent.opacity(0.14),
+            focus_ring: accent,
+            syn_keyword: accent,
+            syn_string: rgb(0x286047),
+            syn_comment: rgb(0x646e66),
+            syn_number: rgb(0x834812),
+            syn_variable: rgb(0x5f425e),
         }
     }
 
-    /// Dark theme: charcoal conversation with quiet gray surfaces.
+    /// Charcoal surfaces with white actions.
     pub fn dark() -> Self {
+        let accent = rgb(0xffffff);
+        let accent_soft = rgb(0x363636);
         Self {
             dark: true,
             scale: 1.0,
-            app: rgb(0x1c2025),
-            content: rgb(0x24272c),
-            surface1: rgb(0x2d3137),
-            surface2: rgb(0x343940),
-            surface3: rgb(0x3b4149),
-            hover: rgb(0x30363d),
-            active: rgb(0x383f47),
-            line: rgb(0x41464e),
-            line_strong: rgb(0x687581),
-            hairline: rgb(0xffffff).opacity(0.07),
-            fg: rgb(0xf8f9fb),
-            fg_muted: rgb(0xd4dae0),
-            fg_subtle: rgb(0xabb4be),
-            accent: rgb(0x60cdff),
-            accent_hover: rgb(0x99e0ff),
-            on_accent: rgb(0x0b202b),
-            accent_soft: rgb(0x223f52),
-            ai: rgb(0x76d5ff),
-            ai_soft: rgb(0x263e4e),
-            success: rgb(0x67db94),
-            warning: rgb(0xffbf71),
-            danger: rgb(0xff9999),
-            user_bubble: rgb(0x253e51),
-            user_border: rgb(0x355569),
-            code_bg: rgb(0x1e2126),
-            code_inline: rgb(0xffffff).opacity(0.08),
+            app: rgb(0x141412),
+            content: rgb(0x1f201e),
+            surface1: rgb(0x272824),
+            surface2: rgb(0x252622),
+            surface3: rgb(0x30312c),
+            hover: rgb(0x2c2d28),
+            active: rgb(0x34342e),
+            line: rgb(0x393a34),
+            line_strong: rgb(0x65655a),
+            hairline: accent.opacity(0.075),
+            fg: rgb(0xf5f5f5),
+            fg_muted: rgb(0xbdbdbd),
+            fg_subtle: rgb(0x999999),
+            accent,
+            accent_hover: rgb(0xe2e2e2),
+            on_accent: rgb(0x000000),
+            accent_soft,
+            ai: accent,
+            ai_soft: accent_soft,
+            success: rgb(0x92deb2),
+            warning: rgb(0xffac70),
+            danger: rgb(0xff948b),
+            user_bubble: rgb(0x2c2d28),
+            user_border: rgb(0x393a34),
+            code_bg: rgb(0x191a18),
+            code_inline: accent.opacity(0.08),
             overlay: rgb(0x000000).opacity(0.55),
-            selection: rgb(0x60cdff).opacity(0.21),
-            focus_ring: rgb(0x60cdff),
-            syn_keyword: rgb(0xc4a1ff),
-            syn_string: rgb(0x7ddba0),
-            syn_comment: rgb(0x7c7f87),
-            syn_number: rgb(0xf0b34a),
-            syn_variable: rgb(0x7db4ff),
+            selection: accent.opacity(0.20),
+            focus_ring: accent,
+            syn_keyword: accent,
+            syn_string: rgb(0x9bd9b1),
+            syn_comment: rgb(0x9a998f),
+            syn_number: rgb(0xffac70),
+            syn_variable: rgb(0xd8bada),
         }
     }
 

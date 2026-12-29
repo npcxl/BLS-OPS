@@ -1,5 +1,6 @@
 // GPUI's Windows platform loads the application icon from resource 1.
 1 ICON "assets/icon.ico"
+2 ICON "assets/tray-white.ico"
 
 // Explorer uses FileDescription as the label for the unpackaged executable.
 1 VERSIONINFO
@@ -12,13 +13,13 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName", "BLS-OPS contributors"
-            VALUE "FileDescription", "BLS-OPS Work"
+            VALUE "CompanyName", "Airlock contributors"
+            VALUE "FileDescription", "Airlock"
             VALUE "FileVersion", BLS_VERSION
             VALUE "InternalName", "bls-ops-windows"
-            VALUE "LegalCopyright", "Copyright (c) 2026 BLS-OPS contributors"
+            VALUE "LegalCopyright", "Copyright (c) 2026 Airlock contributors"
             VALUE "OriginalFilename", "bls-ops-windows.exe"
-            VALUE "ProductName", "BLS-OPS Work"
+            VALUE "ProductName", "Airlock"
             VALUE "ProductVersion", BLS_VERSION
         END
     END

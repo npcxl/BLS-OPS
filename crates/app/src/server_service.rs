@@ -42,6 +42,7 @@ pub struct ServerService {
     pub store: Store,
     /// Live SSH session registry.
     pub sessions: SshSessionManager,
+    pub(crate) mcp_sessions: crate::mcp::SessionCache,
     /// Typed application event bus.
     pub events: EventBus,
 }
@@ -52,11 +53,13 @@ impl ServerService {
         Self {
             store,
             sessions: SshSessionManager::default(),
+            mcp_sessions: Default::default(),
             events,
         }
     }
 
     fn publish_state(&self, server_id: ServerId, state: ServerConnectionState) {
+        self.mcp_sessions.forget(server_id);
         self.events
             .publish(AppEvent::ServerState { server_id, state });
     }
@@ -72,6 +75,9 @@ impl ServerService {
             .credential_ref
             .clone()
             .unwrap_or_else(|| secrets::server_account(&record.id.to_string()));
+        if account != secrets::server_account(&record.id.to_string()) {
+            return Err(anyhow!("服务器凭据引用与目标不一致"));
+        }
         let raw = secrets::read_secret(&account)
             .map_err(|error| anyhow!("读取服务器凭据失败：{error}"))?;
         if raw.trim_start().starts_with('{') {
@@ -136,6 +142,9 @@ impl ServerService {
             .credential_ref
             .clone()
             .unwrap_or_else(|| secrets::server_account(&record.id.to_string()));
+        if account != secrets::server_account(&record.id.to_string()) {
+            return;
+        }
         if let Err(error) = secrets::delete_secret(&account) {
             log::warn!("删除服务器凭据失败（可能不存在）: {error}");
         }
@@ -345,6 +354,10 @@ impl ServerService {
 
 /// Agent executor bound to exactly one persistent server id.
 pub struct ServerToolExecutor {
+    pub(crate) inspectors: Inspectors,
+    pub(crate) planning: bool,
+    pub(crate) rules: rust_ops_agent::rules::Policy,
+    pub(crate) reviewed_files: file_tools::ReviewedFiles,
     pub(crate) hints: String,
     pub gate: Option<crate::approval::Gate>,
     /// Shared server backend.
@@ -387,7 +400,26 @@ fn format_entries(canonical: &str, entries: &[rust_ops_ssh::RemoteFileEntry]) ->
 }
 
 mod file_tools;
+mod inspections;
+pub(crate) use inspections::Inspectors;
+mod search;
 impl ToolExecutor for ServerToolExecutor {
+    fn inspection_names(&self) -> Vec<&str> {
+        self.inspectors.keys().map(String::as_str).collect()
+    }
+    fn inspection_target(&self, name: &str) -> Option<&dyn ToolExecutor> {
+        Some(self.inspectors.get(name)?.as_ref())
+    }
+    fn inspection_id(&self) -> Option<ServerId> {
+        Some(self.server_id)
+    }
+    fn policy_decision(
+        &self,
+        mode: rust_ops_agent::PermissionMode,
+        op: &ToolInvocation,
+    ) -> rust_ops_agent::Decision {
+        self.rules.evaluate(mode, op)
+    }
     fn review_mcp(
         &self,
         connection: &str,
@@ -400,15 +432,26 @@ impl ToolExecutor for ServerToolExecutor {
     fn supports_files(&self) -> bool {
         self.gate.is_some()
     }
+    fn requires_plan(&self) -> bool {
+        self.gate.is_some() && self.planning
+    }
+    fn review_plan<'a>(
+        &'a self,
+        id: rust_ops_common::ids::ToolCallId,
+        plan: rust_ops_agent::plan::Plan,
+    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async move { self.gate.as_ref()?.plan(id, plan).await })
+    }
     fn edit<'a>(
         &'a self,
         id: rust_ops_common::ids::ToolCallId,
         op: ToolInvocation,
         approval: Option<String>,
+        remaining: Vec<(rust_ops_common::ids::ToolCallId, ToolInvocation)>,
         cancel: &'a tokio_util::sync::CancellationToken,
     ) -> Pin<Box<dyn Future<Output = Option<ToolOutcome>> + Send + 'a>> {
         Box::pin(async move {
-            match self.edit_file(id, op, approval, cancel).await {
+            match self.edit_file(id, op, approval, remaining, cancel).await {
                 Ok(value) => value.map(ToolOutcome::success),
                 Err(e) => Some(ToolOutcome::failure(rust_ops_common::redact::redact_str(
                     &format!("{e:#}"),
@@ -418,6 +461,13 @@ impl ToolExecutor for ServerToolExecutor {
     }
     fn extend_schema(&self, schema: &mut serde_json::Value) {
         if self.gate.is_some() {
+            if self
+                .gate
+                .as_ref()
+                .is_some_and(|gate| gate.browser.is_some())
+            {
+                crate::browser::Access::extend_schema(schema);
+            }
             crate::mcp_ui::extend_schema(&self.service.store, self.server_id, schema)
         }
     }
@@ -501,17 +551,14 @@ impl ToolExecutor for ServerToolExecutor {
                         }
                         if lines.len()>8192 {
                             let start=lines.len()-6144;
-                            let end=lines[start..].iter().position(|&b|b==b'\n').map_or(lines.len(),|n|n+start+1);
+                            let end=lines[start..].iter().position(|&b|matches!(b,b'\n'|b'\r')).map_or(start,|n|n+start+1);
                             lines.drain(..end);
                         }
                         dirty=true;
                     }
                     _=tick.tick(),if dirty=>{
-                        // Never publish a half-written line or an incomplete UTF-8 sequence.
-                        if let Some(end)=lines.iter().rposition(|b|matches!(b,b'\n'|b'\r')){
-                            let preview=rust_ops_common::redact::redact_str(&String::from_utf8_lossy(&lines[..end]));
-                            dirty=updates.try_send(preview).is_err();
-                        } else {dirty=false;}
+                        let preview=search::stream_preview(&lines);
+                        dirty=!preview.is_empty() && updates.try_send(preview).is_err();
                     }
                 }
             }
@@ -532,6 +579,20 @@ impl ToolExecutor for ServerToolExecutor {
                     {
                         Ok(s) => ToolOutcome::success(s),
                         Err(e) => ToolOutcome::failure(e.to_string()),
+                    }
+                }
+                ToolInvocation::BrowserSnapshot => {
+                    let Some(access) = self.gate.as_ref().and_then(|gate| gate.browser.as_ref())
+                    else {
+                        return ToolOutcome::failure(
+                            "本轮没有可读取的网页，请在当前对话打开目标页",
+                        );
+                    };
+                    match access.read().await {
+                        Some(snapshot) => ToolOutcome::success(snapshot),
+                        None => {
+                            ToolOutcome::failure("当前网页不可用，页面可能已切换、关闭或仍在加载")
+                        }
                     }
                 }
                 ToolInvocation::ServiceSnapshot | ToolInvocation::DockerSnapshot => {
@@ -602,18 +663,26 @@ impl ToolExecutor for ServerToolExecutor {
                     Err(error) => ToolOutcome::failure(format!("{error:#}")),
                 },
                 ToolInvocation::FileChange { .. } => ToolOutcome::failure("写入需要先审核文件版本"),
-                ToolInvocation::Grep { path, query } => match self
-                    .service
-                    .read_file(self.server_id, &path, MAX_AGENT_READ_BYTES)
+                ToolInvocation::Grep {
+                    path,
+                    query,
+                    regex,
+                    ignore_case,
+                    recursive,
+                } => {
+                    match tokio::time::timeout(
+                        Duration::from_secs(30),
+                        self.search_files(path, query, regex, ignore_case, recursive),
+                    )
                     .await
-                {
-                    Ok(file) if !file.binary => ToolOutcome::success(file_tools::search(
-                        file.content.as_deref().unwrap_or(""),
-                        &query,
-                    )),
-                    Ok(_) => ToolOutcome::failure("无法检索二进制文件"),
-                    Err(e) => ToolOutcome::failure(format!("{e:#}")),
-                },
+                    {
+                        Ok(Ok(text)) => ToolOutcome::success(text),
+                        Ok(Err(e)) => ToolOutcome::failure(rust_ops_common::redact::redact_str(
+                            &e.to_string(),
+                        )),
+                        Err(_) => ToolOutcome::failure("检索超时，请缩小目录范围"),
+                    }
+                }
                 ToolInvocation::ReadFile { path } => match self
                     .service
                     .read_file(self.server_id, &path, MAX_AGENT_READ_BYTES)

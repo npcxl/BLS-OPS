@@ -40,6 +40,7 @@ pub struct ChatMessageView {
     /// Visible tool execution steps for this reply.
     pub steps: Vec<AgentToolStep>,
     pub(crate) sent_access: Option<rust_ops_agent::PermissionMode>,
+    pub(crate) previews: crate::attachments::sent::Snapshot,
     pub(crate) history_layout: std::sync::Arc<crate::legacy::cards::Layout>,
 }
 
@@ -67,6 +68,7 @@ impl From<ChatMessageRecord> for ChatMessageView {
             cancelled: stopped,
             steps: Vec::new(),
             sent_access: None,
+            previews: Default::default(),
             history_layout: Default::default(),
         }
     }
@@ -286,7 +288,7 @@ impl ChatState {
             id: MessageId::new(),
             session_id,
             role: "user".to_owned(),
-            content: content.to_owned(),
+            content: rust_ops_common::opskey::mask(content),
             model: String::new(),
             created_at: Store::now(),
         };
@@ -367,7 +369,12 @@ impl ChatState {
             return Err("没有选中的会话".to_owned());
         };
         let record = store
-            .append_message(session_id, "user", content, "")
+            .append_message(
+                session_id,
+                "user",
+                &rust_ops_common::opskey::mask(content),
+                "",
+            )
             .map_err(|error| format!("保存消息失败：{error}"))?;
         self.messages.push(record.clone().into());
         self.refresh_sessions(store);
@@ -390,6 +397,7 @@ impl ChatState {
             error: None,
             steps: Vec::new(),
             sent_access: None,
+            previews: Default::default(),
             history_layout: Default::default(),
         };
         self.drafts.insert((session_id, id), view.clone());
@@ -416,6 +424,7 @@ impl ChatState {
             error: None,
             steps: Vec::new(),
             sent_access: None,
+            previews: Default::default(),
             history_layout: Default::default(),
         };
         self.drafts.insert((session_id, id), view.clone());
@@ -545,6 +554,7 @@ impl ChatState {
                             error: None,
                             steps: Vec::new(),
                             sent_access: None,
+                            previews: Default::default(),
                             history_layout: Default::default(),
                         });
                         view.content = content.clone();
@@ -568,6 +578,7 @@ impl ChatState {
                             error: None,
                             steps: Vec::new(),
                             sent_access: None,
+                            previews: Default::default(),
                             history_layout: Default::default(),
                         });
                         if !partial.is_empty() {
@@ -590,6 +601,7 @@ impl ChatState {
                             error: None,
                             steps: Vec::new(),
                             sent_access: None,
+                            previews: Default::default(),
                             history_layout: Default::default(),
                         });
                         // The error has its own card. Keep any streamed explanation
@@ -648,6 +660,12 @@ impl ChatState {
             }
             _ => false,
         }
+    }
+
+    pub(crate) fn reply_requests_input(&self, session: SessionId, turn: MessageId) -> bool {
+        self.drafts.get(&(session, turn)).is_some_and(|draft| {
+            rust_ops_agent::question::Question::from_steps(&draft.steps).is_some()
+        })
     }
 
     /// Running reply for a specific session.
@@ -728,6 +746,7 @@ impl ChatState {
                 error: None,
                 steps: Vec::new(),
                 sent_access: None,
+                previews: Default::default(),
                 history_layout: Default::default(),
             });
             if !persisted_has {
@@ -759,7 +778,7 @@ impl ChatState {
     pub fn prompt_turns(&self) -> Vec<ChatTurn> {
         let mut turns = vec![ChatTurn::new(
             "system",
-            "你是 BLS-OPS 超能模式的运维助手。回答要简洁、诚实；只根据已经观察到的证据下结论，不要编造未执行的命令结果。",
+            "你是 Airlock 超能模式的运维助手。回答要简洁、诚实；只根据已经观察到的证据下结论，不要编造未执行的命令结果。",
         )];
         let history: Vec<&ChatMessageView> = self
             .messages
@@ -778,16 +797,26 @@ impl ChatState {
             .collect();
         let start = history.len().saturating_sub(MAX_PROMPT_MESSAGES);
         for message in &history[start..] {
+            Self::append_updates(&mut turns, &message.steps);
             turns.push(ChatTurn::new(message.role.clone(), message.content.clone()));
         }
         turns
+    }
+
+    fn append_updates(turns: &mut Vec<ChatTurn>, steps: &[AgentToolStep]) {
+        for update in steps
+            .iter()
+            .filter(|s| crate::gpui_chat::steering::is_receipt(s))
+        {
+            turns.push(ChatTurn::new("user", update.output.clone()));
+        }
     }
 
     /// Prompt turns for a specific session using its persisted history.
     pub fn prompt_turns_for(store: &Store, session_id: SessionId) -> Vec<ChatTurn> {
         let mut turns = vec![ChatTurn::new(
             "system",
-            "你是 BLS-OPS 超能模式的运维助手。回答要简洁、诚实；只根据已经观察到的证据下结论，不要编造未执行的命令结果。",
+            "你是 Airlock 超能模式的运维助手。回答要简洁、诚实；只根据已经观察到的证据下结论，不要编造未执行的命令结果。",
         )];
         let records = store.list_messages(session_id).unwrap_or_default();
         let history: Vec<_> = records
@@ -803,7 +832,11 @@ impl ChatState {
             })
             .collect();
         let start = history.len().saturating_sub(MAX_PROMPT_MESSAGES);
+        let receipts = store.list_message_steps(session_id).unwrap_or_default();
         for message in &history[start..] {
+            if let Some(steps) = receipts.get(&message.id) {
+                Self::append_updates(&mut turns, steps);
+            }
             turns.push(ChatTurn::new(message.role.clone(), message.content.clone()));
         }
         turns
@@ -819,11 +852,15 @@ pub(crate) fn load_session_messages(
         .map_err(|error| format!("加载消息失败：{error}"))?;
     let steps = store.list_message_steps(session_id).unwrap_or_default();
     let labels = store.request_labels(session_id).unwrap_or_default();
+    let mut previews = store.previews(session_id).unwrap_or_default();
     let mut history = crate::legacy::cards::for_session(store, session_id).unwrap_or_default();
     Ok(records
         .into_iter()
         .map(|record| {
             let mut view = ChatMessageView::from(record);
+            if let Some(items) = previews.remove(&view.id) {
+                view.previews = crate::attachments::sent::snapshot(&items);
+            }
             view.sent_access = labels
                 .get(&view.id)
                 .map(|s| rust_ops_agent::PermissionMode::from_wire(s));

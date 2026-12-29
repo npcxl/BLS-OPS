@@ -24,6 +24,34 @@ pub struct SshSessionManager {
 }
 
 impl SshSessionManager {
+    /// Capture precisely the selected live channel at user dispatch. This
+    /// restricted registry never follows a reconnect under the same id. The
+    /// original registry still owns shutdown, which invalidates all snapshots.
+    /// Fail closed on a busy registry instead of blocking the UI thread.
+    pub fn try_pin(
+        &self,
+        id: &str,
+        host: &str,
+        port: u16,
+        user: &str,
+        fingerprint: &str,
+    ) -> Option<Self> {
+        let session = self.sessions.try_lock().ok()?.get(id)?.clone();
+        let (h, p, u, f) = &session.endpoint;
+        if !session.is_alive()
+            || h != host
+            || *p != port
+            || u != user
+            || f != fingerprint
+            || fingerprint.is_empty()
+        {
+            return None;
+        }
+        Some(Self {
+            sessions: Arc::new(Mutex::new(HashMap::from([(id.to_owned(), session)]))),
+        })
+    }
+
     /// Looks a session up and releases the registry lock before returning.
     ///
     /// A session whose transport has died is removed on sight: keeping it
@@ -98,6 +126,12 @@ impl SshSessionManager {
                 self.sessions.lock().await.insert(
                     session_id,
                     Arc::new(SshSession {
+                        endpoint: (
+                            target.host.clone(),
+                            target.port,
+                            target.username.clone(),
+                            host_key.fingerprint.clone(),
+                        ),
                         handle: connection.handle,
                         writer: Mutex::new(writer),
                         closed: watch::channel(false).0,

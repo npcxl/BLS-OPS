@@ -1,4 +1,6 @@
 //! A bounded, event-driven PTY view. Keeping it alive is independent of the selected chat.
+mod history;
+mod ime;
 use crate::{gpui_app::DesktopApp, server_service::server_session_key};
 use alacritty_terminal::{
     event::{Event, EventListener},
@@ -12,10 +14,7 @@ use gpui::{
 };
 use rust_ops_common::ids::ServerId;
 use rust_ops_ssh::ShellInput;
-use rust_ops_ui::{
-    theme::mono_font,
-    widgets::{button, ButtonKind},
-};
+use rust_ops_ui::widgets::{button, ButtonKind};
 use std::{collections::HashMap, time::Duration};
 use tokio::sync::mpsc::{channel, Sender};
 
@@ -45,7 +44,10 @@ impl EventListener for Reply {
 
 struct Screen {
     origin: gpui::Point<gpui::Pixels>,
-    selection: Option<(usize, usize)>,
+    search: gpui::Entity<rust_ops_ui::text_input::TextInput>,
+    finding: bool,
+    search_empty: bool,
+    ime: gpui::Entity<ime::Ime>,
     dragging: bool,
     term: Term<Reply>,
     parser: Processor,
@@ -78,41 +80,6 @@ impl Screen {
             self.size = next;
             self.term.resize(next)
         }
-    }
-    fn cell(&self, p: gpui::Point<gpui::Pixels>, width: f32, height: f32) -> usize {
-        let col = (f32::from(p.x - self.origin.x) / width).max(0.) as usize;
-        let row = (f32::from(p.y - self.origin.y) / height).max(0.) as usize;
-        row.min(self.size.1.saturating_sub(1)) * self.size.0
-            + col.min(self.size.0.saturating_sub(1))
-    }
-    fn selected(&self, index: usize) -> bool {
-        self.selection
-            .is_none_or(|(a, b)| index >= a.min(b) && index <= a.max(b))
-    }
-    fn text(&self) -> String {
-        let mut result = String::new();
-        for (index, it) in self.term.renderable_content().display_iter.enumerate() {
-            if !self.selected(index) {
-                continue;
-            }
-            if it.point.column.0 == 0 && !result.is_empty() {
-                result.push('\n');
-            }
-            if !it.cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                result.push(if it.cell.flags.contains(Flags::HIDDEN) {
-                    ' '
-                } else {
-                    it.cell.c
-                })
-            }
-        }
-        result
-            .lines()
-            .map(str::trim_end)
-            .collect::<Vec<_>>()
-            .join("\n")
-            .trim_end()
-            .to_string()
     }
 }
 #[derive(Default)]
@@ -223,6 +190,13 @@ impl DesktopApp {
             return;
         }
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let bracketed = s.term.mode().contains(TermMode::BRACKETED_PASTE);
+        if !self.config.ui.terminal_options.warn(&text, bracketed) {
+            let paste = format!("\x1b[200~{}\x1b[201~", text.trim_end_matches('\n'));
+            s.send(paste.into_bytes());
+            w.focus(&s.focus, cx);
+            return;
+        }
         let l = self.lang();
         let buttons = [
             gpui::PromptButton::Cancel(l.pick("取消", "Cancel").into()),
@@ -291,16 +265,24 @@ impl DesktopApp {
         let size = Size(80, 24);
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
-        let screens = &mut self.workspace.native.terminals;
-        screens.generation += 1;
-        let generation = screens.generation;
-        screens.live.insert(
+        self.workspace.native.terminals.generation += 1;
+        let generation = self.workspace.native.terminals.generation;
+        let search = self.search_field(id, generation, cx);
+        let ime = ime::new(id, generation, cx);
+        let config = Config {
+            scrolling_history: self.config.ui.terminal_options.lines(),
+            ..Config::default()
+        };
+        self.workspace.native.terminals.live.insert(
             id,
             Screen {
                 origin: gpui::point(px(0.), px(0.)),
-                selection: None,
+                search,
+                ime,
+                finding: false,
+                search_empty: false,
                 dragging: false,
-                term: Term::new(Config::default(), &size, Reply(tx.downgrade())),
+                term: Term::new(config, &size, Reply(tx.downgrade())),
                 parser: Processor::new(),
                 size,
                 focus,
@@ -408,8 +390,17 @@ impl DesktopApp {
                 )
                 .into_any_element();
         };
-        let cell_width = f32::from(p.text(8.));
-        let row_height = f32::from(p.text(18.));
+        let opts = &self.config.ui.terminal_options;
+        let font = opts.font();
+        let size = p.text(opts.size());
+        let system = cx.text_system();
+        let cell_width = system
+            .em_advance(system.resolve_font(&font), size)
+            .map(f32::from)
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.)
+            .unwrap_or_else(|| f32::from(size) * 0.6);
+        let row_height = f32::from(p.text(opts.size() + 5.));
         let content = s.term.renderable_content();
         let mut rows = Vec::new();
         let mut row = div().flex().h(px(row_height)).flex_none();
@@ -427,7 +418,7 @@ impl DesktopApp {
                     .child(std::mem::take(run)),
             )
         };
-        for (index, cell) in content.display_iter.enumerate() {
+        for cell in content.display_iter {
             let start = cell.point.column.0 == 0;
             let mut fg = ink(cell.cell.fg, p.fg);
             let mut bg = ink(cell.cell.bg, p.content);
@@ -438,7 +429,7 @@ impl DesktopApp {
             {
                 std::mem::swap(&mut fg, &mut bg)
             }
-            if s.selection.is_some() && s.selected(index) {
+            if content.selection.is_some_and(|r| r.contains(cell.point)) {
                 bg = p.accent;
                 fg = p.on_accent;
             }
@@ -456,7 +447,12 @@ impl DesktopApp {
                     ' '
                 } else {
                     cell.cell.c
-                })
+                });
+                if !cell.cell.flags.contains(Flags::HIDDEN) {
+                    if let Some(extra) = cell.cell.zerowidth() {
+                        run.extend(extra);
+                    }
+                }
             }
         }
         rows.push(flush(row, &mut run, colors, &mut width));
@@ -470,17 +466,19 @@ impl DesktopApp {
         for (key, title) in [
             (
                 "copy",
-                if s.selection.is_some() {
+                if content.selection.is_some() {
                     l.pick("复制选区", "Copy selection")
                 } else {
                     l.pick("复制屏幕", "Copy screen")
                 },
             ),
             ("paste", l.pick("粘贴", "Paste")),
+            ("find", l.pick("查找", "Find")),
+            ("quote", l.pick("引用最近 50 行", "Quote last 50 lines")),
             ("close", l.pick("关闭", "Close")),
             ("restart", l.pick("重连", "Reconnect")),
         ] {
-            if (key == "restart") != s.ended.is_some() && key != "copy" && key != "close" {
+            if (key == "restart" && s.ended.is_none()) || (key == "paste" && s.ended.is_some()) {
                 continue;
             }
             actions = actions.child(
@@ -502,6 +500,24 @@ impl DesktopApp {
                                     cx.write_to_clipboard(ClipboardItem::new_string(s.text()))
                                 }
                                 "paste" => a.paste_shell(id, generation, w, cx),
+                                "find" => {
+                                    s.finding = !s.finding;
+                                    if s.finding {
+                                        w.focus(&s.search.read(cx).focus_handle_clone(), cx)
+                                    } else {
+                                        w.focus(&s.focus, cx)
+                                    }
+                                }
+                                "quote" => {
+                                    if let Some(text) = a.terminal_reference() {
+                                        a.quote_draft(&text, w, cx)
+                                    } else {
+                                        a.notify_error(a.lang().pick(
+                                            "还没有可引用的终端输出",
+                                            "No terminal output yet",
+                                        ))
+                                    }
+                                }
                                 "close" => {
                                     terminals.close(id);
                                     a.focus_composer(w, cx);
@@ -515,6 +531,18 @@ impl DesktopApp {
         }
         let entity = cx.weak_entity();
         let fh = s.focus.clone();
+        let ime_focus = fh.clone();
+        let ime = s.ime.clone();
+        let marked = ime.read(cx).marked.clone();
+        let caret = gpui::point(
+            px(content.cursor.point.column.0 as f32 * cell_width),
+            px(
+                (content.cursor.point.line.0 + content.display_offset as i32)
+                    .clamp(0, s.size.1 as i32 - 1) as f32
+                    * row_height,
+            ),
+        );
+        let active = s.ended.is_none();
         div()
             .flex()
             .flex_col()
@@ -522,6 +550,7 @@ impl DesktopApp {
             .min_h(px(0.))
             .size_full()
             .child(actions)
+            .when(s.finding, |panel| panel.child(self.search_bar(id, s, cx)))
             .when(!s.received && s.ended.is_none() && s.error.is_none(), |d| {
                 d.child(
                     div()
@@ -530,7 +559,7 @@ impl DesktopApp {
                         .gap(px(6.))
                         .text_color(p.fg_muted)
                         .text_size(p.text(12.))
-                        .child(crate::gpui_chat::activity_dots(&p, cx.reduce_motion()))
+                        .child(crate::gpui_chat::activity(&p, cx.reduce_motion()))
                         .child(l.pick("等待终端输出…", "Waiting for terminal output…")),
                 )
             })
@@ -548,9 +577,9 @@ impl DesktopApp {
                     .min_h(px(0.))
                     .bg(p.content)
                     .overflow_hidden()
-                    .text_size(p.text(13.))
+                    .text_size(size)
                     .line_height(px(row_height))
-                    .font(mono_font())
+                    .font(font)
                     .whitespace_nowrap()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -564,9 +593,7 @@ impl DesktopApp {
                                 .get_mut(&id)
                                 .filter(|s| s.generation == generation)
                             {
-                                let anchor = s.cell(e.position, cell_width, row_height);
-                                s.selection = Some((anchor, anchor));
-                                s.dragging = true;
+                                s.start_select(e.position, cell_width, row_height, e.click_count);
                                 cx.notify()
                             }
                         }),
@@ -586,31 +613,19 @@ impl DesktopApp {
                             s.dragging = false;
                             return;
                         }
-                        let to = s.cell(e.position, cell_width, row_height);
-                        if let Some((from, last)) = s.selection {
-                            if last != to {
-                                s.selection = Some((from, to));
-                                cx.notify()
-                            }
-                        }
+                        s.drag_to(e.position, cell_width, row_height);
+                        cx.notify()
                     }))
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(move |a, _: &gpui::MouseUpEvent, _, cx| {
-                            if let Some(s) = a
-                                .workspace
-                                .native
-                                .terminals
-                                .live
-                                .get_mut(&id)
-                                .filter(|s| s.generation == generation)
-                            {
-                                s.dragging = false;
-                                if s.selection.is_some_and(|(x, y)| x == y) {
-                                    s.selection = None
-                                }
-                                cx.notify()
-                            }
+                            a.finish_selection(id, generation, cx)
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(move |a, _: &gpui::MouseUpEvent, _, cx| {
+                            a.finish_selection(id, generation, cx)
                         }),
                     )
                     .on_key_down(cx.listener(move |a, e: &KeyDownEvent, w, cx| {
@@ -627,6 +642,12 @@ impl DesktopApp {
                         };
                         if k.modifiers.control
                             && k.modifiers.shift
+                            && k.key.eq_ignore_ascii_case("f")
+                        {
+                            s.finding = true;
+                            w.focus(&s.search.read(cx).focus_handle_clone(), cx);
+                        } else if k.modifiers.control
+                            && k.modifiers.shift
                             && k.key.eq_ignore_ascii_case("c")
                         {
                             cx.write_to_clipboard(ClipboardItem::new_string(s.text()));
@@ -637,6 +658,18 @@ impl DesktopApp {
                             if !e.is_held {
                                 a.paste_shell(id, generation, w, cx)
                             }
+                        } else if s.ended.is_some() || !s.ime.read(cx).marked.is_empty() {
+                            return;
+                        } else if !k.modifiers.control
+                            && !k.modifiers.alt
+                            && (k.key.chars().count() == 1
+                                || k.key == "space"
+                                || k.key_char.as_ref().is_some_and(|v| {
+                                    !v.is_empty() && !v.chars().any(char::is_control)
+                                }))
+                        {
+                            // WM_CHAR and IME commits are delivered via Window::handle_input.
+                            return;
                         } else if let Some(mut bytes) =
                             encode(&k.key, k.key_char.as_deref(), k.modifiers.control)
                         {
@@ -655,7 +688,7 @@ impl DesktopApp {
                             {
                                 bytes.insert(0, 27)
                             }
-                            s.selection = None;
+                            s.term.selection = None;
                             s.send(bytes)
                         } else {
                             return;
@@ -673,7 +706,6 @@ impl DesktopApp {
                             .filter(|s| s.generation == generation)
                         {
                             let dy: f32 = e.delta.pixel_delta(px(row_height)).y.into();
-                            s.selection = None;
                             s.term
                                 .scroll_display(Scroll::Delta((dy / row_height).round() as i32));
                             cx.stop_propagation();
@@ -681,6 +713,18 @@ impl DesktopApp {
                         }
                     }))
                     .children(rows)
+                    .when(!marked.is_empty() && active, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left(caret.x)
+                                .top(caret.y)
+                                .bg(p.content)
+                                .border_b_1()
+                                .border_color(p.accent)
+                                .child(marked),
+                        )
+                    })
                     .child(
                         canvas(
                             move |bounds, _, cx| {
@@ -700,7 +744,7 @@ impl DesktopApp {
                                             }
                                             s.origin = bounds.origin;
                                             if s.size != size && s.ended.is_none() {
-                                                s.selection = None;
+                                                s.term.selection = None;
                                                 s.resize(size);
                                                 cx.notify()
                                             }
@@ -708,7 +752,19 @@ impl DesktopApp {
                                     });
                                 });
                             },
-                            |_, _, _, _| {},
+                            move |bounds, _, w, cx| {
+                                if active {
+                                    let anchor = gpui::Bounds::new(
+                                        bounds.origin + caret,
+                                        gpui::size(px(cell_width), px(row_height)),
+                                    );
+                                    w.handle_input(
+                                        &ime_focus,
+                                        gpui::ElementInputHandler::new(anchor, ime),
+                                        cx,
+                                    );
+                                }
+                            },
                         )
                         .absolute()
                         .size_full(),

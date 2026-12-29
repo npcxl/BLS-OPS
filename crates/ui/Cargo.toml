@@ -1,6 +1,6 @@
 [package]
 name = "rust-ops-ui"
-description = "Native GPUI theme, widgets and markdown rendering for Rust-OPS"
+description = "Native GPUI theme, widgets and markdown rendering for Airlock"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

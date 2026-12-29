@@ -9,7 +9,10 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod media;
+pub use media::ModelFile;
 mod responses;
+pub mod run_options;
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -89,6 +92,27 @@ pub struct ChatTurn {
     // Only needed inside the running tool loop, never stored with chat history.
     #[serde(skip)]
     replay: Option<responses::Replay>,
+    #[serde(skip)]
+    media: Vec<ModelFile>,
+}
+
+/// Apply to the common boundary before either transport, including replayed
+/// history, tool results and subagent messages. Never resolve an OPSKey here.
+fn protect_turns(turns: &mut [ChatTurn], api_key: &str) {
+    let mut has_local = false;
+    for turn in turns.iter_mut() {
+        turn.content = rust_ops_common::opskey::mask(&turn.content);
+        if api_key.len() >= 8 && turn.content.contains(api_key) {
+            turn.content = turn.content.replace(api_key, "[REDACTED]");
+        }
+        has_local |= turn.role == "user"
+            && (turn.content.contains("⟦OPSKey⟧") || turn.content.contains("opskey://"));
+    }
+    if has_local {
+        if let Some(system) = turns.iter_mut().find(|t| t.role == "system") {
+            system.content.push_str("\nOPSKey 凭据仅限本机。只使用已绑定的连接工具，不要索取、输出或将凭据占位符写入命令。未绑定时请用户在设置的 OPSKey 中绑定目标。");
+        }
+    }
 }
 
 impl ChatTurn {
@@ -100,6 +124,7 @@ impl ChatTurn {
             tool_calls: None,
             tool_call_id: None,
             replay: None,
+            media: Vec::new(),
         }
     }
 
@@ -111,6 +136,7 @@ impl ChatTurn {
             tool_calls: Some(tool_calls),
             tool_call_id: None,
             replay: None,
+            media: Vec::new(),
         }
     }
 
@@ -122,13 +148,14 @@ impl ChatTurn {
             tool_calls: None,
             tool_call_id: Some(call_id.into()),
             replay: None,
+            media: Vec::new(),
         }
     }
 
     fn to_wire(&self) -> serde_json::Value {
         let mut value = serde_json::json!({
             "role": self.role,
-            "content": self.content,
+            "content": self.wire_content(false),
         });
         if let Some(tool_calls) = &self.tool_calls {
             value["tool_calls"] = serde_json::json!(tool_calls
@@ -306,11 +333,11 @@ impl OpenAiClient {
         } else {
             config.timeout_seconds
         };
-        let http = reqwest::Client::builder()
+        let http = rust_ops_common::network::apply(reqwest::Client::builder())
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(timeout))
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent("Rust-OPS/native")
+            .user_agent("Airlock/native")
             .build()
             .map_err(|error| AiError::Network(error.to_string()))?;
         Ok(Self {
@@ -454,6 +481,8 @@ impl OpenAiClient {
     where
         F: FnMut(&str),
     {
+        let mut messages = messages;
+        protect_turns(&mut messages, &self.config.api_key);
         let mut retry = Retry {
             notify: self.reconnect.as_deref(),
             used: 0,
@@ -474,6 +503,12 @@ impl OpenAiClient {
                 )
                 || !retry.wait(cancel, None).await?
             {
+                let result = result.map_err(|error| media::protect_error(&messages, error));
+                if let Ok(reply) = &result {
+                    if let Some(usage) = &reply.usage {
+                        run_options::report_usage(&self.config.model, usage);
+                    }
+                }
                 return result;
             }
         }
@@ -503,7 +538,10 @@ impl OpenAiClient {
             body["tool_choice"] = serde_json::json!("auto");
         }
         let target = completions_url(&self.base_url);
-        let response = match self.post_stream(target, &body, cancel, retry).await {
+        let response = match self
+            .post_configured(target, &body, cancel, retry, false)
+            .await
+        {
             Ok(response) => response,
             // Retry only a rejected HTTP request, before any output or action.
             Err(err) if tools.is_some() && responses::tool_conflict(&err) => {
@@ -767,6 +805,15 @@ where
         state.finish_reason = Some(reason.to_owned());
     }
     let delta = &choice["delta"];
+    // Only provider-published summaries are shown. Never retain private reasoning.
+    if let Some(s) = delta["reasoning_summary"].as_str() {
+        run_options::summary(s)
+    } else if delta["reasoning_content"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty())
+    {
+        run_options::summary("模型正在分析…")
+    }
     if let Some(items) = delta["tool_calls"].as_array() {
         for (position, item) in items.iter().enumerate() {
             let index = item["index"].as_u64().unwrap_or(position as u64) as usize;
@@ -819,6 +866,15 @@ pub fn validate_base_url(raw: &str, allow_insecure_http: bool) -> Result<String,
     }
     if parsed.host_str().is_none() {
         return Err(AiError::InvalidConfig("接口地址缺少主机名".to_owned()));
+    }
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(AiError::InvalidConfig(
+            "接口地址不能包含登录信息、查询参数或片段。请在 API Key 栏填写凭据。".to_owned(),
+        ));
     }
     let mut normalized = parsed.to_string();
     while normalized.ends_with('/') {

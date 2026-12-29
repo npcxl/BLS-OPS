@@ -95,7 +95,7 @@ pub struct EditMenuRequest {
     pub position: gpui::Point<Pixels>,
     pub focus: FocusHandle,
     pub multiline: bool,
-    /// Only the file editor keeps an undo and redo history.
+    /// Masked inputs do not keep an edit history.
     pub history: Option<EditHistoryState>,
     pub can_copy: bool,
     pub has_content: bool,
@@ -189,6 +189,12 @@ impl TextInput {
         cx.notify();
     }
 
+    pub fn prefill(&mut self, text: String, cx: &mut Context<Self>) {
+        self.reset_text(cx);
+        self.content = text.into();
+        self.selected_range = self.content.len()..self.content.len();
+        cx.notify()
+    }
     /// Select a UTF-8 prefix, leaving the file extension outside the selection.
     pub fn select_prefix(&mut self, end: usize, window: &Window, cx: &mut Context<Self>) {
         if self.content.is_char_boundary(end) {
@@ -802,7 +808,7 @@ impl Render for TextInput {
             )
             .on_action(
                 cx.listener(|a, _: &DeleteWordRight, w, cx| {
-                    a.word_action(false, false, true, w, cx)
+                    a.word_action(true, false, true, w, cx)
                 }),
             )
             .on_action(cx.listener(|a, _: &UndoTyping, w, cx| a.history_step(true, w, cx)))
@@ -830,7 +836,7 @@ impl Render for TextInput {
                         position: event.position,
                         focus: this.focus_handle.clone(),
                         multiline: false,
-                        history: None,
+                        history: (!this.masked).then(|| this.edits.menu_state()),
                         can_copy: !this.selected_range.is_empty() && !this.masked,
                         has_content: !this.content.is_empty(),
                     });

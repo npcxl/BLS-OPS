@@ -101,8 +101,8 @@ impl DesktopApp {
                 Some(crate::data_tools::db_chat::Access::Off)
             ) {
                 lang.pick(
-                    "当前仅对话，可在 SQL 面板开启只读查询。",
-                    "Chat only. Enable read-only queries in the SQL panel.",
+                    "当前仅对话，可在输入框的权限菜单选择「只读查询」。",
+                    "Chat only. Select read-only queries in the composer access menu.",
                 )
             } else {
                 lang.pick(
@@ -135,11 +135,14 @@ impl DesktopApp {
         let target = |id: &'static str| {
             button(p, ButtonKind::Secondary)
                 .id(id)
-                .h(px(33.))
-                .max_w(px(if compact { 210. } else { 340. }))
-                .gap(px(7.))
+                .h(px(30.))
+                .max_w(px(if compact { 210. } else { 320. }))
+                .gap(px(6.))
                 .px(px(12.))
-                .rounded(px(9.))
+                .rounded_full()
+                .bg(p.surface2)
+                .border_color(p.hairline)
+                .text_size(p.text(12.5))
         };
         let choices = div()
             .mt(px(15.))
@@ -217,24 +220,24 @@ impl DesktopApp {
                         &format!("{}\n{}", lang.pick("添加到草稿", "Add to draft"), prompt),
                     ))
                     .border_1()
-                    .border_color(p.line)
-                    .bg(p.surface1)
+                    .border_color(p.hairline)
+                    .bg(p.surface2)
                     .flex()
                     .items_center()
-                    .gap(px(9.))
-                    .px(px(if compact { 10. } else { 15. }))
-                    .py(px(if compact { 7. } else { 13. }))
-                    .rounded(px(11.))
-                    .text_size(p.text(13.))
+                    .gap(px(8.))
+                    .px(px(if compact { 10. } else { 13. }))
+                    .py(px(if compact { 7. } else { 10. }))
+                    .rounded(px(10.))
+                    .text_size(p.text(12.5))
                     .text_color(p.fg_muted)
                     .cursor_pointer()
-                    .hover(move |s| s.bg(p.hover).border_color(p.line_strong).text_color(p.fg))
+                    .hover(move |s| s.bg(p.hover).border_color(p.line).text_color(p.fg))
                     .active(|s| s.opacity(0.68))
-                    .motion_icon(icon, 16., p.icon())
+                    .motion_icon(icon, 14.5, p.icon())
                     .child(div().truncate().child(lang.pick(zh, en)))
                     .when(!compact || stacked, |el| {
                         el.child(div().flex_1())
-                            .child(Icon::Plus.tinted(13., p.fg_subtle))
+                            .child(Icon::Next.tinted(12., p.fg_subtle))
                     })
                     .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
                         if session == a.chat.current_session && a.workspace.loading.is_none() {
@@ -264,12 +267,12 @@ impl DesktopApp {
                     .items_center()
                     .child(
                         div()
-                            .mb(px(14.))
-                            .child(rust_ops_ui::icons::app_mark(p, 42.)),
+                            .mb(px(12.))
+                            .child(rust_ops_ui::icons::app_mark(p, 38.)),
                     )
                     .child(
                         div()
-                            .text_size(p.text(if compact { 23. } else { 28. }))
+                            .text_size(p.text(if compact { 21. } else { 25. }))
                             .line_height(relative(1.35))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_center()
@@ -279,8 +282,8 @@ impl DesktopApp {
                     )
                     .child(
                         div()
-                            .mt(px(9.))
-                            .text_size(p.text(14.))
+                            .mt(px(7.))
+                            .text_size(p.text(13.))
                             .text_color(p.fg_muted)
                             .text_center()
                             .child(subtitle),

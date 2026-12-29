@@ -17,56 +17,7 @@ impl DesktopApp {
             self.workspace.reading.inner(width)
         };
         let compact = available < 535. * p.scale;
-        let provider = self.chat_provider();
-        let model = provider
-            .as_ref()
-            .map(|v| v.model.clone())
-            .unwrap_or_else(|| {
-                if self.chat_choice().is_some() {
-                    lang.pick("重新选择模型", "Reselect model")
-                } else {
-                    lang.pick("选择模型", "Choose model")
-                }
-                .to_owned()
-            });
-        let model_label = crate::brands::model_label(&model);
-        let model_hint = if !self.providers.iter().any(|v| v.enabled) {
-            lang.pick("配置模型与供应商", "Set up a model provider")
-        } else {
-            &model
-        };
-        let model_button = div()
-            .id("composer-model")
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .min_w(px(0.))
-            .max_w(px(if compact { 165. } else { 215. }))
-            .aria_label(model_label.clone())
-            .tooltip(crate::gpui_chrome::hint(p, model_hint))
-            .rounded(px(7.))
-            .min_h(px(30.))
-            .px(px(8.))
-            .cursor_pointer()
-            .hover(move |s| s.bg(p.hover))
-            .text_size(p.text(14.))
-            .line_height(p.text(22.))
-            .text_color(p.fg_muted)
-            .when(provider.is_none() && !compact, |el| {
-                el.child(Icon::Model.tinted(16., p.ai))
-            })
-            .when_some(provider.as_ref(), |el, v| {
-                el.child(crate::brands::ai(&v.base_url, &v.model, 20.))
-            })
-            .child(div().truncate().min_w(px(0.)).child(model_label))
-            .motion_icon(Icon::Down, 12., p.icon())
-            .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                if this.providers.iter().any(|v| v.enabled) {
-                    this.open_picker(Picker::Models, w, cx);
-                } else {
-                    this.open_settings(crate::gpui_app::SettingsTab::Model, cx);
-                }
-            }));
+        let model_button = self.model_depth_control(p, compact, cx);
         let active = self.chat.active_in_current();
         let waiting = self.waiting_for_files();
         let ready = (self.workspace.has_draft || self.has_files())
@@ -95,6 +46,11 @@ impl DesktopApp {
             )
         } else if let Some((_, label)) = next {
             label
+        } else if self.offline_chat_draft() {
+            lang.pick(
+                "仅发送到对话，不连接服务器",
+                "Add to chat without connecting",
+            )
         } else if self.offline() {
             lang.pick("连接服务器并发送", "Connect and send")
         } else {
@@ -104,15 +60,17 @@ impl DesktopApp {
         let layout = ControlLayout::new(available, p.scale, queued);
 
         let action = if self.stopping_reply() {
+            let hint = lang.pick("正在停止", "Stopping");
             div()
+                .id("stopping-chat")
+                .aria_label(hint)
+                .tooltip(crate::gpui_chrome::hint(p, hint))
+                .size(px(26.))
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(px(6.))
-                .text_size(p.text(12.))
-                .text_color(p.fg_muted)
-                .child(activity_dots(p, cx.reduce_motion()))
-                .child(lang.pick("正在停止", "Stopping"))
+                .justify_center()
+                .child(activity(p, cx.reduce_motion()))
                 .into_any_element()
         } else if active {
             div()
@@ -128,23 +86,21 @@ impl DesktopApp {
                                 .items_center()
                                 .cursor_pointer()
                                 .id("queue-chat")
+                                .flex_none()
                                 .role(gpui::Role::Button)
                                 .active(|s| s.opacity(0.68))
-                                .size(px(30.))
+                                .size(px(26.))
                                 .p(px(0.))
                                 .justify_center()
-                                .rounded(px(9.))
+                                .rounded_full()
                                 .bg(p.accent)
-                                .child(send_icon.tinted(16., p.on_accent))
+                                .child(send_icon.tinted(14., p.on_accent))
                                 .hover(move |s| s.bg(p.accent_hover))
                                 .aria_label(send_hint)
                                 .tooltip(crate::gpui_chrome::hint(
                                     p,
                                     next.map_or(
-                                        lang.pick(
-                                            "按左侧选定的方式发送",
-                                            "Send using the chosen mode",
-                                        ),
+                                        lang.pick("按所选方式发送", "Send using the chosen mode"),
                                         |(_, l)| l,
                                     ),
                                 ))
@@ -156,17 +112,18 @@ impl DesktopApp {
                 .child(
                     div()
                         .id("stop-generate")
+                        .flex_none()
                         .aria_label(lang.pick("停止任务", "Stop task"))
-                        .size(px(30.))
+                        .size(px(26.))
                         .flex()
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .rounded(px(9.))
+                        .rounded_full()
                         .bg(p.fg)
                         .hover(|s| s.opacity(0.82))
                         .tooltip(crate::gpui_chrome::hint(p, lang.pick("停止任务", "Stop")))
-                        .child(div().size(px(7.)).rounded(px(1.)).bg(p.content))
+                        .child(div().size(px(6.5)).rounded(px(1.)).bg(p.content))
                         .on_click(cx.listener(|a, _: &ClickEvent, _, cx| a.stop_reply(cx))),
                 )
                 .into_any_element()
@@ -175,8 +132,8 @@ impl DesktopApp {
                 .id(if large { "send-welcome" } else { "send-docked" })
                 .aria_label(send_hint)
                 .tooltip(crate::gpui_chrome::hint(p, send_hint))
-                .size(px(30.))
-                .rounded(px(9.))
+                .size(px(26.))
+                .rounded_full()
                 .flex_none()
                 .flex()
                 .items_center()
@@ -189,9 +146,9 @@ impl DesktopApp {
                 })
                 .map(|b| {
                     if ready {
-                        b.motion_svg(send_icon, 16., IconInk::solid(p.on_accent))
+                        b.motion_svg(send_icon, 14., IconInk::solid(p.on_accent))
                     } else {
-                        b.child(Icon::Send.tinted(16., p.fg_subtle))
+                        b.child(Icon::Send.tinted(14., p.fg_subtle))
                     }
                 })
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -205,27 +162,30 @@ impl DesktopApp {
             .w_full()
             .flex()
             .items_center()
-            .gap(px(if compact { 3. } else { 5. }))
-            .min_h(px(28.))
-            .text_size(p.text(12.5))
+            .gap(px(if compact { 2. } else { 4. }))
+            .min_h(px(26.))
+            .text_size(p.text(12.))
             .text_color(p.fg_muted)
             .child(
                 rust_ops_ui::widgets::icon_button(p)
                     .id("add-text")
                     .tooltip(crate::gpui_chrome::hint(
                         p,
-                        lang.pick("附件、任务和工具", "Attachments, tasks and tools"),
+                        lang.pick("附件、上下文与工具", "Attachments, context and tools"),
                     ))
-                    .px(px(4.))
-                    .motion_icon(Icon::Plus, 16., p.icon())
-                    .aria_label(lang.pick("附件、任务和工具", "Attachments, tasks and tools"))
+                    .size(px(24.))
+                    .px(px(0.))
+                    .justify_center()
+                    .rounded(px(6.))
+                    .motion_icon(Icon::Plus, 14., p.icon())
+                    .aria_label(lang.pick("附件、上下文与工具", "Attachments, context and tools"))
                     .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
                         a.compose_menu_at(w.mouse_position(), cx)
                     })),
             )
-            .child(model_button)
+            .child(self.composer_options(p, layout.compact_options, cx))
             .child(div().flex_1())
-            .child(self.composer_options(p, layout.compact_options, cx));
+            .child(model_button);
         let controls = if layout.split_actions {
             div()
                 .w_full()
@@ -244,59 +204,53 @@ impl DesktopApp {
             .is_focused(window);
         let attachments = self.composer_attachments(p, cx);
         let attached = attachments.is_some();
-        let card =
-            div()
-                .relative()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .rounded(px(15.))
-                .bg(p.surface1)
-                .border_1()
-                .border_color(if focused {
-                    p.accent.opacity(0.65)
-                } else {
-                    p.line_strong
-                })
-                .shadow(vec![gpui::BoxShadow::new(
-                    px(0.),
-                    px(2.),
-                    gpui::black().opacity(if p.dark { 0.14 } else { 0.065 }),
-                )
-                .blur_radius(px(12.))])
-                .when_some(self.suggestions(p, lang, cx), |d, v| d.child(v))
-                .when_some(attachments, |d, v| d.child(v))
-                .when_some(self.material_list(p, cx), |d, v| d.child(v))
-                .on_drop(cx.listener(|a, paths: &gpui::ExternalPaths, _, cx| {
-                    a.attach_dropped_text(paths, cx)
-                }))
-                .when(!focused, |el| {
-                    el.hover(move |s| s.border_color(p.fg_subtle))
-                })
-                .child(
+        let (drop_bg, drop_border) = (p.accent_soft, p.accent);
+        let card = div()
+            .relative()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .rounded(px(12.))
+            .bg(p.surface1)
+            .border_1()
+            .border_color(if focused { p.line_strong } else { p.line })
+            .when_some(self.suggestions(p, lang, cx), |d, v| d.child(v))
+            .when_some(attachments, |d, v| d.child(v))
+            .when_some(self.material_list(p, cx), |d, v| d.child(v))
+            .drag_over::<gpui::ExternalPaths>(move |d, _, _, _| {
+                d.bg(drop_bg).border_color(drop_border)
+            })
+            .on_drop(cx.listener(|a, paths: &gpui::ExternalPaths, _, cx| {
+                cx.stop_propagation();
+                a.attach_model_drop(paths, cx)
+            }))
+            .when(!focused, |el| {
+                el.hover(move |s| s.border_color(p.line_strong))
+            })
+            .child(
+                div()
+                    .id("composer-area")
+                    .w_full()
+                    .px(px(12.))
+                    .pt(px(if attached { 2. } else { 10. }))
+                    .min_h(px(if attached { 34. } else { 40. }))
+                    .cursor_text()
+                    .child(self.composer.clone())
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.focus_composer(window, cx)
+                    })),
+            )
+            .when_some(self.workspace.error.as_ref(), |d, err| {
+                d.child(
                     div()
-                        .id("composer-area")
-                        .w_full()
-                        .px(px(13.))
-                        .pt(px(if attached { 2. } else { 13. }))
-                        .min_h(px(if attached { 40. } else { 54. }))
-                        .cursor_text()
-                        .child(self.composer.clone())
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.focus_composer(window, cx)
-                        })),
+                        .px(px(12.))
+                        .text_size(p.text(12.))
+                        .text_color(p.danger)
+                        .child(err.clone()),
                 )
-                .when_some(self.workspace.error.as_ref(), |d, err| {
-                    d.child(
-                        div()
-                            .px(px(12.))
-                            .text_size(p.text(12.))
-                            .text_color(p.danger)
-                            .child(err.clone()),
-                    )
-                })
-                .child(div().px(px(10.)).pb(px(10.)).child(controls));
+            })
+            .child(div().px(px(8.)).pb(px(7.)).child(controls));
         div()
             .w_full()
             .flex()
@@ -314,8 +268,8 @@ impl DesktopApp {
                     .flex()
                     .flex_col()
                     .items_center()
+                    .when_some(self.rewind_card(cx), |d, v| d.child(v))
                     .when_some(connection, |el, status| el.child(status))
-                    .when_some(self.render_dock(p, width, cx), |el, row| el.child(row))
                     .child(card),
             )
     }
@@ -432,8 +386,8 @@ struct ControlLayout {
 
 impl ControlLayout {
     fn new(card_width: f32, scale: f32, queued: bool) -> Self {
-        // The task controls include a mode picker and separate send/stop buttons.
-        let split_actions = queued && card_width < 370. * scale.max(1.);
+        // Leave room for append/queue and the separate send and stop actions.
+        let split_actions = queued && card_width < 410. * scale.max(1.);
         let threshold = if queued && !split_actions { 600. } else { 470. };
         Self {
             compact_options: card_width < threshold * scale.max(1.),
@@ -448,6 +402,8 @@ fn draft_actions_fit_the_card_instead_of_measuring_the_whole_window() {
     assert!(tiny.compact_options && tiny.split_actions);
     assert!(!ControlLayout::new(256., 1., false).split_actions);
     assert!(ControlLayout::new(430., 1.35, true).split_actions);
+    assert!(ControlLayout::new(395., 1., true).split_actions);
+    assert!(!ControlLayout::new(395., 1., false).split_actions);
     assert!(ControlLayout::new(560., 1., true).compact_options);
     let wide = ControlLayout::new(864., 1.35, true);
     assert!(!wide.compact_options && !wide.split_actions);

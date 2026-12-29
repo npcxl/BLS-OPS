@@ -1,4 +1,5 @@
 use super::*;
+mod reviews;
 use rust_ops_ai::{AiClientConfig, OpenAiClient};
 use rust_ops_common::events::{AgentToolStatus, AgentToolStep};
 use std::sync::{Arc, Mutex};
@@ -116,6 +117,13 @@ fn sse_response(events: &[&str]) -> String {
 
 #[tokio::test]
 async fn clarification_preempts_other_actions_even_in_full_access() {
+    check_question("更新 Nginx 站点", false).await;
+}
+#[tokio::test]
+async fn explicit_grill_only_offers_question_even_in_full_access() {
+    check_question("/grill-me 更新 Nginx 站点", true).await;
+}
+async fn check_question(request: &str, grill: bool) {
     let json = serde_json::json!({"choices":[{"delta":{"tool_calls":[
         {"index":0,"id":"one","function":{"name":"run_command","arguments":r#"{"command":"touch /tmp/example"}"#}},
         {"index":1,"id":"two","function":{"name":"ask_user","arguments":r#"{"question":"选择哪个站点？","options":["测试站","正式站"]}"#}}
@@ -150,7 +158,7 @@ async fn clarification_preempts_other_actions_even_in_full_access() {
         &client,
         &executor,
         PermissionMode::Full,
-        vec![ChatTurn::new("user", "更新 Nginx 站点")],
+        vec![ChatTurn::new("user", request)],
         &CancellationToken::new(),
         &mut sink,
     )
@@ -158,8 +166,10 @@ async fn clarification_preempts_other_actions_even_in_full_access() {
     .unwrap();
     assert_eq!(executor.calls.lock().unwrap().len(), 0);
     let sent = requests.lock().unwrap();
-    assert!(!sent[0].contains("ask_user"));
-    assert!(sent[0].contains("run_command"));
+    assert_eq!(sent[0].contains("ask_user"), grill);
+    if !grill {
+        assert!(sent[0].contains("run_command"));
+    }
     assert!(sent[0].contains("[nginx]"));
     assert!(!sent[0].contains("search_local_tools"));
     assert_eq!(
@@ -194,6 +204,14 @@ async fn delegated_checks_cannot_inherit_full_writes_or_recurse() {
         ),
         finish.clone(),
         finish.clone(),
+        call(
+            "parallel_inspections",
+            serde_json::json!({"tasks":["磁盘","进程"]}),
+        ),
+        call(
+            "run_command",
+            serde_json::json!({"command":"touch /tmp/parent"}),
+        ),
         finish,
     ];
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -219,27 +237,35 @@ async fn delegated_checks_cannot_inherit_full_writes_or_recurse() {
         &client,
         &executor,
         PermissionMode::Full,
-        vec![ChatTurn::new("user", "主任务历史")],
+        vec![ChatTurn::new("user", "主任务历史：并行检查，随后写入")],
         &CancellationToken::new(),
         &mut sink,
     )
     .await
     .unwrap();
-    assert_eq!(sink.steps.len(), 2);
+    assert_eq!(sink.steps.len(), 3);
     assert_eq!(
         sink.steps
             .iter()
-            .filter(|step| step.status == AgentToolStatus::Succeeded)
+            .filter(|step| step.tool == "parallel_inspections"
+                && step.status == AgentToolStatus::Succeeded)
             .count(),
         1
     );
-    assert_eq!(executor.calls.lock().unwrap().len(), 1);
+    let calls = executor.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        matches!(&calls[1], ToolInvocation::RunCommand { command, .. } if command == "touch /tmp/parent")
+    );
     let sent = requests.lock().unwrap();
-    assert_eq!(sent.len(), 6);
+    assert_eq!(sent.len(), 8);
     for worker in &sent[1..5] {
         assert!(!worker.contains("parallel_inspections") && !worker.contains("主任务历史"));
     }
     assert!(sent[5].contains("default-output"));
+    assert!(sent[5].contains("主任务权限仍为完全访问"));
+    assert!(sent[6].contains("本轮请由主任务直接处理"));
+    assert!(sent[7].contains("touch /tmp/parent"));
 }
 
 #[tokio::test]
@@ -352,14 +378,13 @@ async fn tool_round_trip(disconnect: bool) {
         deltas: String::new(),
         steps: Vec::new(),
     };
+    let mut user = ChatTurn::new("user", "检查运行的服务");
+    user.attach_files(vec![rust_ops_ai::ModelFile::image(b"abc", false)]);
     let reply = run_agent(
         &client,
         &executor,
         PermissionMode::ReadOnly,
-        vec![
-            ChatTurn::new("system", "old system"),
-            ChatTurn::new("user", "检查运行的服务"),
-        ],
+        vec![ChatTurn::new("system", "old system"), user],
         &CancellationToken::new(),
         &mut observer,
     )
@@ -383,6 +408,9 @@ async fn tool_round_trip(disconnect: bool) {
     );
     let captured = requests.lock().expect("requests");
     assert_eq!(captured.len(), if disconnect { 3 } else { 2 });
+    for request in captured.iter() {
+        assert_eq!(request.matches("data:image/png;base64,YWJj").count(), 1);
+    }
     if disconnect {
         assert_eq!(captured[1], captured[2]);
     }
@@ -630,4 +658,70 @@ async fn work_offers_playbooks_and_routes_structured_calls_without_shell_fallbac
     assert!(!requests[0].contains("[apps]"));
     assert!(requests[1].contains("[apps]"));
     assert_eq!(requests[1].matches("[docker]").count(), 1);
+}
+
+#[tokio::test]
+async fn deployment_tags_never_change_permission_or_turn_an_inventory_into_a_publish() {
+    use rust_ops_common::events::DeploymentStage;
+    #[derive(Default)]
+    struct Sink {
+        stages: Vec<DeploymentStage>,
+        end: Vec<AgentToolStatus>,
+    }
+    impl AgentObserver for Sink {
+        fn on_delta(&mut self, _: &str) {}
+        fn on_step(&mut self, step: &AgentToolStep) {
+            if step.status != AgentToolStatus::Running {
+                self.end.push(step.status);
+            }
+        }
+        fn on_deployment_step(&mut self, _: &AgentToolStep, _: &str, stage: DeploymentStage) {
+            self.stages.push(stage);
+        }
+    }
+    let commands = sse_response(&[
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"list_services","arguments":"{}"}},{"index":1,"id":"b","function":{"name":"run_command","arguments":"{\"command\":\"touch /tmp/fixture\",\"deploymentStage\":\"publish\"}"}},{"index":2,"id":"c","function":{"name":"run_command","arguments":"{\"command\":\"pwd\",\"deploymentStage\":\"verify\"}"}}]}}]}"#,
+        r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+    ]);
+    let end =
+        sse_response(&[r#"{"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}"#]);
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let base_url = spawn_model_server(vec![commands, end], requests.clone()).await;
+    let client = OpenAiClient::new(AiClientConfig {
+        base_url,
+        model: "stub".into(),
+        api_key: "fixture".into(),
+        allow_insecure_http: true,
+        timeout_seconds: 10,
+    })
+    .unwrap();
+    let executor = MockExecutor {
+        calls: Mutex::new(vec![]),
+        replies: Mutex::new(vec![]),
+    };
+    let mut sink = Sink::default();
+    run_work_agent(
+        &client,
+        &executor,
+        PermissionMode::ReadOnly,
+        vec![ChatTurn::new("user", "更新代码，重新打包部署并验证")],
+        &CancellationToken::new(),
+        &mut sink,
+    )
+    .await
+    .unwrap();
+    assert!(requests.lock().unwrap()[0].contains("deploymentStage"));
+    assert_eq!(
+        sink.stages,
+        [DeploymentStage::Publish, DeploymentStage::Verify]
+    );
+    assert_eq!(
+        sink.end,
+        [
+            AgentToolStatus::Succeeded,
+            AgentToolStatus::Blocked,
+            AgentToolStatus::Succeeded
+        ]
+    );
+    assert_eq!(executor.calls.lock().unwrap().len(), 2);
 }

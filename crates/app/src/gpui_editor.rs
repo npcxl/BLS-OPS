@@ -2,6 +2,8 @@
 //! captures the exact bytes and version which will be submitted to SFTP.
 mod changes;
 mod dialog;
+pub(crate) mod inline;
+mod preflight;
 mod view;
 use crate::{gpui_app::DesktopApp, gpui_inspector::FilePreview};
 use gpui::{AppContext, Context, Entity, Window};
@@ -18,13 +20,16 @@ type Target = (SessionId, ServerId);
 
 #[derive(Default)]
 pub(crate) struct EditorBook {
+    inline: Option<inline::Inline>,
     tabs: Vec<Tab>,
     active: HashMap<Target, u64>,
     serial: u64,
     closing: bool,
+    rewind: Option<Target>,
 }
 
 struct Tab {
+    force_lf: bool,
     id: u64,
     target: Target,
     folder: TransferFolder,
@@ -46,6 +51,7 @@ struct Backup {
     hash: String,
 }
 struct Review {
+    checked: Option<&'static str>,
     restore: bool,
     bytes: String,
     rows: Vec<DiffLine>,
@@ -95,6 +101,7 @@ fn compare(before: &str, bytes: String) -> Result<Review, String> {
         return Err(diff.note.unwrap_or_else(|| "Diff too large".into()));
     }
     Ok(Review {
+        checked: None,
         restore: false,
         newline_changed: before.ends_with('\n') != bytes.ends_with('\n'),
         bytes,
@@ -134,10 +141,18 @@ impl EditorBook {
     }
 
     pub fn forget_session(&mut self, session: SessionId) {
+        if self
+            .inline
+            .as_ref()
+            .is_some_and(|i| i.session == Some(session))
+        {
+            self.inline = None;
+        }
         self.active.retain(|(s, _), _| *s != session);
         self.tabs.retain(|t| t.target.0 != session);
     }
     pub fn forget_server(&mut self, server: ServerId) {
+        self.inline = None;
         self.active.retain(|(_, s), _| *s != server);
         self.tabs.retain(|t| t.target.1 != server);
     }
@@ -168,7 +183,12 @@ impl Tab {
         self.base.content.as_deref().unwrap_or_default()
     }
     fn text(&self, cx: &gpui::App) -> String {
-        encode(self.original(), &self.input.read(cx).text())
+        let encoded = encode(self.original(), &self.input.read(cx).text());
+        if self.force_lf && encoded != self.original() {
+            encoded.replace("\r\n", "\n")
+        } else {
+            encoded
+        }
     }
 }
 
@@ -280,6 +300,7 @@ impl DesktopApp {
             let id = book.serial;
             let input = Self::new_editor_input(id, text, &p, cx);
             book.tabs.push(Tab {
+                force_lf: self.config.ui.terminal_options.force_lf,
                 id,
                 target,
                 folder: folder.clone(),
@@ -321,6 +342,9 @@ impl DesktopApp {
                     tab.review = None;
                     tab.discard = false;
                     tab.error = None;
+                    app.workspace
+                        .editors
+                        .cancel_inline_for(inline::Owner::File(id));
                     cx.notify();
                 }
                 TextInputEvent::Submit => app.review_editor(id, cx),
@@ -389,6 +413,9 @@ impl DesktopApp {
     }
 
     fn review_editor(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.workspace
+            .editors
+            .cancel_inline_for(inline::Owner::File(id));
         let Some(tab) = self.workspace.editors.tab(id) else {
             return;
         };
@@ -398,12 +425,18 @@ impl DesktopApp {
         tab.discard = false;
         let version = tab.revision;
         let bytes = tab.text(cx);
+        let path = tab.base.path.clone();
         let before = tab.original().to_owned();
         tab.busy = true;
         tab.error = None;
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { compare(&before, bytes) })
+                .background_spawn(async move {
+                    let checked = preflight::check(&path, &bytes)?;
+                    let mut review = compare(&before, bytes)?;
+                    review.checked = checked;
+                    Ok::<_, String>(review)
+                })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 let Some(tab) = app.workspace.editors.tab(id) else {
@@ -423,7 +456,7 @@ impl DesktopApp {
         cx.notify();
     }
 
-    fn save_editor(&mut self, id: u64, cx: &mut Context<Self>) {
+    fn save_editor(&mut self, id: u64, test_nginx: bool, cx: &mut Context<Self>) {
         let Some(target) = self.file_target() else {
             self.notify_error(self.lang().pick(
                 "请重新连接服务器后打开文件核对版本。",
@@ -447,6 +480,9 @@ impl DesktopApp {
             return;
         };
         let restore = review.restore;
+        if test_nginx && (restore || tab.name != "nginx.conf") {
+            return;
+        }
         let valid = if restore {
             !tab.dirty && tab.backup.is_some() && tab.text(cx) == tab.original()
         } else {
@@ -467,7 +503,7 @@ impl DesktopApp {
             .scheduler()
             .spawn(title, move |ctx| async move {
                 let result = folder
-                    .save_edit(&name, &expected, &text, || ctx.begin_publish())
+                    .save_checked_edit(&name, &expected, &text, test_nginx, || ctx.begin_publish())
                     .await;
                 let result = result.map_err(|e| redact_str(&format!("{e:#}")));
                 let outcome = match &result {

@@ -13,6 +13,7 @@ use rust_ops_ui::{
 };
 
 pub(crate) struct Native {
+    pub opskey: crate::opskey::Vault,
     pub git: crate::work_git::Form,
     pub updates: crate::work_update::Updates,
     pub alerts: crate::alerts::Alerts,
@@ -64,6 +65,7 @@ impl Native {
         Self {
             launch_search: None,
             launch_query,
+            opskey: crate::opskey::Vault::new(p, cx),
             git: crate::work_git::Form::new(p, cx),
             updates: Default::default(),
             alerts: crate::alerts::Alerts::new(p, cx),
@@ -80,6 +82,7 @@ impl Native {
 }
 impl DesktopApp {
     pub(crate) fn sync_native(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.flush_usage();
         // An SSH transition invalidates live controls in invalidate_samples, not
         // the row selected in the conversation. Preserve it for the reconnect.
         let target = self.chat.current_session.zip(self.selected_server);
@@ -108,43 +111,42 @@ impl DesktopApp {
             .flex_none()
             .flex_col()
             .gap(px(2.))
-            .mt(px(4.))
-            .mb(px(12.))
+            .mt(px(2.))
+            .mb(px(10.))
             .child(
                 div()
                     .id("new-chat")
                     .flex()
                     .items_center()
-                    .h(px(36.))
-                    .px(px(12.))
+                    .h(px(34.))
+                    .px(px(10.))
                     .mb(px(6.))
-                    .gap(px(12.))
-                    .rounded(px(5.))
-                    .bg(p.surface1)
+                    .gap(px(8.))
+                    .rounded(px(8.))
+                    .bg(p.content)
                     .border_1()
-                    .border_color(p.line)
-                    .shadow(vec![gpui::BoxShadow::new(
-                        px(0.),
-                        px(1.),
-                        gpui::black().opacity(0.055),
-                    )
-                    .blur_radius(px(1.))])
+                    .border_color(p.hairline)
                     .cursor_pointer()
-                    .hover(move |s| s.bg(p.content).border_color(p.line_strong))
+                    .hover(move |s| s.border_color(p.line_strong).bg(p.surface1))
                     .active(move |s| s.bg(p.active))
                     .motion_icon(
                         Icon::Plus,
-                        16.,
+                        14.5,
                         rust_ops_ui::icons::IconInk::solid(p.accent),
                     )
-                    .text_size(p.text(14.))
+                    .text_size(p.text(13.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(p.fg)
                     .child(l.pick("新建对话", "New chat"))
                     .child(div().flex_1())
                     .child(
                         div()
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(p.surface2)
                             .text_color(p.fg_subtle)
-                            .text_size(p.text(12.))
+                            .text_size(p.text(10.5))
                             .child(rust_ops_ui::theme::shortcut_label("ctrl-n")),
                     )
                     .on_click(cx.listener(|a, _: &ClickEvent, w, cx| a.new_chat(w, cx))),
@@ -163,32 +165,36 @@ impl DesktopApp {
                 l.pick("安全中心", "Security"),
             ),
         ] {
+            let active = self.workspace.native.page == Some(page);
             let count = self.workspace.native.jobs.count(page);
             top = top.child(
                 div()
                     .id(key)
                     .relative()
                     .flex()
-                    .h(px(36.))
+                    .h(px(32.))
                     .items_center()
-                    .rounded(px(5.))
-                    .px(px(13.))
-                    .gap(px(12.))
-                    .text_size(p.text(14.))
-                    .text_color(p.fg)
-                    .cursor_pointer()
-                    .when(self.workspace.native.page == Some(page), |el| {
-                        el.bg(p.active)
-                            .child(rust_ops_ui::widgets::selection_bar(&p))
+                    .rounded(px(8.))
+                    .px(px(10.))
+                    .gap(px(9.))
+                    .text_size(p.text(13.))
+                    .text_color(if active { p.fg } else { p.fg_muted })
+                    .when(active, |el| {
+                        el.bg(p.active).font_weight(gpui::FontWeight::MEDIUM)
                     })
-                    .hover(move |el| el.bg(p.hover))
-                    .motion_icon(icon, 16., p.icon())
+                    .cursor_pointer()
+                    .hover(move |el| el.bg(p.hover).text_color(p.fg))
+                    .motion_icon(icon, 15., p.nav_icon(active))
                     .child(div().flex_1().child(label))
                     .when(count > 0, |b| {
                         b.child(
                             div()
-                                .text_size(p.text(12.))
-                                .text_color(p.fg_subtle)
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded_full()
+                                .bg(p.fg.opacity(0.06))
+                                .text_size(p.text(11.))
+                                .text_color(p.fg_muted)
                                 .child(count.to_string()),
                         )
                     })

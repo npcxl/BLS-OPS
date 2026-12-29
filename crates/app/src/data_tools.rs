@@ -3,6 +3,9 @@
 pub(crate) mod db_chat;
 #[path = "db_clients.rs"]
 mod db_clients;
+#[path = "db_inline.rs"]
+mod db_inline;
+use crate::gpui_editor::inline::{self, Owner};
 #[path = "db_form.rs"]
 mod db_form;
 #[path = "db_library.rs"]
@@ -55,6 +58,7 @@ struct Sample {
 }
 #[derive(Default)]
 struct Table {
+    plan: bool,
     cursor: Option<u64>,
     headers: Vec<String>,
     rows: Vec<Vec<String>>,
@@ -153,6 +157,10 @@ fn query_local(
     if cancel.is_cancelled() {
         bail!("查询已取消")
     }
+    let plan = db_clients::is_plan(&sql);
+    if plan {
+        db_clients::check_statement(&sql, true)?;
+    }
     let conn = match path {
         Some(path) => Connection::open_with_flags(
             path,
@@ -195,6 +203,7 @@ fn query_local(
         .map(str::to_owned)
         .collect::<Vec<_>>();
     let mut data = Table {
+        plan,
         headers,
         ..Default::default()
     };
@@ -332,6 +341,25 @@ impl DesktopApp {
         if d.library.open {
             return self.db_library(cx);
         }
+        let owner = Owner::Sql(d.key);
+        if let Some(rewrite) = self.inline_panel(owner, cx) {
+            return div()
+                .id("sql-rewrite-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .child(rewrite)
+                .when_some(d.error.clone(), |el, error| {
+                    el.child(div().text_color(p.danger).child(error))
+                })
+                .capture_key_down(cx.listener(move |a, e: &gpui::KeyDownEvent, _, cx| {
+                    if e.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        a.workspace.editors.cancel_inline_for(owner);
+                        cx.notify();
+                    }
+                }))
+                .into_any_element();
+        }
         let file = d
             .path
             .as_ref()
@@ -345,7 +373,25 @@ impl DesktopApp {
             .overflow_scroll()
             .flex()
             .flex_col();
-        if !d.table.headers.is_empty() {
+        if d.table.plan {
+            for (index, row) in d.table.rows.iter().enumerate() {
+                table = table.child(
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .p(px(7.))
+                        .text_size(p.text(12.))
+                        .border_b_1()
+                        .border_color(p.hairline)
+                        .child(
+                            div()
+                                .text_color(p.fg_muted)
+                                .child(format!("执行计划 · {}", index + 1)),
+                        )
+                        .child(db_inline::plan_line(&d.table.headers, row)),
+                );
+            }
+        } else if !d.table.headers.is_empty() {
             for (i, row) in std::iter::once(&d.table.headers)
                 .chain(&d.table.rows)
                 .enumerate()
@@ -376,9 +422,6 @@ impl DesktopApp {
             .size_full()
             .min_h(px(0.))
             .gap(px(7.))
-            .when_some(self.bound_database(), |v, profile| {
-                v.child(self.db_access_bar(profile, cx))
-            })
             .child(self.database_form(cx))
             .when(d.kind == Engine::SQLite, |el| {
                 el.child(
@@ -394,51 +437,59 @@ impl DesktopApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(5.))
+                    .gap(px(4.))
                     .flex_wrap()
                     .when(d.kind == Engine::SQLite, |el| {
                         el.child(
                             button(&p, ButtonKind::Secondary)
                                 .id("sql-open")
-                                .child("打开数据库")
+                                .h(px(28.))
+                                .px(px(9.))
+                                .py(px(0.))
+                                .rounded(px(6.))
+                                .child("打开库")
                                 .on_click(cx.listener(|a, _: &ClickEvent, _, cx| a.pick_db(cx))),
                         )
                     })
-                    .when(d.pending.is_some(), |el| el.child(self.stop_sql_button(cx)))
                     .when(d.pending.is_none(), |el| {
                         el.child(
-                            button(&p, ButtonKind::Primary)
-                                .id("sql-query")
-                                .child("只读查询")
-                                .on_click(
-                                    cx.listener(|a, _: &ClickEvent, w, cx| a.run_query(w, cx)),
-                                ),
-                        )
-                        .child(
-                            button(&p, ButtonKind::Ghost)
-                                .id("db-library")
-                                .child("连接与历史")
-                                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
-                                    a.workspace.native.data.sql.library.open = true;
-                                    cx.notify()
-                                })),
-                        )
-                        .child(
                             button(&p, ButtonKind::Secondary)
                                 .id("db-schema")
+                                .h(px(28.))
+                                .px(px(9.))
+                                .py(px(0.))
+                                .rounded(px(6.))
                                 .child(if d.kind == Engine::Redis {
-                                    "浏览键"
+                                    "键列表"
                                 } else {
-                                    "表与字段"
+                                    "表结构"
                                 })
                                 .on_click(
                                     cx.listener(|a, _: &ClickEvent, w, cx| a.query_schema(w, cx)),
                                 ),
                         )
+                        .child(
+                            button(&p, ButtonKind::Ghost)
+                                .id("db-library")
+                                .h(px(28.))
+                                .px(px(8.))
+                                .py(px(0.))
+                                .rounded(px(6.))
+                                .child("连接")
+                                .tooltip(crate::gpui_chrome::hint(&p, "管理数据库连接与历史"))
+                                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                                    a.workspace.native.data.sql.library.open = true;
+                                    cx.notify()
+                                })),
+                        )
                         .when(d.kind == Engine::Redis, |v| {
                             v.child(
                                 button(&p, ButtonKind::Ghost)
                                     .id("db-keyspace")
+                                    .h(px(28.))
+                                    .px(px(8.))
+                                    .py(px(0.))
+                                    .rounded(px(6.))
                                     .child("概况")
                                     .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
                                         a.query_sql("INFO keyspace".into(), w, cx)
@@ -452,7 +503,12 @@ impl DesktopApp {
                             el.child(
                                 button(&p, ButtonKind::Ghost)
                                     .id("db-previous")
-                                    .child("切换草稿")
+                                    .h(px(28.))
+                                    .px(px(8.))
+                                    .py(px(0.))
+                                    .rounded(px(6.))
+                                    .child("草稿")
+                                    .tooltip(crate::gpui_chrome::hint(&p, "切换上一份查询草稿"))
                                     .on_click(cx.listener(|app, _: &ClickEvent, _, cx| {
                                         let d = &mut app.workspace.native.data.sql;
                                         if let Some(previous) = d.previous.remove(&d.kind) {
@@ -466,7 +522,59 @@ impl DesktopApp {
                                     })),
                             )
                         },
-                    ),
+                    )
+                    .child(div().flex_1())
+                    .when(d.pending.is_some(), |el| el.child(self.stop_sql_button(cx)))
+                    .when(d.pending.is_none() && d.kind != Engine::Redis, |el| {
+                        el.child(
+                            button(&p, ButtonKind::Ghost)
+                                .id("sql-ai")
+                                .h(px(28.))
+                                .px(px(8.))
+                                .py(px(0.))
+                                .rounded(px(6.))
+                                .child("AI")
+                                .tooltip(crate::gpui_chrome::hint(
+                                    &p,
+                                    if cfg!(target_os = "macos") {
+                                        "AI 辅助改写 SQL · ⌘I"
+                                    } else {
+                                        "AI 辅助改写 SQL · Ctrl+I"
+                                    },
+                                ))
+                                .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                                    a.begin_sql_inline(w, cx)
+                                })),
+                        )
+                        .child(
+                            button(&p, ButtonKind::Secondary)
+                                .id("sql-explain")
+                                .h(px(28.))
+                                .px(px(9.))
+                                .py(px(0.))
+                                .rounded(px(6.))
+                                .child("计划")
+                                .tooltip(crate::gpui_chrome::hint(&p, "查看执行计划 (EXPLAIN)"))
+                                .on_click(
+                                    cx.listener(|a, _: &ClickEvent, w, cx| a.explain_sql(w, cx)),
+                                ),
+                        )
+                    })
+                    .when(d.pending.is_none(), |el| {
+                        el.child(
+                            button(&p, ButtonKind::Primary)
+                                .id("sql-query")
+                                .h(px(28.))
+                                .px(px(10.))
+                                .py(px(0.))
+                                .rounded(px(6.))
+                                .child("运行")
+                                .tooltip(crate::gpui_chrome::hint(&p, "执行单条只读查询"))
+                                .on_click(
+                                    cx.listener(|a, _: &ClickEvent, w, cx| a.run_query(w, cx)),
+                                ),
+                        )
+                    }),
             )
             .when_some(d.editor.clone(), |el, e| {
                 el.child(
@@ -474,6 +582,14 @@ impl DesktopApp {
                         .h(px(155.))
                         .flex_none()
                         .overflow_hidden()
+                        .when(d.kind != Engine::Redis, |el| {
+                            el.capture_key_down(cx.listener(|a, e: &gpui::KeyDownEvent, w, cx| {
+                                if inline::shortcut(e) {
+                                    cx.stop_propagation();
+                                    a.begin_sql_inline(w, cx)
+                                }
+                            }))
+                        })
                         .child(Editor::new(&e).h_full()),
                 )
             })
@@ -503,6 +619,20 @@ impl DesktopApp {
                                     }
                                 )),
                         )
+                        .when(d.table.plan && !d.table.rows.is_empty(), |el| {
+                            el.child(
+                                button(&p, ButtonKind::Secondary)
+                                    .id("plan-quote")
+                                    .child("添加到对话")
+                                    .tooltip(crate::gpui_chrome::hint(
+                                        &p,
+                                        "将执行计划摘要加入草稿，发送前可编辑",
+                                    ))
+                                    .on_click(
+                                        cx.listener(|a, _: &ClickEvent, w, cx| a.quote_plan(w, cx)),
+                                    ),
+                            )
+                        })
                         .child(
                             button(&p, ButtonKind::Ghost)
                                 .id("db-export")
@@ -786,6 +916,15 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sqlite_plan_uses_the_existing_readonly_connection() {
+        let statement = db_clients::explain(Engine::SQLite, "SELECT 1").unwrap();
+        let plan = query(None, statement).unwrap();
+        assert!(plan.plan);
+        assert!(plan.headers.iter().any(|h| h == "detail") && !plan.rows.is_empty());
+        assert!(query(None, "EXPLAIN ANALYZE SELECT 1".into()).is_err());
+        assert!(query(None, "EXPLAIN DELETE FROM sqlite_schema".into()).is_err());
+    }
     #[test]
     fn query_is_bounded_and_read_only() {
         let result=query(None,"WITH RECURSIVE n(x) AS (SELECT 0 UNION ALL SELECT x+1 FROM n WHERE x<700) SELECT x FROM n".into()).unwrap();

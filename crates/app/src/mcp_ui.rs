@@ -19,6 +19,8 @@ pub struct Setup {
     pub(crate) args: Entity<TextInput>,
     pub(crate) secrets: Entity<TextInput>,
     editing: Option<mcp::McpServerConfig>,
+    revision: u64,
+    form_open: bool,
     catalog: Option<String>,
     required: Vec<String>,
     scope: mcp::McpScope,
@@ -32,7 +34,9 @@ impl Setup {
         let mut field = |label: &'static str| {
             cx.new(|cx| TextInput::new(label, false, p.fg.into(), p.text(13.), cx))
         };
-        Self {
+        let form = Self {
+            revision: 0,
+            form_open: false,
             name: field("连接名称"),
             address: field("https://…/mcp、npx、uvx 或本机程序路径"),
             args: field("本地进程参数 · 可选 JSON 数组"),
@@ -56,7 +60,20 @@ impl Setup {
             message: None,
             expanded: None,
             remove: None,
+        };
+        for field in [&form.name, &form.address, &form.args, &form.secrets] {
+            cx.subscribe(
+                field,
+                |a, _, e: &rust_ops_ui::text_input::TextInputEvent, _| {
+                    if matches!(e, rust_ops_ui::text_input::TextInputEvent::Changed) {
+                        let setup = &mut a.workspace.mcp.setup;
+                        setup.revision = setup.revision.wrapping_add(1);
+                    }
+                },
+            )
+            .detach();
         }
+        form
     }
 }
 fn draft(name: String, address: String, args: String) -> Result<mcp::McpServerInput> {
@@ -103,7 +120,7 @@ fn draft(name: String, address: String, args: String) -> Result<mcp::McpServerIn
     Ok(input)
 }
 fn available(store: &Store, server: ServerId) -> Result<Vec<mcp::McpServerConfig>> {
-    Ok(scoped(mcp::list_servers(store)?, server))
+    Ok(scoped(mcp::metadata(store)?, server))
 }
 fn scoped(all: Vec<mcp::McpServerConfig>, server: ServerId) -> Vec<mcp::McpServerConfig> {
     let target = server.to_string();
@@ -279,6 +296,14 @@ fn credentials(
         let changes: std::collections::BTreeMap<String, String> = serde_json::from_str(text)
             .map_err(|_| anyhow::anyhow!("请使用 JSON 键值对象填写请求头或环境变量"))?;
         for (name, value) in changes {
+            let value = if let Some(raw) = value
+                .strip_prefix("Bearer ")
+                .filter(|s| s.starts_with("opskey://"))
+            {
+                format!("Bearer {}", crate::opskey::form_secret(raw.to_owned())?)
+            } else {
+                crate::opskey::form_secret(value)?
+            };
             ensure!(
                 !name.is_empty()
                     && name
@@ -310,6 +335,7 @@ impl Setup {
         for field in [&self.name, &self.address, &self.args, &self.secrets] {
             field.update(cx, |i, cx| i.reset_text(cx))
         }
+        self.form_open = false;
         self.catalog = None;
         self.editing = None;
         self.required.clear();
@@ -319,6 +345,56 @@ impl Setup {
         };
         self.message = None;
     }
+}
+struct Update {
+    id: String,
+    message: String,
+    connected: bool,
+    current: Option<mcp::McpServerConfig>,
+}
+impl Update {
+    fn changed(message: &str, id: String) -> Self {
+        Self {
+            id,
+            message: message.to_owned(),
+            connected: false,
+            current: None,
+        }
+    }
+    fn after_test(
+        id: String,
+        report: Result<mcp::McpTestResult>,
+        current: Option<mcp::McpServerConfig>,
+    ) -> Self {
+        let connected = report.as_ref().is_ok_and(|r| r.ok);
+        let message = match report {
+            Ok(report) if report.ok => format!(
+                "已连接 · {} 个工具 · {} ms",
+                report.tools.len(),
+                report.latency_ms
+            ),
+            Ok(report) => format!(
+                "配置已保存，检测未通过。请修改后重试 · {}",
+                diagnostic(report.error.as_deref().unwrap_or("连接失败"))
+            ),
+            Err(e) => format!("连接检测未完成，请重试 · {}", diagnostic(&e.to_string())),
+        };
+        Self {
+            id,
+            message,
+            connected,
+            current,
+        }
+    }
+    fn clear_form(&self, action: &str, unchanged: bool) -> bool {
+        action == "add" && self.connected && unchanged
+    }
+}
+fn diagnostic(s: &str) -> String {
+    rust_ops_common::opskey::mask(&rust_ops_common::redact::redact_str(s))
+        .chars()
+        .take(240)
+        .collect()
 }
 impl DesktopApp {
     pub(crate) fn market_form(
@@ -333,6 +409,7 @@ impl DesktopApp {
             return;
         }
         setup.clear(cx);
+        setup.form_open = true;
         setup.catalog = Some(name.into());
         setup.required = entry.required.clone();
         if let Some(id) = self.selected_server {
@@ -368,6 +445,7 @@ impl DesktopApp {
             return;
         }
         setup.clear(cx);
+        setup.form_open = true;
         setup
             .name
             .update(cx, |i, cx| i.set_text(s.name.clone(), w, cx));
@@ -424,6 +502,10 @@ impl DesktopApp {
             String::new()
         };
         let catalog = setup.catalog.clone();
+        let revision = setup.revision;
+        if action == "add" {
+            setup.form_open = true;
+        }
         setup.busy = true;
         setup.message = Some(
             if action == "add" && !address.starts_with("http") {
@@ -434,14 +516,24 @@ impl DesktopApp {
             .into(),
         );
         let store = self.store.clone();
+        let wrote_secret = action == "add"
+            && serde_json::from_str::<std::collections::BTreeMap<String, String>>(&secrets)
+                .is_ok_and(|values| values.values().any(|s| !s.trim().is_empty()));
+        let cache = self.server_service.mcp_sessions.clone();
         let task = rt.spawn(async move {
             if action == "delete" {
                 mcp::delete(&store, &id)?;
-                return Ok("连接已移除".to_string());
+                cache.clear();
+                return Ok(Update::changed("连接已移除", id));
             }
             if let Some((name, on)) = tool {
                 mcp::set_tool_enabled(&store, &id, &name, on)?;
-                return Ok("已更新工具权限".to_string());
+                cache.clear();
+                let current = mcp::saved_config(&store, &id).ok();
+                return Ok(Update {
+                    current,
+                    ..Update::changed("已更新工具权限", id)
+                });
             }
             let id = if action == "add" {
                 let mut input = draft(name, address, args)?;
@@ -457,6 +549,11 @@ impl DesktopApp {
                     input.id = Some(prev.id.clone());
                     input.default_enabled = prev.default_enabled;
                     input.enabled = prev.enabled;
+                    // Preserve user-disabled tools when an unchanged transport
+                    // is saved and tested again, including failed handshakes.
+                    input.tools = prev.tools.clone();
+                    input.resources = prev.resources.clone();
+                    input.prompts = prev.prompts.clone();
                 } else if let Some(key) = &input.catalog_id {
                     ensure!(
                         !mcp::list_servers(&store)?
@@ -471,35 +568,43 @@ impl DesktopApp {
             } else {
                 id
             };
-            let report = mcp::test(&store, &id).await?;
-            if !report.ok {
-                return Ok(format!(
-                    "已保存，检测失败。请重新检测或编辑连接 · {}",
-                    rust_ops_common::redact::redact_str(
-                        &report.error.unwrap_or_else(|| "连接失败".into())
-                    )
-                    .chars()
-                    .take(240)
-                    .collect::<String>()
-                ));
-            }
-            Ok::<_, anyhow::Error>(format!(
-                "已连接 · {} 个工具 · {} ms",
-                report.tools.len(),
-                report.latency_ms
-            ))
+            cache.clear();
+            let report = mcp::test(&store, &id).await;
+            let current = mcp::saved_config(&store, &id).ok();
+            Ok::<_, anyhow::Error>(Update::after_test(id, report, current))
         });
         cx.spawn(async move |weak, cx| {
             let result = task.await.map_err(anyhow::Error::from).and_then(|x| x);
             let _ = weak.update(cx, |a, cx| {
                 let setup = &mut a.workspace.mcp.setup;
                 setup.busy = false;
-                if result.is_ok() && action == "add" {
-                    setup.clear(cx);
+                let saved = result.is_ok() && wrote_secret;
+                match result {
+                    Ok(update) => {
+                        let same = setup.editing.as_ref().is_some_and(|s| s.id == update.id);
+                        if update.clear_form(action, setup.revision == revision)
+                            || (same && action == "delete")
+                        {
+                            setup.clear(cx);
+                        } else if action == "add" || (same && action == "test") {
+                            // Retrying a failed add must edit the row just saved.
+                            // Leave all inputs, including concurrent edits, intact.
+                            if let Some(current) = update.current {
+                                setup.editing = Some(current);
+                                setup.form_open = true;
+                            }
+                        } else if same && action == "toggle" {
+                            if let Some(updated) = update.current {
+                                setup.editing = Some(updated)
+                            }
+                        }
+                        setup.message = Some(update.message);
+                    }
+                    Err(e) => setup.message = Some(diagnostic(&e.to_string())),
                 }
-                setup.message = Some(
-                    result.unwrap_or_else(|e| rust_ops_common::redact::redact_str(&e.to_string())),
-                );
+                if saved {
+                    a.opskey_notice("MCP 连接凭据", "MCP credentials");
+                }
                 a.load_connections(cx);
                 cx.notify()
             });
@@ -507,247 +612,8 @@ impl DesktopApp {
         .detach();
         cx.notify()
     }
-    pub fn connections_ui(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.palette();
-        let state = &self.workspace.mcp;
-        let setup = &state.setup;
-        let mut body = div().w_full().flex().flex_col().gap(px(10.));
-        let mut rows = Vec::new();
-        for s in &state.local {
-            let mut row = div()
-                .flex()
-                .flex_col()
-                .p(px(10.))
-                .rounded(px(10.))
-                .border_1()
-                .border_color(p.hairline)
-                .gap(px(7.));
-            let mut actions = div().flex().items_center().gap(px(4.)).child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .child(format!("{} · {} · {}", s.name, s.transport, s.status)),
-            );
-            for (key, label) in [
-                ("expand", format!("工具 {}", s.tools.len())),
-                ("edit", "编辑".into()),
-                ("test", "重新检测".into()),
-                (
-                    "delete",
-                    if setup.remove.as_ref() == Some(&s.id) {
-                        "确认移除"
-                    } else {
-                        "移除"
-                    }
-                    .into(),
-                ),
-            ] {
-                let id = s.id.clone();
-                actions = actions.child(
-                    button(&p, ButtonKind::Ghost)
-                        .id(format!("{key}-{id}"))
-                        .child(label)
-                        .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
-                            if key == "edit" {
-                                a.edit_mcp(&id, w, cx)
-                            } else if key == "expand" {
-                                let st = &mut a.workspace.mcp.setup;
-                                st.expanded = if st.expanded.as_ref() == Some(&id) {
-                                    None
-                                } else {
-                                    Some(id.clone())
-                                };
-                                cx.notify()
-                            } else {
-                                a.update_connection(key, id.clone(), None, cx)
-                            }
-                        })),
-                );
-            }
-            row = row.child(actions);
-            if setup.expanded.as_ref() == Some(&s.id) {
-                for t in &s.tools {
-                    let id = s.id.clone();
-                    let enabled = t.enabled;
-                    let name = t.name.clone();
-                    row = row.child(
-                        div().flex().child(
-                            button(&p, ButtonKind::Secondary)
-                                .id(format!("tool-{id}-{name}"))
-                                .child(format!("{}  {name}", if enabled { "✓" } else { "○" }))
-                                .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
-                                    a.update_connection(
-                                        "toggle",
-                                        id.clone(),
-                                        Some((name.clone(), !enabled)),
-                                        cx,
-                                    )
-                                })),
-                        ),
-                    );
-                }
-            }
-            rows.push(row)
-        }
-        let l = self.lang();
-        body=body.child(div().mt(px(10.)).font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(if setup.editing.is_some(){l.pick("编辑 MCP 连接","Edit MCP connection")}else{l.pick("添加 MCP 连接","Add MCP connection")}))
-            .child(div().text_size(p.text(12.)).line_height(p.text(19.)).text_color(p.fg_muted)
-                .child(l.pick("保存并检测会访问服务或启动本地程序。请使用可信地址，地址和参数中请勿包含密钥。按需检索工具。声明只读且无写入信号时可直接调用，其他调用需确认。",
-                    "Testing contacts the server or starts a local program. Only use trusted endpoints and keep secrets out of addresses and arguments. Consistent read-only declarations allow direct use. Other calls require confirmation.")));
-        for (label, input) in [
-            (l.pick("连接名称", "Name"), &setup.name),
-            (
-                l.pick("服务地址或程序路径", "URL or executable"),
-                &setup.address,
-            ),
-            (
-                l.pick("启动参数（可选）", "Arguments (optional)"),
-                &setup.args,
-            ),
-            (
-                l.pick(
-                    "请求头或环境变量 · JSON，值保存到系统凭据库",
-                    "Headers or environment · JSON, values in system vault",
-                ),
-                &setup.secrets,
-            ),
-        ] {
-            body = body.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .child(div().text_size(p.text(13.)).child(label))
-                    .child(
-                        div()
-                            .bg(p.surface1)
-                            .rounded(px(5.))
-                            .border_1()
-                            .border_color(p.line)
-                            .px(px(10.))
-                            .py(px(8.))
-                            .child(input.clone()),
-                    ),
-            );
-        }
-        let current = setup.scope.scope.as_str();
-        let mut scope = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.))
-            .child(l.pick("可用范围", "Available to"));
-        for (server, label) in std::iter::once((None, l.pick("全局", "Global").to_owned())).chain(
-            self.servers
-                .iter()
-                .map(|s| (Some(s.id.to_string()), s.name.clone())),
-        ) {
-            let selected = if current == "onlyServer" {
-                setup.scope.server_id == server
-            } else {
-                current == "global" && server.is_none()
-            };
-            scope = scope.child(
-                button(
-                    &p,
-                    if selected {
-                        ButtonKind::Primary
-                    } else {
-                        ButtonKind::Secondary
-                    },
-                )
-                .id(format!("binding-{server:?}"))
-                .child(label)
-                .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
-                    a.workspace.mcp.setup.scope = mcp::McpScope {
-                        scope: if server.is_some() {
-                            "onlyServer"
-                        } else {
-                            "global"
-                        }
-                        .into(),
-                        server_id: server.clone(),
-                        workspace_id: None,
-                    };
-                    cx.notify();
-                })),
-            );
-        }
-        let mut required = setup.required.clone();
-        if let Some(existing) = &setup.editing {
-            required.extend(
-                existing
-                    .env
-                    .iter()
-                    .chain(&existing.headers)
-                    .map(|k| k.name.clone()),
-            )
-        }
-        if !required.is_empty() {
-            body = body.child(crate::gpui_management::note(
-                &p,
-                format!(
-                    "{} {}",
-                    l.pick(
-                        "凭据字段（已有值留空保留）",
-                        "Credentials (blank retains existing)"
-                    ),
-                    required.join(", ")
-                ),
-            ))
-        }
-        body.child(scope)
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .pt(px(4.))
-                    .child(
-                        div()
-                            .min_w(px(0.))
-                            .flex_1()
-                            .text_size(p.text(12.))
-                            .text_color(p.fg_muted)
-                            .when_some(setup.message.clone(), |el, msg| el.child(msg)),
-                    )
-                    .child(
-                        button(&p, ButtonKind::Ghost)
-                            .id("mcp-clear")
-                            .child(l.pick("取消", "Cancel"))
-                            .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
-                                if !a.workspace.mcp.setup.busy {
-                                    a.workspace.mcp.setup.clear(cx);
-                                    cx.notify()
-                                }
-                            })),
-                    )
-                    .child(
-                        button(&p, ButtonKind::Primary)
-                            .id("mcp-add-native")
-                            .flex_none()
-                            .child(if setup.busy {
-                                l.pick("处理中…", "Working…")
-                            } else if setup.catalog.is_some()
-                                && setup.editing.is_none()
-                                && !setup.address.read(cx).text().starts_with("http")
-                            {
-                                l.pick("下载并检测", "Download & test")
-                            } else {
-                                l.pick("保存并检测", "Save & test")
-                            })
-                            .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
-                                a.update_connection("add", String::new(), None, cx)
-                            })),
-                    ),
-            )
-            .children(rows)
-            .into_any_element()
-    }
 }
+mod connections;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -807,4 +673,29 @@ mod tests {
             assert!(draft("a".into(), url.into(), String::new()).is_err())
         }
     }
+}
+
+#[test]
+fn clear_only_after_a_successful_unchanged_save() {
+    let id = "fixture".to_string();
+    let failed = Update::after_test(id.clone(), Err(anyhow::anyhow!("offline")), None);
+    assert!(!failed.clear_form("add", true));
+    let report = |ok| mcp::McpTestResult {
+        ok,
+        latency_ms: 1,
+        status: String::new(),
+        error: Some("password=fixture-secret".into()),
+        warnings: vec![],
+        protocol_version: None,
+        tools: vec![],
+        resources: vec![],
+        prompts: vec![],
+    };
+    let failed = Update::after_test(id.clone(), Ok(report(false)), None);
+    assert!(!failed.message.contains("fixture-secret"));
+    assert!(!failed.clear_form("add", true));
+    let good = Update::after_test(id, Ok(report(true)), None);
+    assert!(good.clear_form("add", true));
+    assert!(!good.clear_form("test", true));
+    assert!(!good.clear_form("add", false));
 }

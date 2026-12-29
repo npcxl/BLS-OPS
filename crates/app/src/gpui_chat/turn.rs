@@ -45,7 +45,7 @@ impl timeline::Timeline<'_> {
                 .child(line()),
         )
     }
-    fn sent_mode(&self) -> Option<PermissionMode> {
+    pub(super) fn sent_mode(&self) -> Option<PermissionMode> {
         let at = if self.message.is_user() {
             self.index
         } else {

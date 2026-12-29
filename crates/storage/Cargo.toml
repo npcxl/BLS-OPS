@@ -1,6 +1,6 @@
 [package]
 name = "rust-ops-storage"
-description = "SQLite persistence for Rust-OPS workspaces, chats, servers and AI providers"
+description = "SQLite persistence for Airlock workspaces, chats, servers and AI providers"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,4 +1,6 @@
 //! Isolated local schedule. Claim before running. Never replay an uncertain write.
+#[path = "job_cron.rs"]
+pub(crate) mod cron;
 use anyhow::{ensure, Result};
 use chrono::Utc;
 use rusqlite::{params, Connection};
@@ -20,6 +22,8 @@ pub struct Job {
     pub prompt: String,
     pub next: i64,
     pub every: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cron: Option<String>,
     pub enabled: bool,
     pub ai: bool,
     pub report: String,
@@ -68,6 +72,7 @@ impl Job {
             prompt,
             next: Utc::now().timestamp() + delay * 60,
             every: every * 60,
+            cron: None,
             enabled: true,
             ai,
             report: String::new(),
@@ -77,6 +82,21 @@ impl Job {
             warning: false,
             publication: None,
         })
+    }
+    pub(crate) fn recurring(&self) -> bool {
+        self.every > 0 || self.cron.is_some()
+    }
+    pub(crate) fn advance(&mut self, now: i64) -> Result<()> {
+        if let Some(rule) = &self.cron {
+            ensure!(
+                self.publication.is_none() && self.every == 0,
+                "发布任务不能重复执行"
+            );
+            self.next = cron::next(rule, now)?;
+        } else if self.every > 0 {
+            self.next = next_slot(self.next, self.every, now);
+        }
+        Ok(())
     }
     pub(crate) fn failure_title(&self) -> &'static str {
         use crate::publication::Recovery;
@@ -90,7 +110,7 @@ impl Job {
         self.failed
             && self.updated > 0
             && self.publication.is_none()
-            && (self.enabled || self.every == 0)
+            && (self.enabled || !self.recurring())
     }
     pub fn due(&self, now: i64) -> bool {
         self.enabled && self.next <= now
@@ -259,9 +279,13 @@ pub fn finish(path: &Path, mut j: Job, result: Result<String>) -> Result<Job> {
         .chars()
         .take(16000)
         .collect();
-    j.enabled = j.enabled && j.every > 0;
+    j.enabled = j.enabled && j.recurring() && j.publication.is_none();
     if j.enabled {
-        j.next = next_slot(j.next, j.every, now)
+        if let Err(error) = j.advance(now) {
+            j.enabled = false;
+            j.failed = true;
+            j.report.push_str(&format!("\n调度暂停 · {error}"));
+        }
     }
     let mut c = db(path)?;
     let tx = c.transaction()?;
@@ -289,6 +313,30 @@ pub fn finish(path: &Path, mut j: Job, result: Result<String>) -> Result<Job> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cron_schedule_survives_claim_and_old_jobs_remain_editable() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("jobs.db");
+        let mut job = Job::new(
+            Page::Automation,
+            ServerId::new(),
+            "检查".into(),
+            String::new(),
+            0,
+            0,
+            false,
+        )?;
+        assert!(!serde_json::to_string(&job)?.contains("cron"));
+        save(&path, &job, None)?;
+        let old = job.clone();
+        job.cron = Some("*/15 * * * *".into());
+        save(&path, &job, Some(&old))?;
+        claim(&path, &job)?;
+        let done = finish(&path, job, Ok("ok".to_string()))?;
+        assert!(done.enabled && done.next > done.updated && done.next <= done.updated + 900);
+        assert_eq!(list(&path)?[0].cron, done.cron);
+        Ok(())
+    }
     #[test]
     fn claim_is_exclusive_and_once_only() {
         let dir = tempfile::tempdir().unwrap();

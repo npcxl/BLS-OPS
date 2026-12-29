@@ -11,6 +11,13 @@ use crate::chat_state::{self, ChatMessageView};
 use crate::chat_task::{self, ChatRequest};
 use crate::gpui_app::{run_background, DesktopApp, SettingsTab};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurnIntent {
+    Direct,
+    Plan,
+    Regenerate,
+}
+
 impl DesktopApp {
     pub(crate) fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.return_to_chat(window, cx);
@@ -46,7 +53,6 @@ impl DesktopApp {
 
     fn start_group_task(&mut self, group: TaskGroup, cx: &mut Context<Self>) {
         self.workspace.native.page = None;
-        self.workspace.running_only = false;
         self.config.ui.tasks_collapsed = false;
         self.workspace.folded_groups.remove(&group);
         self.workspace.expanded = false;
@@ -71,6 +77,9 @@ impl DesktopApp {
             },
             move |app, result, cx| match result {
                 Ok((sessions, id, messages)) => {
+                    if app.chat.workspace_id != Some(workspace_id) {
+                        return;
+                    }
                     app.chat.apply_sessions(sessions);
                     let panel = match group {
                         TaskGroup::Server(key) if app.servers.iter().any(|s| s.id == key) => {
@@ -165,11 +174,14 @@ impl DesktopApp {
         self.workspace.editors.forget_session(id);
         self.workspace.transfers.forget(id);
         self.workspace.attachments.remove(&id);
+        self.workspace.pictures.forget(id);
+        if deleted_current {
+            self.workspace.pictures.close(cx);
+        }
         self.workspace.drafts.remove(&id);
         self.workspace.anchors.remove(&id);
         self.workspace.pending.remove(&id);
-        self.workspace.prefer_steer.remove(&id);
-        self.workspace.dock.remove(&id);
+        self.workspace.prefer_queue.remove(&id);
         self.workspace.input_usage.remove(&id);
         self.config.ui.pinned.remove(&id);
         self.config.ui.targets.remove(&id);
@@ -178,6 +190,7 @@ impl DesktopApp {
         self.config.ui.chat_models.remove(&id);
         self.config.ui.single_turn.remove(&id);
         self.config.ui.history_limit.remove(&id);
+        self.config.ui.compact_through.remove(&id);
         if self.config.ui.last_chat == Some(id) {
             self.config.ui.last_chat = None;
         }
@@ -242,6 +255,9 @@ impl DesktopApp {
             },
             move |app, result, cx| match result {
                 Ok((sessions, target, messages)) => {
+                    if app.chat.workspace_id != workspace_id {
+                        return;
+                    }
                     app.chat.apply_sessions(sessions);
                     if app.chat.current_session.is_none()
                         || app.chat.current_session == Some(target)
@@ -260,6 +276,9 @@ impl DesktopApp {
 
     pub(crate) fn send_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.connecting() || self.workspace.loading.is_some() {
+            return;
+        }
+        if self.protect_composer(Some(window.window_handle()), None, cx) {
             return;
         }
         let composer = self.composer.read(cx);
@@ -286,15 +305,23 @@ impl DesktopApp {
             return;
         }
         let original = content.clone();
+        let plan = crate::workflow::requests_plan(&original);
         if !self.collect_attachments(&mut content, cx)
-            || (self.composer.read(cx).materials().is_empty()
+            || (!plan
+                && self.composer.read(cx).materials().is_empty()
+                && !self.has_model_input()
                 && !original.is_empty()
                 && (self.local_command(&original, window, cx)
                     || self.schedule_from_chat(&original, window, cx)))
         {
             return;
         }
-        self.send_turn(content, None, window, cx);
+        let intent = if plan {
+            TurnIntent::Plan
+        } else {
+            TurnIntent::Direct
+        };
+        self.dispatch_turn(content, None, None, intent, window, cx);
     }
 
     // A question answer is already a complete user turn. It must not collect
@@ -306,7 +333,7 @@ impl DesktopApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.dispatch_turn(content, answer_to, None, window, cx)
+        self.dispatch_turn(content, answer_to, None, TurnIntent::Direct, window, cx)
     }
 
     pub(crate) fn continue_task(
@@ -326,7 +353,16 @@ impl DesktopApp {
             return;
         }
         let label = self.lang().pick("继续上次任务", "Continue task");
-        self.dispatch_turn(label.into(), None, Some(id), window, cx);
+        self.dispatch_turn(label.into(), None, Some(id), TurnIntent::Direct, window, cx);
+    }
+
+    pub(crate) fn regenerate_text(
+        &mut self,
+        content: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dispatch_turn(content, None, None, TurnIntent::Regenerate, window, cx)
     }
 
     fn dispatch_turn(
@@ -334,10 +370,12 @@ impl DesktopApp {
         content: String,
         answer_to: Option<String>,
         resume: Option<rust_ops_common::ids::MessageId>,
+        intent: TurnIntent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let lang = self.lang();
+        let regenerate = intent == TurnIntent::Regenerate;
         let from_card = answer_to.is_some() || resume.is_some();
         if from_card && content.contains("-----BEGIN ") && content.contains("PRIVATE KEY-----") {
             self.notify_error(lang.pick(
@@ -389,7 +427,10 @@ impl DesktopApp {
             }
             Some(_) => {}
         }
-        if !from_card && self.connect_before_send(cx) {
+        // Inspecting an attachment does not require reconnecting an offline SSH target.
+        let chat_only = regenerate || (!from_card && self.offline_chat_draft());
+        let request_server = self.selected_server.filter(|_| !chat_only);
+        if !from_card && !chat_only && self.connect_before_send(cx) {
             return;
         }
         let single = self
@@ -405,17 +446,21 @@ impl DesktopApp {
             .messages
             .last()
             .is_some_and(|m| m.cancelled || m.error.is_some());
-        let continuation =
-            if interrupted && !database && answer_to.is_none() && (!single || resume.is_some()) {
-                self.workspace.interruptions.continuation(
-                    &self.chat.messages,
-                    self.selected_server,
-                    &content,
-                    resume.is_some(),
-                )
-            } else {
-                None
-            };
+        let continuation = if interrupted
+            && !database
+            && !chat_only
+            && answer_to.is_none()
+            && (!single || resume.is_some())
+        {
+            self.workspace.interruptions.continuation(
+                &self.chat.messages,
+                self.selected_server,
+                &content,
+                resume.is_some(),
+            )
+        } else {
+            None
+        };
         if resume.is_some() && continuation.is_none() {
             self.notify_error(lang.pick(
                 "无法确认原任务目标，请核对后重新发送。",
@@ -423,7 +468,10 @@ impl DesktopApp {
             ));
             return;
         }
-        let verify_only = continuation.as_ref().is_some_and(|c| c.verify_only);
+        let verify_first = continuation.as_ref().is_some_and(|c| c.verify_first);
+        let planning = self.requires_review()
+            || intent == TurnIntent::Plan
+            || continuation.as_ref().is_some_and(|c| c.needs_plan);
         let user_record = match self.chat.stage_user_message(&content) {
             Ok(record) => record,
             Err(error) => {
@@ -432,13 +480,9 @@ impl DesktopApp {
                 return;
             }
         };
-        let request_access = self.selected_server.map(|_| {
-            if verify_only {
-                rust_ops_agent::PermissionMode::ReadOnly
-            } else {
-                self.access()
-            }
-        });
+        // Recovery can require fresh evidence, but it never rewrites the
+        // identity-bound access shown in the composer and saved on this turn.
+        let request_access = request_server.map(|server| self.access_for(Some(server)));
         if let Some(last) = self
             .chat
             .messages
@@ -446,6 +490,27 @@ impl DesktopApp {
             .filter(|m| m.id == user_record.id)
         {
             last.sent_access = request_access;
+        }
+        let previews = if let Some(files) = self
+            .workspace
+            .attachments
+            .get(&user_record.session_id)
+            .filter(|_| !from_card && !regenerate)
+        {
+            self.workspace
+                .pictures
+                .remember(user_record.session_id, user_record.id, files);
+            files.sent_previews()
+        } else {
+            vec![]
+        };
+        if let Some(message) = self
+            .chat
+            .messages
+            .last_mut()
+            .filter(|m| m.id == user_record.id)
+        {
+            message.previews = crate::attachments::sent::snapshot(&previews);
         }
         let store_for_user = self.store.clone();
         let workspace_id = self.chat.workspace_id;
@@ -462,6 +527,13 @@ impl DesktopApp {
                         request_access.map(|a| a.as_wire()),
                     )
                     .map_err(|error| format!("保存用户消息失败：{error}"));
+                if write.is_ok()
+                    && store_for_user
+                        .save_previews(persisted_record.id, &previews)
+                        .is_err()
+                {
+                    log::warn!("无法保存已发送附件的缩略图");
+                }
                 let _ = saved.send(write.is_ok());
                 write?;
                 let sessions = match workspace_id {
@@ -473,7 +545,11 @@ impl DesktopApp {
                 Ok::<Vec<_>, String>(sessions)
             },
             move |app, result, _cx| match result {
-                Ok(sessions) => app.chat.apply_sessions(sessions),
+                Ok(sessions) => {
+                    if app.chat.workspace_id == workspace_id {
+                        app.chat.apply_sessions(sessions)
+                    }
+                }
                 Err(error) => {
                     app.runtime.events().notify(NoticeLevel::Error, error);
                 }
@@ -489,21 +565,13 @@ impl DesktopApp {
             return;
         };
         let mut turns = self.chat.prompt_turns();
-        let limit = if self.config.ui.single_turn.contains(&session_id) {
-            1
-        } else {
-            self.config
-                .ui
-                .history_limit
-                .get(&session_id)
-                .copied()
-                .filter(|n| matches!(n, 4 | 12 | 24))
-                .unwrap_or(crate::chat_state::MAX_PROMPT_MESSAGES)
-        };
-        // Retain the system turn and the newest real messages, including this request.
-        if turns.len() > limit + 1 {
-            turns.drain(1..turns.len() - limit);
+        if !from_card {
+            if let Some(files) = self.workspace.attachments.get(&session_id) {
+                files.attach_to(&mut turns);
+            }
         }
+        let limit = self.trim_history(&mut turns, session_id);
+        self.apply_compaction(&mut turns);
         if interrupted && !database {
             crate::checkpoint::apply_continuation(&mut turns, continuation);
         }
@@ -518,31 +586,47 @@ impl DesktopApp {
             session_id,
             assistant_message_id: message_id,
             turns,
-            server: self
-                .selected_server
-                .map(|server_id| chat_task::ServerBinding {
-                    recovery_enabled: !self.config.ui.disable_recovery_memory,
-                    mailbox: mailbox.clone(),
-                    access: request_access.unwrap_or(rust_ops_agent::PermissionMode::ReadOnly),
-                    gate: self
-                        .workspace
-                        .native
-                        .approvals
-                        .gate(session_id, server_id, message_id),
-                    service: self.server_service.clone(),
-                    server_id,
-                }),
+            server: request_server.map(|server_id| chat_task::ServerBinding {
+                planning,
+                verify_first,
+                rules: self.effective_rules(),
+                inspectors: if from_card {
+                    Default::default()
+                } else {
+                    self.inspection_targets(server_id, cx)
+                },
+                recovery_enabled: !self.config.ui.disable_recovery_memory,
+                mailbox: mailbox.clone(),
+                access: request_access.unwrap_or(rust_ops_agent::PermissionMode::ReadOnly),
+                gate: self
+                    .workspace
+                    .native
+                    .approvals
+                    .gate(session_id, server_id, message_id)
+                    .with_browser(if from_card {
+                        None
+                    } else {
+                        self.browser_access(message_id, window, cx)
+                    }),
+                service: self.server_service.clone(),
+                server_id,
+            }),
         };
         match chat_task::spawn_saved_chat(
             self.runtime.scheduler(),
             self.store.clone(),
             request,
-            self.database_access(),
+            if regenerate {
+                None
+            } else {
+                self.database_access()
+            },
             !self.config.ui.disable_chat_recall,
+            self.run_options(message_id),
             wait,
         ) {
             Ok(task_id) => {
-                if self.selected_server.is_some() {
+                if request_server.is_some() {
                     self.workspace
                         .steering
                         .insert(message_id, (mailbox, self.send_scope()));
@@ -551,7 +635,7 @@ impl DesktopApp {
                     self.workspace
                         .interruptions
                         .targets
-                        .insert(message_id, self.selected_server);
+                        .insert(message_id, request_server);
                 }
                 self.chat.register_reply(task_id, session_id, message_id);
                 // Only a newly accepted turn gets an entrance, never history or the queue.

@@ -4,26 +4,29 @@ mod bubble;
 pub(crate) use bubble::Entrance;
 mod choices;
 mod composer;
+mod delivery;
 mod dock;
 pub(crate) mod evidence;
-mod suggestions;
-mod welcome;
-pub(crate) use dock::Dock;
+mod overview;
 pub(crate) mod pending;
 mod plan;
+mod presentation;
 mod reply;
 mod report;
 mod results;
 mod ruler;
 mod service_delta;
 mod service_preview;
+mod suggestions;
+mod welcome;
 pub(crate) use service_preview::ServicePreview;
 mod services;
 pub(crate) mod steering;
 mod timeline;
 mod turn;
+pub(crate) use dock::bouncing_dots;
 use std::rc::Rc;
-pub(crate) use timeline::dots as activity_dots;
+pub(crate) use timeline::activity;
 
 use chrono::{Local, TimeZone};
 use gpui::prelude::*;
@@ -31,13 +34,12 @@ use gpui::{
     div, list, px, relative, AnyElement, App, ClickEvent, ClipboardItem, Context, FontWeight,
     SharedString,
 };
-use rust_ops_common::events::ServerConnectionState;
 use rust_ops_common::events::{AgentToolStatus, AgentToolStep};
 use rust_ops_common::ids::MessageId;
 use rust_ops_ui::icons::{Icon, IconInk, MotionIcon};
 use rust_ops_ui::markdown_gpui::{markdown_with_paths, OpenPath, PathLinks};
 use rust_ops_ui::theme::{Language, OpsPalette};
-use rust_ops_ui::widgets::{button, ButtonKind};
+use rust_ops_ui::widgets::{button, icon_button, ButtonKind};
 
 use crate::chat_state::ChatMessageView;
 use crate::gpui_app::DesktopApp;
@@ -72,6 +74,7 @@ pub(crate) struct RenderMessage {
     pub error: Option<String>,
     /// Visible agent tool steps.
     pub steps: Rc<Vec<AgentToolStep>>,
+    pub(crate) previews: crate::attachments::sent::Snapshot,
     service_cards:
         Rc<std::collections::HashMap<rust_ops_common::ids::ToolCallId, crate::resources::Snapshot>>,
     history_layout: std::sync::Arc<crate::legacy::cards::Layout>,
@@ -97,7 +100,7 @@ fn visible_steps(message: &ChatMessageView) -> impl Iterator<Item = &AgentToolSt
 fn build_render_message(message: &ChatMessageView) -> RenderMessage {
     let plan = plan::read(&message.steps).map(Rc::new);
     let question = rust_ops_agent::question::Question::from_steps(&message.steps).map(Rc::new);
-    let steps = visible_steps(message).cloned().collect::<Vec<_>>();
+    let mut steps = visible_steps(message).cloned().collect::<Vec<_>>();
     let parts = if matches!(message.role.as_str(), "assistant" | "work_response") {
         let text = question
             .as_ref()
@@ -112,6 +115,7 @@ fn build_render_message(message: &ChatMessageView) -> RenderMessage {
     } else {
         Vec::new()
     };
+    steps.retain(|s| !steering::is_receipt(s));
     RenderMessage {
         id: message.id,
         history_layout: message.history_layout.clone(),
@@ -136,6 +140,7 @@ fn build_render_message(message: &ChatMessageView) -> RenderMessage {
         cancelled: message.cancelled,
         error: message.error.clone(),
         service_cards: Rc::new(steps.iter().filter_map(services::from_step).collect()),
+        previews: message.previews.clone(),
         steps: Rc::new(steps),
     }
 }
@@ -143,6 +148,7 @@ fn build_render_message(message: &ChatMessageView) -> RenderMessage {
 fn differs(cached: &RenderMessage, message: &ChatMessageView) -> bool {
     cached.content.as_ref() != message.content
         || cached.history_layout != message.history_layout
+        || cached.previews != message.previews
         || cached.streaming != message.streaming
         || cached.cancelled != message.cancelled
         || cached.error != message.error
@@ -150,7 +156,22 @@ fn differs(cached: &RenderMessage, message: &ChatMessageView) -> bool {
         || cached.question.as_deref()
             != rust_ops_agent::question::Question::from_steps(&message.steps).as_ref()
         || cached.plan_snapshot.as_deref() != plan::snapshot(&message.steps)
-        || !cached.steps.iter().eq(visible_steps(message))
+        || !cached
+            .steps
+            .iter()
+            .eq(visible_steps(message).filter(|s| !steering::is_receipt(s)))
+        || !cached
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                timeline::Part::Supplement(text) => Some(text),
+                _ => None,
+            })
+            .eq(message
+                .steps
+                .iter()
+                .filter(|s| steering::is_receipt(s))
+                .map(|s| &s.output))
 }
 
 impl DesktopApp {
@@ -298,7 +319,7 @@ impl DesktopApp {
                 .justify_between()
                 .child(
                     div()
-                        .h(px(46.))
+                        .h(px(42.))
                         .border_b_1()
                         .border_color(p.hairline)
                         .flex()
@@ -353,11 +374,14 @@ impl DesktopApp {
 
             let top = self.chat_list.logical_scroll_top();
             let clipped_top = top.item_ix > 0 || top.offset_in_item > px(1.);
-            let clipped_bottom = !self.chat_list.is_scrolled_to_end().unwrap_or_else(|| {
+            let at_end = self.chat_list.is_scrolled_to_end().unwrap_or_else(|| {
                 self.chat_list.max_offset_for_scrollbar().y
                     + self.chat_list.scroll_px_offset_for_scrollbar().y
                     <= px(2.)
             });
+            let max_scroll: f32 = self.chat_list.max_offset_for_scrollbar().y.into();
+            let clipped_bottom =
+                !at_end || (max_scroll > 2. && !self.chat_list.is_following_tail());
             let mut container = div()
                 .relative()
                 .flex_1()
@@ -369,57 +393,7 @@ impl DesktopApp {
                 .when(clipped_bottom, |d| d.child(chat_edge(&p, false)))
                 .when_some(self.turn_ruler(height, cx), |d, r| d.child(r));
             if clipped_bottom {
-                let busy = self.chat.active_in_current();
-                let review = self.pending_approval() && !self.stopping_reply();
-                let question = self.pending_question().is_some();
-                let label = if review {
-                    lang.pick("查看待确认操作", "Review pending action")
-                } else if question {
-                    lang.pick("查看待回答问题", "View question")
-                } else {
-                    lang.pick("回到最新", "Jump to latest")
-                };
-                container = container.child(
-                    div()
-                        .absolute()
-                        .bottom(px(9.))
-                        .left(px(0.))
-                        .w_full()
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .id("scroll-to-bottom")
-                                .occlude()
-                                .aria_label(label)
-                                .tooltip(crate::gpui_chrome::hint(&p, label))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .gap(px(6.))
-                                .h(px(34.))
-                                .min_w(px(34.))
-                                .px(px(if busy { 11. } else { 7. }))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(p.hairline)
-                                .bg(p.content)
-                                .shadow_md()
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(p.surface2))
-                                .text_size(p.text(12.))
-                                .text_color(p.fg_muted)
-                                .motion_icon(Icon::ArrowDown, 16., p.icon())
-                                .when(review || question, |b| {
-                                    b.text_color(p.warning).border_color(p.warning.opacity(0.4))
-                                })
-                                .when(busy || question, |b| b.child(label))
-                                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
-                                    a.follow_output();
-                                    cx.notify()
-                                })),
-                        ),
-                );
+                container = container.child(self.jump_to_latest(&p, lang, cx));
             }
             container.into_any_element()
         };
@@ -441,33 +415,46 @@ impl DesktopApp {
             .when(!self.chat.messages.is_empty(), |el| {
                 el.child(
                     div()
-                        .h(px(46.))
+                        .h(px(42.))
                         .border_b_1()
                         .border_color(p.hairline)
                         .flex_none()
                         .flex()
                         .items_center()
-                        .pl(px(14.))
+                        .pl(px(12.))
                         .pr(px(10.))
-                        .gap(px(6.))
+                        .gap(px(8.))
                         .child(bound_server_pill(self, &p, &lang, cx))
-                        .child(div().flex_1())
-                        .child(self.task_tools(cx)),
+                        .when_some(self.change_shortcut(&p, lang, cx), |bar, action| {
+                            bar.child(action)
+                        })
+                        .child(
+                            icon_button(&p)
+                                .id("overview")
+                                .size(px(28.))
+                                .px(px(0.))
+                                .justify_center()
+                                .rounded(px(6.))
+                                .tooltip(crate::gpui_chrome::hint(
+                                    &p,
+                                    lang.pick("任务总览", "Task overview"),
+                                ))
+                                .motion_icon(Icon::Tasks, 15., p.icon())
+                                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                                    a.show_inspector(crate::gpui_app::AuxTab::Overview, cx)
+                                })),
+                        )
+                        .when(self.model.active_count() > 0, |bar| {
+                            bar.child(self.task_tools(cx))
+                        }),
                 )
             })
-            .child(body)
-            .when(self.chat.messages.is_empty(), |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top(px(10.))
-                        .right(px(12.))
-                        .child(self.task_tools(cx)),
-                )
-            });
+            .child(body);
 
         if !self.chat.messages.is_empty() {
-            column = column.child(self.render_composer(&p, &lang, false, width, window, cx));
+            column = column
+                .when_some(self.queued_bubbles(&p, height, cx), |el, row| el.child(row))
+                .child(self.render_composer(&p, &lang, false, width, window, cx));
         }
         column.into_any_element()
     }
@@ -501,38 +488,32 @@ pub(crate) fn bound_server_pill(
         .and_then(|id| app.servers.iter().find(|s| s.id == id));
     let database = app.bound_database();
     let database_id = database.as_ref().map(|db| db.group_label().0);
-    let (state, color) = match server.and_then(|s| app.server_states.get(&s.id)) {
-        Some(ServerConnectionState::Connected { .. }) => {
-            (lang.pick("已连接", "Connected"), p.success)
-        }
-        Some(ServerConnectionState::Connecting) => (lang.pick("连接中", "Connecting"), p.ai),
-        Some(
-            ServerConnectionState::HostKeyUnknown { .. }
-            | ServerConnectionState::HostKeyChanged { .. },
-        ) => (lang.pick("待确认指纹", "Key pending"), p.warning),
-        Some(ServerConnectionState::Failed { .. }) => (lang.pick("连接失败", "Failed"), p.danger),
-        _ => (lang.pick("未连接", "Offline"), p.fg_subtle),
-    };
-    div()
+    let connection = server.and_then(|s| app.server_states.get(&s.id));
+    let (state, color) = crate::gpui_server_view::connection_status(connection, *lang, p);
+    let target_chip = div()
         .id("bound-server")
-        .min_w(px(0.))
+        .flex_none()
         .flex()
         .items_center()
         .gap(px(6.))
-        .px(px(6.))
-        .py(px(6.))
-        .rounded(px(8.))
+        .h(px(26.))
+        .px(px(8.))
+        .rounded(px(7.))
+        .bg(p.surface2)
+        .border_1()
+        .border_color(p.hairline)
         .cursor_pointer()
-        .hover(move |s| s.bg(p.hover))
-        .text_size(p.text(14.))
+        .hover(move |s| s.bg(p.hover).border_color(p.line))
+        .text_size(p.text(12.5))
         .when_some(database.as_ref(), |row, db| {
             row.tooltip(crate::gpui_chrome::hint(p, &db.chat_label().1))
                 .child(db.badge(p))
                 .child(
                     div()
-                        .max_w(px(190.))
+                        .max_w(px(160.))
                         .truncate()
-                        .text_color(p.fg_muted)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.fg)
                         .child(db.display_name()),
                 )
         })
@@ -541,37 +522,23 @@ pub(crate) fn bound_server_pill(
                 p,
                 &format!("{}@{}:{} · {state}", s.username, s.host, s.port),
             ))
-            .child(Icon::Server.tinted(16., p.fg_muted))
+            .child(crate::gpui_server_view::connection_icon(connection).tinted(14., color))
             .child(
                 div()
-                    .max_w(px(180.))
+                    .max_w(px(160.))
                     .truncate()
-                    .text_color(p.fg_muted)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.fg)
                     .child(s.name.clone()),
             )
-            .when(color != p.fg_subtle, |d| {
-                d.child(div().size(px(5.)).rounded_full().bg(color))
-            })
         })
         .when(server.is_none() && database.is_none(), |row| {
-            row.child(Icon::Chat.tinted(16., p.fg_muted)).child(
+            row.child(Icon::Chat.tinted(13.5, p.fg_muted)).child(
                 div()
                     .text_color(p.fg_muted)
                     .child(lang.pick("普通对话", "Chat")),
             )
         })
-        .child(Icon::Next.symbol(11., p.fg_subtle))
-        .child(
-            div()
-                .min_w(px(0.))
-                .truncate()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(p.text(15.))
-                .child(crate::display::session_title(
-                    *lang,
-                    &app.chat.current_title,
-                )),
-        )
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             if let Some(id) = database_id {
                 if this
@@ -583,7 +550,27 @@ pub(crate) fn bound_server_pill(
             } else {
                 this.open_picker(Picker::Servers, window, cx);
             }
-        }))
+        }));
+    div()
+        .flex_1()
+        .min_w(px(0.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(target_chip)
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(p.text(13.5))
+                .text_color(p.fg)
+                .child(crate::display::session_title(
+                    *lang,
+                    &app.chat.current_title,
+                )),
+        )
         .into_any_element()
 }
 
@@ -616,10 +603,73 @@ fn render_message_item(
         }
         user
     } else {
-        let mut body = view.render().when_some(approval, |d, c| d.child(c));
-        if let Some(plan) = message.plan.as_ref().filter(|_| !message.streaming) {
-            body = body.child(plan::panel(app, owner.clone(), message.id, plan, false));
+        let mut body = div().w_full().min_w(px(0.)).flex().flex_col().gap(px(10.));
+        if let Some(note) = app.thinking_note(message.id) {
+            let id = message.id;
+            let parent = owner.clone();
+            let expanded = app.workspace.work.expanded.contains(&id);
+            body = body.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(
+                        div()
+                            .id(format!("thinking-{id}"))
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .self_start()
+                            .px(px(4.))
+                            .py(px(2.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(p.hover).text_color(p.fg))
+                            .text_size(p.text(12.5))
+                            .text_color(p.fg_muted)
+                            .child(
+                                if expanded { Icon::Down } else { Icon::Next }
+                                    .tinted(12., p.fg_subtle),
+                            )
+                            .child(lang.pick("思考过程", "Thought process"))
+                            .on_click(move |_, _, cx| {
+                                let _ = parent.update(cx, |a, cx| {
+                                    let set = &mut a.workspace.work.expanded;
+                                    if !set.remove(&id) {
+                                        set.insert(id);
+                                    }
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .when(expanded, |d| {
+                        d.child(
+                            div()
+                                .border_l_2()
+                                .border_color(p.hairline)
+                                .pl(px(12.))
+                                .py(px(2.))
+                                .text_size(p.text(12.5))
+                                .line_height(gpui::relative(1.6))
+                                .text_color(p.fg_muted)
+                                .child(note),
+                        )
+                    }),
+            );
         }
+        let reviewing_plan = message.streaming && approval.is_some() && app.pending_plan_review();
+        if let Some(plan) = message.plan.as_ref().filter(|_| !reviewing_plan) {
+            body = body.child(plan::panel(
+                app,
+                owner.clone(),
+                message.id,
+                plan,
+                message.streaming,
+                reduce,
+            ));
+        }
+        body = body.child(view.render().when_some(approval, |d, c| d.child(c)));
         if message.role == "work_databases" {
             body = body.child(view.database_card());
         }
@@ -643,6 +693,7 @@ fn render_message_item(
         body
     };
     let selected = owner.clone();
+    let message_id = message.id;
     let session = app.chat.current_session;
     let payload = message.content.clone();
     let whole = payload.clone();
@@ -674,7 +725,7 @@ fn render_message_item(
                             && !a.settings_open
                             && a.workspace.picker.is_none()
                         {
-                            a.message_menu(text, whole, point, cx);
+                            a.message_menu(message_id, text, whole, point, cx);
                         }
                     });
                 });
@@ -684,7 +735,7 @@ fn render_message_item(
             cx.stop_propagation();
             let chosen = gpui_kit::base::TextSelection::selected_text(w, cx);
             let _ = owner.update(cx, |a, cx| {
-                a.message_menu(chosen, payload.clone(), e.position, cx)
+                a.message_menu(message_id, chosen, payload.clone(), e.position, cx)
             });
         })
         .flex()
@@ -694,13 +745,13 @@ fn render_message_item(
                 .w_full()
                 .max_w(px(app.workspace.reading.outer()))
                 .px(px(app.workspace.reading.inset))
-                .pt(px(if message.error.is_some() { 6. } else { 11. }))
+                .pt(px(if message.error.is_some() { 6. } else { 12. }))
                 .pb(px(if message.error.is_some() {
                     6.
                 } else if message.role == "user" {
-                    11.
+                    10.
                 } else {
-                    24.
+                    20.
                 }))
                 .min_w(px(0.))
                 .overflow_hidden()

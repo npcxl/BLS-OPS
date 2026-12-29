@@ -5,6 +5,9 @@ use rust_ops_ui::theme::OpsPalette;
 use std::{cell::OnceCell, time::Instant};
 
 const END_MS: f32 = 560.;
+pub(super) const MAX_FRACTION: f32 = 0.82;
+pub(super) const PADDING_X: f32 = 15.;
+pub(super) const PADDING_Y: f32 = 9.;
 
 pub(crate) struct Entrance {
     id: MessageId,
@@ -90,13 +93,14 @@ impl Frame {
     }
 
     pub(super) fn decorate(self, element: Div, p: &OpsPalette) -> Div {
-        let (fill, border) = (p.user_bubble, p.user_border);
+        let (fill, border) = (p.surface2, p.hairline);
         element
             .relative()
             .top(px(self.y))
             .opacity(self.alpha)
-            .px(px(16.))
-            .py(px(10.))
+            // The animated rim is painted on the canvas, not a layout border.
+            .px(px(PADDING_X + 1.))
+            .py(px(PADDING_Y + 1.))
             .child(
                 canvas(
                     |_, _, _| (),

@@ -107,8 +107,6 @@ impl FilesState {
     }
 }
 
-const PREVIEW_LIMIT: u64 = rust_ops_ssh::MAX_EDIT_BYTES;
-
 pub(crate) enum FilePreview {
     Loaded(RemoteFileContent),
     TooLarge(RemoteFileEntry),
@@ -262,6 +260,11 @@ impl DesktopApp {
             return;
         }
         let file = mode.reads_file();
+        let limit = if mode == ReadMode::Preview {
+            self.config.ui.terminal_options.preview_limit()
+        } else {
+            rust_ops_ssh::MAX_EDIT_BYTES
+        };
         let Some(target) = self.file_target() else {
             return;
         };
@@ -283,7 +286,7 @@ impl DesktopApp {
             if let Some(large) = files
                 .entries
                 .iter()
-                .find(|entry| Some(&entry.path) == path.as_ref() && entry.size > PREVIEW_LIMIT)
+                .find(|entry| Some(&entry.path) == path.as_ref() && entry.size > limit)
             {
                 files.preview = Some(FilePreview::TooLarge(large.clone()));
                 cx.notify();
@@ -300,7 +303,7 @@ impl DesktopApp {
             tokio::time::timeout(std::time::Duration::from_secs(20), async move {
                 if file {
                     service
-                        .read_file(target.1, path.as_deref().unwrap_or_default(), PREVIEW_LIMIT)
+                        .read_file(target.1, path.as_deref().unwrap_or_default(), limit)
                         .await
                         .map(FileView::File)
                 } else if mode == ReadMode::Locate {
@@ -753,22 +756,29 @@ impl DesktopApp {
             .child(
                 div()
                     .w_full()
+                    .h(px(36.))
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(p.hairline)
                     .flex()
-                    .justify_end()
-                    .py(px(9.))
+                    .items_center()
+                    .justify_between()
                     .px(px(10.))
+                    .child(
+                        div()
+                            .text_size(p.text(11.5))
+                            .text_color(p.fg_subtle)
+                            .child(l.pick("支持拖入文件到此目录", "Drop files here to upload")),
+                    )
                     .child(
                         icon_button(&p)
                             .id("files-upload")
-                            .rounded_full()
-                            .border_1()
-                            .border_color(p.line)
-                            .bg(p.surface1)
-                            .shadow_sm()
-                            .px(px(12.))
-                            .py(px(7.))
-                            .motion_icon(Icon::Upload, 15., p.icon())
-                            .child(l.pick("拖入文件或点击上传", "Drop or upload a file"))
+                            .h(px(26.))
+                            .px(px(9.))
+                            .py(px(0.))
+                            .rounded(px(6.))
+                            .motion_icon(Icon::Upload, 14., p.icon())
+                            .child(l.pick("上传文件", "Upload"))
                             .on_click(cx.listener(|a, _: &ClickEvent, _, cx| a.pick_upload(cx))),
                     ),
             )

@@ -38,6 +38,8 @@ pub enum ExecChunk {
 /// never block input, resize or keepalive on another. The registry below is
 /// only ever held long enough to look a session up.
 pub(crate) struct SshSession {
+    /// Transport identity only. Credentials are never retained in this tuple.
+    pub(crate) endpoint: (String, u16, String, String),
     pub(crate) handle: client::Handle<ClientHandler>,
     /// `None` for non-interactive sessions (monitoring): those never open a
     /// shell channel and run each command on its own exec channel instead.

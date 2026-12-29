@@ -133,7 +133,7 @@ fn migrate(
         let saved: AppConfig = serde_json::from_slice(&std::fs::read(cfg.path())?)?;
         ensure!(
             saved.schema_version <= config.schema_version,
-            "请先更新 BLS-OPS Work"
+            "请先更新 Airlock"
         );
     }
     let pending: Pending = if let Some(Some(json)) = state {

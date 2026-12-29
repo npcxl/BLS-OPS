@@ -14,6 +14,9 @@ use rust_ops_ui::icons::{Icon, MotionIcon};
 use rust_ops_ui::widgets::icon_button;
 
 use crate::gpui_app::DesktopApp;
+use crate::gpui_server_view::connection_status;
+mod session_row;
+use session_row::render_session_row;
 
 const SIDEBAR_ITEM_GAP: f32 = 2.0;
 
@@ -224,13 +227,7 @@ impl DesktopApp {
         let p = self.palette();
         let lang = self.lang();
         let folded = self.config.ui.tasks_collapsed;
-        let has_active = self
-            .chat
-            .sessions
-            .iter()
-            .any(|s| self.chat.active_for(s.id).is_some());
-        let running = has_active && self.workspace.running_only;
-        let sessions = self.task_rows(running && !folded, cx);
+        let sessions = self.task_rows(cx);
         div()
             .relative()
             .w(px(width))
@@ -241,35 +238,6 @@ impl DesktopApp {
             .pr(px(9.))
             .pb(px(crate::gpui_workspace::GUTTER))
             .child(self.sidebar_navigation(cx))
-            .when(has_active && !folded, |d| {
-                d.child(div().flex().items_center().gap(px(3.)).mb(px(8.)).children(
-                    [false, true].into_iter().map(|filter| {
-                        let label = if filter {
-                            lang.pick("运行中", "Running")
-                        } else {
-                            lang.pick("全部", "All")
-                        };
-                        let count = if filter {
-                            self.chat
-                                .sessions
-                                .iter()
-                                .filter(|s| self.chat.active_for(s.id).is_some())
-                                .count()
-                        } else {
-                            self.chat.sessions.len()
-                        };
-                        icon_button(&p)
-                            .id(format!("filter-{filter}"))
-                            .text_size(p.text(12.))
-                            .when(filter == running, |b| b.bg(p.content))
-                            .child(format!("{label}  {count}"))
-                            .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
-                                a.workspace.running_only = filter;
-                                cx.notify()
-                            }))
-                    }),
-                ))
-            })
             .child(
                 div()
                     .id("session-list")
@@ -291,11 +259,7 @@ impl DesktopApp {
                                 .p(px(10.))
                                 .text_size(p.text(12.))
                                 .text_color(p.fg_subtle)
-                                .child(if running {
-                                    lang.pick("暂无运行中的任务", "No tasks running")
-                                } else {
-                                    lang.pick("暂无任务", "No tasks")
-                                }),
+                                .child(lang.pick("暂无对话", "No conversations")),
                         )
                     })
                     .children(sessions),
@@ -304,7 +268,7 @@ impl DesktopApp {
             .child(self.settings_button(cx))
             .into_any_element()
     }
-    fn task_rows(&self, running: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn task_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = self.palette();
         let l = self.lang();
         let ui = &self.config.ui;
@@ -344,9 +308,6 @@ impl DesktopApp {
         let mut pinned = Vec::new();
         let mut groups = std::collections::HashMap::<_, Vec<&ChatSessionRecord>>::new();
         for s in &self.chat.sessions {
-            if running && self.chat.active_for(s.id).is_none() {
-                continue;
-            }
             let server = ui
                 .targets
                 .get(&s.id)
@@ -371,11 +332,12 @@ impl DesktopApp {
             rows.push(
                 div()
                     .flex_none()
-                    .px(px(9.))
-                    .py(px(5.))
-                    .text_size(p.text(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.fg_muted)
+                    .px(px(10.))
+                    .pt(px(4.))
+                    .pb(px(3.))
+                    .text_size(p.text(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.fg_subtle)
                     .child(l.pick("置顶", "Pinned"))
                     .into_any_element(),
             );
@@ -392,22 +354,26 @@ impl DesktopApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .h(px(26.))
+                    .h(px(24.))
                     .flex_none()
-                    .px(px(9.))
-                    .mt(px(if rows.is_empty() { 1. } else { 13. }))
-                    .text_size(p.text(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.fg_muted)
-                    .child(l.pick("任务", "Tasks"))
+                    .px(px(10.))
+                    .mt(px(if rows.is_empty() { 2. } else { 10. }))
+                    .text_size(p.text(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.fg_subtle)
+                    .child(l.pick("对话", "Conversations"))
                     .child(
                         icon_button(&p)
                             .id("task-history")
+                            .size(px(22.))
+                            .px(px(0.))
+                            .justify_center()
+                            .rounded(px(5.))
                             .tooltip(crate::gpui_chrome::hint(
                                 &p,
                                 l.pick("任务历史", "Task history"),
                             ))
-                            .motion_icon(Icon::History, 14., p.icon())
+                            .motion_icon(Icon::History, 13., p.icon())
                             .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
                                 a.execute_command(CommandAction::TaskHistory, w, cx)
                             })),
@@ -434,56 +400,61 @@ impl DesktopApp {
         });
         for (key, entries) in groups {
             let label = group_label(key);
-            let can_fold = !running;
-            let folded = can_fold && self.workspace.folded_groups.contains(&key);
+            let folded = self.workspace.folded_groups.contains(&key);
+            let lead: AnyElement = match key {
+                TaskGroup::Server(id) => {
+                    let state = self.server_states.get(&id);
+                    let (status, color) = connection_status(state, l, &p);
+                    let ink = match state {
+                        None
+                        | Some(
+                            ServerConnectionState::Disconnected
+                            | ServerConnectionState::Connected { .. },
+                        ) => p.fg_muted,
+                        _ => color,
+                    };
+                    let folder = if folded {
+                        Icon::Folder
+                    } else {
+                        Icon::FolderOpen
+                    };
+                    div()
+                        .id(format!("server-folder-{id}"))
+                        .flex_none()
+                        .size(px(16.))
+                        .child(folder.tinted(16., ink))
+                        .tooltip(crate::gpui_chrome::hint(&p, status))
+                        .into_any_element()
+                }
+                TaskGroup::Database(id) => ui
+                    .database_profiles
+                    .iter()
+                    .find(|v| v.group_label().0 == id)
+                    .map(|v| v.badge(&p))
+                    .unwrap_or_else(|| Icon::Disk.tinted(13., p.fg_subtle).into_any_element()),
+                TaskGroup::Local => Icon::Chat.tinted(12.5, p.fg_subtle).into_any_element(),
+            };
             let header = icon_button(&p)
                 .id(format!("task-group-{key:?}"))
-                .px(px(12.))
-                .gap(px(10.))
-                .text_size(p.text(14.))
-                .text_color(p.fg)
+                .h(px(28.))
+                .px(px(8.))
+                .rounded(px(7.))
+                .gap(px(6.))
+                .text_size(p.text(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.fg_muted)
                 .active(move |s| s.bg(p.active))
                 .flex_1()
                 .min_w(px(0.))
+                .child(if folded { Icon::Next } else { Icon::Down }.tinted(11., p.fg_subtle))
                 .child(
                     div()
-                        .relative()
                         .size(px(16.))
                         .flex_none()
-                        .child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .group_hover("server-header", |s| s.invisible())
-                                .child(match key {
-                                    TaskGroup::Database(id) => ui
-                                        .database_profiles
-                                        .iter()
-                                        .find(|v| v.group_label().0 == id)
-                                        .map(|v| v.badge(&p))
-                                        .unwrap_or_else(|| {
-                                            Icon::Disk.tinted(15., p.fg_muted).into_any_element()
-                                        }),
-                                    _ => if folded {
-                                        Icon::Folder
-                                    } else {
-                                        Icon::FolderOpen
-                                    }
-                                    .symbol(16., p.fg_muted)
-                                    .into_any_element(),
-                                }),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .invisible()
-                                .group_hover("server-header", |s| s.visible())
-                                .child(
-                                    if folded { Icon::Next } else { Icon::Down }
-                                        .tinted(14., p.fg_subtle),
-                                ),
-                        ),
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(lead),
                 )
                 .child(
                     div()
@@ -492,32 +463,43 @@ impl DesktopApp {
                         .truncate()
                         .child(label.to_owned()),
                 )
-                .when(can_fold, |b| {
-                    b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if !this.workspace.folded_groups.remove(&key) {
-                            this.workspace.folded_groups.insert(key);
-                        }
-                        cx.notify();
-                    }))
-                });
+                .when(folded, |h| {
+                    h.child(
+                        div()
+                            .flex_none()
+                            .text_size(p.text(11.))
+                            .text_color(p.fg_subtle)
+                            .child(entries.len().to_string()),
+                    )
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if !this.workspace.folded_groups.remove(&key) {
+                        this.workspace.folded_groups.insert(key);
+                    }
+                    cx.notify();
+                }));
             let group = div()
                 .flex()
                 .items_center()
                 .flex_none()
-                .mt(px(3.))
-                .h(px(32.))
+                .mt(px(4.))
+                .h(px(28.))
                 .group("server-header")
                 .child(header)
                 .child(
                     icon_button(&p)
                         .id(format!("group-new-{key:?}"))
+                        .size(px(24.))
+                        .px(px(0.))
+                        .justify_center()
+                        .rounded(px(6.))
                         .invisible()
                         .group_hover("server-header", |s| s.visible())
                         .tooltip(crate::gpui_chrome::hint(
                             &p,
                             l.pick("在此新建对话", "New chat here"),
                         ))
-                        .motion_icon(Icon::Plus, 14., p.icon())
+                        .motion_icon(Icon::Plus, 13., p.icon())
                         .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                             this.create_group_task(key, w, cx);
                         })),
@@ -541,22 +523,22 @@ impl DesktopApp {
             .id("settings-bottom")
             .flex_none()
             .w_full()
-            .h(px(38.))
-            .text_size(p.text(14.))
+            .h(px(34.))
+            .text_size(p.text(13.))
             .mt(px(6.))
-            .rounded(px(5.))
+            .rounded(px(8.))
             .flex()
             .items_center()
-            .px(px(13.))
-            .gap(px(12.))
-            .text_color(p.fg)
+            .px(px(10.))
+            .gap(px(9.))
+            .text_color(p.fg_muted)
             .cursor_pointer()
-            .hover(move |s| s.bg(p.hover))
+            .hover(move |s| s.bg(p.hover).text_color(p.fg))
             .active(move |s| s.bg(p.active))
-            .motion_icon(Icon::Settings, 16., p.icon())
+            .motion_icon(Icon::Settings, 15., p.icon())
             .child(l.pick("设置", "Settings"))
             .when(self.workspace.native.updates.available(), |row| {
-                row.child(div().size(px(7.)).rounded_full().bg(p.danger))
+                row.child(Icon::Download.tinted(14., p.accent))
             })
             .child(div().flex_1())
             .tooltip(crate::gpui_chrome::hint(
@@ -577,179 +559,6 @@ impl DesktopApp {
     }
 }
 
-fn render_session_row(
-    p: &rust_ops_ui::theme::OpsPalette,
-    lang: &rust_ops_ui::theme::Language,
-    app: &DesktopApp,
-    session: &ChatSessionRecord,
-    cx: &mut Context<DesktopApp>,
-) -> AnyElement {
-    let hover = p.hover;
-    let selected =
-        app.workspace.native.page.is_none() && app.chat.current_session == Some(session.id);
-    let title = crate::display::session_title(*lang, &session.title);
-    let session_id = session.id;
-    let menu_open = app.workspace.menu.as_ref().and_then(|m| m.session) == Some(session_id);
-    div()
-        .id(SharedString::from(format!("session-{}", session.id)))
-        .w_full()
-        .flex_none()
-        .relative()
-        .pl(px(13.))
-        .pr(px(4.))
-        .min_h(px(34.))
-        .py(px(4.))
-        .rounded(px(5.))
-        .when(selected, |row| {
-            row.bg(p.active)
-                .child(rust_ops_ui::widgets::selection_bar(p))
-        })
-        .flex()
-        .flex_row()
-        .items_center()
-        .group("chat-row")
-        .when(menu_open && !selected, |row| row.bg(p.hover))
-        .when(app.workspace.menu.is_none(), |row| {
-            row.tooltip(crate::gpui_chrome::hint(p, &session.title))
-        })
-        .on_mouse_down(
-            gpui::MouseButton::Right,
-            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                cx.stop_propagation();
-                this.session_menu(session_id, event.position, cx);
-            }),
-        )
-        .active(move |s| s.bg(p.active))
-        .gap(px(4.))
-        .child(
-            div()
-                .w(px(21.))
-                .flex_none()
-                .when(app.config.ui.pinned.contains(&session_id), |d| {
-                    d.child(Icon::Pin.symbol(14., p.fg_muted))
-                }),
-        )
-        .cursor_pointer()
-        .hover(move |s| {
-            s.bg(if selected {
-                p.fg.opacity(0.095)
-            } else {
-                p.hover
-            })
-        })
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(p.text(14.))
-                .text_color(p.fg)
-                .flex()
-                .flex_col()
-                .child(div().truncate().child(title)),
-        )
-        .when(app.workspace.logs.following(session_id), |row| {
-            row.child(
-                div()
-                    .id(format!("session-live-{session_id}"))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(3.))
-                    .text_size(p.text(11.))
-                    .text_color(p.success)
-                    .px(px(4.))
-                    .py(px(3.))
-                    .rounded_sm()
-                    .hover(move |s| s.bg(hover))
-                    .child(Icon::Pulse.tinted(14., p.success))
-                    .child(lang.pick("日志", "Live"))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.aux_tab = AuxTab::Logs;
-                        this.select_session(session_id, window, cx);
-                        this.show_inspector(AuxTab::Logs, cx);
-                    })),
-            )
-        })
-        .when(
-            app.config
-                .ui
-                .targets
-                .get(&session_id)
-                .is_some_and(|id| app.workspace.native.health.is_reconnecting(*id)),
-            |row| {
-                row.child(
-                    div()
-                        .text_color(p.ai)
-                        .text_size(p.text(11.))
-                        .child(lang.pick("重连中", "Reconnecting")),
-                )
-            },
-        )
-        .when(app.chat.active_for(session_id).is_some(), |row| {
-            if app.workspace.native.approvals.waiting(session_id) {
-                row.child(
-                    div()
-                        .text_color(p.warning)
-                        .text_size(p.text(11.))
-                        .child(lang.pick("待确认", "Review")),
-                )
-            } else {
-                row.child(div().size(px(6.)).rounded_full().bg(p.ai))
-            }
-        })
-        .child(
-            div()
-                .id(SharedString::from(format!("actions-{}", session.id)))
-                .px(px(4.))
-                .rounded_sm()
-                .text_size(p.text(12.))
-                .text_color(p.fg_subtle)
-                .cursor_pointer()
-                .hover(move |s| s.bg(p.hover).text_color(p.fg))
-                .size(px(24.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .aria_label(lang.pick("对话操作", "Chat actions"))
-                .when(!menu_open, |el| {
-                    el.invisible().group_hover("chat-row", |el| el.visible())
-                })
-                .motion_icon(Icon::More, 14., p.icon())
-                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                    cx.stop_propagation();
-                    this.session_menu(session_id, _window.mouse_position(), cx);
-                })),
-        )
-        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-            if event.click_count() == 2 {
-                this.open_picker(crate::gpui_picker::Picker::Rename(session_id), window, cx);
-                return;
-            }
-            this.select_session(session_id, window, cx);
-        }))
-        .into_any_element()
-}
-
-fn server_state_color(
-    app: &DesktopApp,
-    id: rust_ops_common::ids::ServerId,
-    p: &rust_ops_ui::theme::OpsPalette,
-) -> gpui::Rgba {
-    match app.server_states.get(&id) {
-        Some(ServerConnectionState::Connected { .. }) => p.success,
-        Some(ServerConnectionState::Connecting) => p.ai,
-        Some(ServerConnectionState::HostKeyUnknown { .. })
-        | Some(ServerConnectionState::HostKeyChanged { .. })
-        | Some(ServerConnectionState::Failed { .. }) => p.warning,
-        _ => p.fg_subtle,
-    }
-}
-
 pub(crate) fn render_server_row(
     p: &rust_ops_ui::theme::OpsPalette,
     app: &DesktopApp,
@@ -759,6 +568,7 @@ pub(crate) fn render_server_row(
 ) -> AnyElement {
     let selected = app.selected_server == Some(server.id);
     let server_id = server.id;
+    let (_, status_color) = connection_status(app.server_states.get(&server_id), app.lang(), p);
     div()
         .id(SharedString::from(format!("server-{}", server.id)))
         .border_1()
@@ -795,7 +605,7 @@ pub(crate) fn render_server_row(
                         .rounded_full()
                         .border_1()
                         .border_color(p.surface1)
-                        .bg(server_state_color(app, server.id, p)),
+                        .bg(status_color),
                 ),
         )
         .child(

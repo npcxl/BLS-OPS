@@ -1,5 +1,9 @@
 //! Windows keeps one live GPUI window per Work data directory, including
 //! while hidden. Native menu callbacks only enqueue commands for that window.
+mod startup;
+pub(crate) fn silent_launch() -> bool {
+    std::env::args_os().skip(1).any(|v| v == startup::TRAY_FLAG)
+}
 use crate::gpui_app::DesktopApp;
 use anyhow::{Context as _, Result};
 use gpui::{Context, Window};
@@ -26,9 +30,9 @@ impl Instance {
         let name = format!(r"Local\BLS-OPS.Work.{:x}", hash.finalize());
         win::SetLastError(co::ERROR::SUCCESS);
         let event = HEVENT::CreateEvent(None, false, false, Some(&name))
-            .context("创建 Work 窗口事件失败")?;
+            .context("创建 Airlock 窗口事件失败")?;
         if win::GetLastError() == co::ERROR::ALREADY_EXISTS {
-            event.SetEvent().context("唤回 Work 窗口失败")?;
+            event.SetEvent().context("唤回 Airlock 窗口失败")?;
             return Ok(None);
         }
         Ok(Some(Self(event)))
@@ -41,6 +45,7 @@ impl Instance {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Command {
     Show,
+    Notification(crate::gpui_notifications::Destination),
     About,
     Contact(&'static str),
     Exit,
@@ -81,12 +86,28 @@ struct IconMenu {
     quit: MenuItem,
     language: Language,
 }
-const TIP: &str = "BLS-OPS · Work";
+const TIP: &str = "Airlock";
+
+// The taskbar can be dark while the app is light, and vice versa.
+fn taskbar_icon() -> Result<Icon> {
+    let dark = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .and_then(|key| key.get_value::<u32, _>("SystemUsesLightTheme"))
+        .unwrap_or(0)
+        == 0;
+    if dark {
+        if let Ok(icon) = Icon::from_resource(2, None) {
+            return Ok(icon);
+        }
+    }
+    Ok(Icon::from_resource(1, None)?)
+}
+
 impl IconMenu {
     fn create(language: Language, tx: async_channel::Sender<Command>) -> Result<Self> {
         let about = MenuItem::with_id(
             ABOUT,
-            language.pick("关于 BLS-OPS Work", "About BLS-OPS Work"),
+            language.pick("关于 Airlock", "About Airlock"),
             true,
             None,
         );
@@ -94,11 +115,15 @@ impl IconMenu {
         for (key, address) in CONTACTS {
             contact.append(&MenuItem::with_id(key, address, true, None))?;
         }
-        let quit = MenuItem::with_id(QUIT, language.pick("退出", "Quit"), true, None);
+        let quit = MenuItem::with_id(
+            QUIT,
+            language.pick("退出 Airlock", "Quit Airlock"),
+            true,
+            None,
+        );
         let menu = Menu::with_items(&[&about, &contact, &PredefinedMenuItem::separator(), &quit])?;
-        // Resource 1 is shared with the main window (assets/windows.rc).
         let icon = TrayIconBuilder::new()
-            .with_icon(Icon::from_resource(1, None)?)
+            .with_icon(taskbar_icon()?)
             .with_tooltip(TIP)
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
@@ -128,10 +153,9 @@ impl IconMenu {
     }
     fn localize(&mut self, l: Language) {
         if l != self.language {
-            self.about
-                .set_text(l.pick("关于 BLS-OPS Work", "About BLS-OPS Work"));
+            self.about.set_text(l.pick("关于 Airlock", "About Airlock"));
             self.contact.set_text(l.pick("联系我", "Contact me"));
-            self.quit.set_text(l.pick("退出", "Quit"));
+            self.quit.set_text(l.pick("退出 Airlock", "Quit Airlock"));
             self.language = l;
         }
     }
@@ -162,7 +186,7 @@ fn restore(window: &mut Window) {
             co::SW::SHOW
         };
         if let Err(err) = hwnd.ShowWindowAsync(cmd) {
-            log::warn!("恢复 Work 窗口失败 {err}");
+            log::warn!("恢复 Airlock 窗口失败 {err}");
         }
     }
     window.activate_window();
@@ -170,11 +194,23 @@ fn restore(window: &mut Window) {
 }
 
 pub(crate) struct Tray {
+    start: startup::Start,
     instance: Instance,
     menu: Option<IconMenu>,
     tx: async_channel::Sender<Command>,
 }
 
+impl Tray {
+    pub(crate) fn notification_callback(
+        &self,
+        target: crate::gpui_notifications::Destination,
+    ) -> impl Fn() + Send + 'static {
+        let tx = self.tx.clone();
+        move || {
+            let _ = tx.try_send(Command::Notification(target));
+        }
+    }
+}
 impl DesktopApp {
     pub(crate) fn attach_tray(
         &mut self,
@@ -186,7 +222,31 @@ impl DesktopApp {
         let menu = IconMenu::create(self.lang(), tx.clone())
             .map_err(|err| log::warn!("托盘初始化失败 {err}"))
             .ok();
-        self.tray = Some(Tray { instance, menu, tx });
+        let ready = menu
+            .as_ref()
+            .is_some_and(|menu| menu.icon.set_tooltip(Some(TIP)).is_ok());
+        self.tray = Some(Tray {
+            instance,
+            menu,
+            tx,
+            start: Default::default(),
+        });
+        cx.observe_window_appearance(window, |app, _, _| {
+            if let Some(menu) = app.tray.as_ref().and_then(|tray| tray.menu.as_ref()) {
+                if let Ok(icon) = taskbar_icon() {
+                    let _ = menu.icon.set_icon(Some(icon));
+                }
+            }
+        })
+        .detach();
+        self.load_start(cx);
+        if silent_launch() {
+            if ready && native_window(window).is_some() {
+                self.set_work_hidden(true, cx);
+            } else {
+                restore(window)
+            }
+        }
         let weak = cx.weak_entity();
         window
             .spawn(cx, async move |cx| {
@@ -198,6 +258,11 @@ impl DesktopApp {
                                     return;
                                 }
                                 match command {
+                                    Command::Notification(target) => {
+                                        restore(window);
+                                        app.set_work_hidden(false, cx);
+                                        app.open_notice_target(target, window, cx);
+                                    }
                                     Command::Show | Command::About => {
                                         restore(window);
                                         app.set_work_hidden(false, cx);
@@ -232,7 +297,11 @@ impl DesktopApp {
             .detach();
     }
     // Reuse the existing Work heartbeat. No new polling thread or scheduler.
-    pub(crate) fn poll_tray(&mut self) {
+    pub(crate) fn poll_tray(&mut self, scheduled: bool, cx: &mut Context<Self>) {
+        self.update_power(
+            scheduled || self.chat.any_active() || self.model.active_count() > 0,
+            cx,
+        );
         let lang = self.lang();
         if let Some(tray) = &mut self.tray {
             if tray.instance.requested() {
@@ -245,6 +314,9 @@ impl DesktopApp {
     }
 
     pub(crate) fn close_to_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.config.ui.work.exit_on_close {
+            return self.can_close_window(window, cx);
+        }
         // Shell registration can fail while Explorer is restarting. Verify the
         // icon before hiding, otherwise the user could lose the only exit path.
         let ready = self
@@ -270,7 +342,7 @@ impl DesktopApp {
             )),
             &[
                 gpui::PromptButton::Cancel(l.pick("最小化", "Minimize").into()),
-                gpui::PromptButton::Other(l.pick("退出 BLS-OPS", "Quit BLS-OPS").into()),
+                gpui::PromptButton::Other(l.pick("退出 Airlock", "Quit Airlock").into()),
             ],
             cx,
         );

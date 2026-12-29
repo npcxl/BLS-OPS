@@ -3,10 +3,7 @@ use crate::gpui_app::DesktopApp;
 use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context};
 use rust_ops_agent::{PermissionMode, ToolInvocation};
 use rust_ops_common::ids::{MessageId, ToolCallId};
-use rust_ops_common::{
-    events::NoticeLevel,
-    ids::{ServerId, SessionId},
-};
+use rust_ops_common::ids::{ServerId, SessionId};
 use rust_ops_ui::{
     theme::mono_font,
     widgets::{button, ButtonKind},
@@ -14,8 +11,12 @@ use rust_ops_ui::{
 use std::{collections::HashMap, time::Duration};
 use tokio::sync::oneshot;
 
+mod card;
 mod preferences;
+mod review;
 pub(crate) use preferences::AccessPreferences;
+pub(crate) use review::{Applied, FilePreview};
+use review::{Response, Review, Selections};
 struct Request {
     id: ToolCallId,
     expires: std::time::Instant,
@@ -25,7 +26,8 @@ struct Request {
     group: Vec<(ToolCallId, String)>,
     command: String,
     reason: String,
-    reply: oneshot::Sender<bool>,
+    review: Review,
+    reply: oneshot::Sender<Response>,
 }
 impl Request {
     fn live(&self) -> bool {
@@ -53,12 +55,19 @@ fn decision(approve: bool, active: bool, stopping: bool, live: bool) -> Decision
 
 #[derive(Clone)]
 pub struct Gate {
+    pub(crate) browser: Option<crate::browser::Access>,
     tx: async_channel::Sender<Request>,
+    applied: async_channel::Sender<Applied>,
     session: SessionId,
     server: ServerId,
     run: MessageId,
 }
 impl Gate {
+    pub(crate) fn with_browser(mut self, browser: Option<crate::browser::Access>) -> Self {
+        self.browser = browser;
+        self
+    }
+
     pub async fn ask(
         &self,
         id: ToolCallId,
@@ -66,7 +75,6 @@ impl Gate {
         reason: String,
         remaining: Vec<(ToolCallId, ToolInvocation)>,
     ) -> bool {
-        let (reply, receive) = oneshot::channel();
         let command = match invocation {
             ToolInvocation::RunCommand { command, .. } => command.clone(),
             ToolInvocation::UseTool {
@@ -75,6 +83,9 @@ impl Gate {
                 arguments,
                 ..
             } => format!("MCP · {connection} · {tool}\n{arguments}"),
+            ToolInvocation::ReadFile { path } => format!("读取文件 · {path}"),
+            ToolInvocation::Grep { path, query, .. } => format!("搜索文件 · {path} · {query}"),
+            ToolInvocation::ListDir { path } => format!("列出目录 · {path}"),
             _ => return false,
         };
         // Commands containing hidden control characters must be reformulated, never approve a deceptive preview.
@@ -91,7 +102,22 @@ impl Gate {
                 _ => None,
             })
             .collect();
+        self.submit(id, command, reason, group, Review::Command)
+            .await
+            .is_some()
+    }
+
+    async fn submit(
+        &self,
+        id: ToolCallId,
+        command: String,
+        reason: String,
+        group: Vec<(ToolCallId, String)>,
+        review: Review,
+    ) -> Option<Response> {
+        let (reply, receive) = oneshot::channel();
         let request = Request {
+            review,
             group,
             run: self.run,
             id,
@@ -102,13 +128,12 @@ impl Gate {
             reason,
             reply,
         };
-        if self.tx.try_send(request).is_err() {
-            return false;
-        }
-        matches!(
-            tokio::time::timeout(Duration::from_secs(300), receive).await,
-            Ok(Ok(true))
-        )
+        self.tx.try_send(request).ok()?;
+        tokio::time::timeout(Duration::from_secs(300), receive)
+            .await
+            .ok()?
+            .ok()
+            .filter(|answer| answer.accepted)
     }
 }
 // Only simple, read-oriented Git queries against the same explicitly named checkout.
@@ -174,14 +199,28 @@ impl Consent {
 }
 
 pub struct Inbox {
+    edits: HashMap<ToolCallId, Selections>,
     grants: HashMap<(SessionId, ServerId, MessageId), Consent>,
     tx: async_channel::Sender<Request>,
+    applied: async_channel::Sender<Applied>,
     pending: Vec<Request>,
     receipt: Option<(SessionId, ServerId, ToolCallId, Decision)>,
 }
 impl Inbox {
     pub fn new(cx: &mut Context<DesktopApp>) -> Self {
         let (tx, rx) = async_channel::bounded::<Request>(16);
+        let (applied, committed) = async_channel::bounded::<Applied>(16);
+        cx.spawn(async move |weak, cx| {
+            while let Ok(edit) = committed.recv().await {
+                if weak
+                    .update(cx, |a, cx| a.capture_agent_edit(edit, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |weak, cx| {
             while let Ok(request) = rx.recv().await {
                 if weak
@@ -196,23 +235,36 @@ impl Inbox {
                         {
                             return;
                         }
-                        let inbox = &mut app.workspace.native.approvals;
-                        if inbox
-                            .grants
-                            .get_mut(&(request.session, request.server, request.run))
-                            .is_some_and(|grant| grant.take(request.id, &request.command))
+                        // A steer may have arrived between the runner's last
+                        // check and the approval reaching the UI thread.
+                        if matches!(&request.review, Review::Command)
+                            && app
+                                .workspace
+                                .steering
+                                .get(&request.run)
+                                .is_some_and(|(mailbox, _)| mailbox.ready())
                         {
-                            let _ = request.reply.send(true);
                             return;
                         }
-                        inbox.pending.retain(Request::live);
+                        let inbox = &mut app.workspace.native.approvals;
+                        if matches!(&request.review, Review::Command)
+                            && inbox
+                                .grants
+                                .get_mut(&(request.session, request.server, request.run))
+                                .is_some_and(|grant| grant.take(request.id, &request.command))
+                        {
+                            let _ = request.reply.send(Response::approved());
+                            return;
+                        }
+                        inbox.reap();
                         let id = request.id;
+                        let (session, run) = (request.session, request.run);
                         inbox.pending.push(request);
                         cx.spawn(async move |weak, cx| loop {
                             cx.background_executor().timer(Duration::from_secs(1)).await;
                             let active = weak.update(cx, |app, cx| {
                                 let inbox = &mut app.workspace.native.approvals;
-                                inbox.pending.retain(|r| r.live());
+                                inbox.reap();
                                 let pending = inbox.pending.iter().any(|r| r.id == id);
                                 cx.notify();
                                 pending
@@ -222,9 +274,7 @@ impl Inbox {
                             }
                         })
                         .detach();
-                        app.runtime
-                            .events()
-                            .notify(NoticeLevel::Warning, "有一项操作等待确认");
+                        app.notify_review(session, run, id);
                         cx.notify();
                     })
                     .is_err()
@@ -236,19 +286,55 @@ impl Inbox {
         .detach();
         Self {
             tx,
+            applied,
+            edits: Default::default(),
             grants: HashMap::new(),
             pending: vec![],
             receipt: None,
         }
     }
+    pub(crate) fn can_steer(&self, run: MessageId) -> bool {
+        self.pending
+            .iter()
+            .filter(|r| r.run == run && r.live())
+            .all(|r| matches!(r.review, Review::Command))
+    }
+    // Dropping the sender withdraws the proposal; it can never grant consent.
+    pub(crate) fn withdraw_for_update(&mut self, run: MessageId) {
+        self.grants.retain(|(_, _, id), _| *id != run);
+        self.pending
+            .retain(|r| r.run != run || !matches!(r.review, Review::Command));
+        self.reap();
+    }
     pub fn finish(&mut self, run: MessageId) {
         self.grants.retain(|(_, _, m), _| *m != run);
         self.pending.retain(|r| r.run != run);
+        self.reap();
     }
+    // Point the card at a live request only. Navigation cannot decide or renew it.
+    pub(crate) fn focus_request(
+        &mut self,
+        session: SessionId,
+        turn: MessageId,
+        id: ToolCallId,
+    ) -> bool {
+        let Some(index) = self
+            .pending
+            .iter()
+            .position(|r| r.id == id && r.session == session && r.run == turn && r.live())
+        else {
+            return false;
+        };
+        self.pending[..=index].rotate_right(1);
+        true
+    }
+
     pub fn gate(&self, session: SessionId, server: ServerId, run: MessageId) -> Gate {
         Gate {
+            browser: None,
             run,
             tx: self.tx.clone(),
+            applied: self.applied.clone(),
             session,
             server,
         }
@@ -259,6 +345,7 @@ impl Inbox {
     pub fn invalidate(&mut self, id: ServerId) {
         self.grants.retain(|(_, s, _), _| *s != id);
         self.pending.retain(|r| r.server != id);
+        self.reap();
     }
 }
 impl DesktopApp {
@@ -266,6 +353,14 @@ impl DesktopApp {
         self.access_for(self.selected_server)
     }
     pub fn access_label(&self) -> &'static str {
+        if let Some(access) = self.database_access() {
+            return match access {
+                crate::data_tools::db_chat::Access::Off => self.lang().pick("仅对话", "Chat only"),
+                crate::data_tools::db_chat::Access::On(_) => {
+                    self.lang().pick("只读查询", "DB read")
+                }
+            };
+        }
         match self.access() {
             PermissionMode::ReadOnly => self.lang().pick("只读", "Read only"),
             PermissionMode::Ask => self.lang().pick("按需确认", "Ask"),
@@ -291,24 +386,54 @@ impl DesktopApp {
         if let Some(key) = bound {
             self.save_task_access(key.0, key.1, value);
         }
+        if value == PermissionMode::Full && self.requires_review() {
+            self.runtime.events().notify(
+                rust_ops_common::events::NoticeLevel::Info,
+                self.lang().pick(
+                    "已切到完全访问。当前规则要求先审阅计划与写入。",
+                    "Full access selected. Rules still require review of plans and writes.",
+                ),
+            );
+        }
         cx.notify()
     }
     pub(crate) fn render_access(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
+        let l = self.lang();
+        if let Some((session, profile)) = self.chat.current_session.zip(self.bound_database()) {
+            let enabled = matches!(
+                self.database_access(),
+                Some(crate::data_tools::db_chat::Access::On(_))
+            );
+            return div().flex().flex_col()
+                .child(profile.display_name())
+                .child(crate::gpui_management::switch(
+                    &p,
+                    "chat-database-access",
+                    l.pick("只读查询", "Read-only queries"),
+                    l.pick("仅本对话可按需读取已绑定数据库的结构、键类型和统计，不读取业务行或键值。", "This chat may inspect the bound database’s schema, key types and statistics. No row data or key values."),
+                    enabled,
+                ).on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                    a.choose_database_access(session, &profile, !enabled, cx);
+                })))
+                .into_any_element();
+        }
         let mode = self.access();
         let bound = self.chat.current_session.zip(self.selected_server);
         let mut col = div()
             .flex()
             .flex_col()
             .gap(px(9.))
-            .child("当前对话的执行权限");
+            .child(l.pick("当前对话的执行权限", "Access for this chat"));
         if bound.is_none() {
             return col
-                .child("请先在 Work 中选择服务器和对话")
+                .child(l.pick(
+                    "请先选择服务器或数据库对话",
+                    "Select a server or database chat first",
+                ))
                 .into_any_element();
         }
         if self.offline() {
-            let l = self.lang();
             let Some((_, server)) = bound else {
                 return col.into_any_element();
             };
@@ -356,17 +481,34 @@ impl DesktopApp {
                 )
                 .into_any_element();
         }
+        col = col.child(crate::gpui_management::note(&p, l.pick(
+            "三种模式均允许只读检查。发送时打开的当前网页可按需向模型提供脱敏摘要，切换页面后失效。",
+            "All modes allow inspection. The page visible at send time can provide a redacted excerpt to the model on demand. Switching pages ends access.",
+        )));
         for (value, title, help) in [
-            (PermissionMode::ReadOnly, "只读", "仅允许检查，拒绝修改。"),
+            (
+                PermissionMode::ReadOnly,
+                l.pick("只读", "Read only"),
+                l.pick(
+                    "仅允许查看和诊断检查，拒绝一切修改操作。",
+                    "Inspection only. All writes and edits are blocked.",
+                ),
+            ),
             (
                 PermissionMode::Ask,
-                "按需确认",
-                "只读检查直接执行，常规修改可按批确认。",
+                l.pick("按需确认", "Ask before writes"),
+                l.pick(
+                    "查看和诊断直接执行，写入或更改配置前确认。",
+                    "Read-only checks run directly; writes ask before running.",
+                ),
             ),
             (
                 PermissionMode::Full,
-                "完全访问",
-                "常规操作直接执行，高风险或影响不明的操作仍需确认。",
+                l.pick("完全访问", "Full access"),
+                l.pick(
+                    "Git、构建、发布和日常重启直接执行。停止服务、破坏性操作等仍需确认。",
+                    "Runs commands, edits, and deployments automatically; confirms only high-risk actions.",
+                ),
             ),
         ] {
             let selected = value == mode;
@@ -400,6 +542,30 @@ impl DesktopApp {
         if let Some((session, server)) = bound {
             col = col.child(self.server_access_controls(session, server, cx));
         }
+        col = col.child(
+            div()
+                .mt(px(4.))
+                .p(px(10.))
+                .rounded(px(8.))
+                .bg(p.fg.opacity(0.03))
+                .border_1()
+                .border_color(p.hairline)
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .text_size(p.text(11.5))
+                .text_color(p.fg_muted)
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(p.fg)
+                        .child(l.pick("完全访问下的高危保护范围", "High-risk guardrails in Full access")),
+                )
+                .child(l.pick(
+                    "即使处于「完全访问」，遇到停止服务、系统重启、格式化、破坏性删除、修改 SSH/防火墙/系统关键目录、管道执行远端脚本、未知程序、未标注只读的第三方 MCP 写入或自定义规则时，仍会暂停并请求一次确认。",
+                    "Even in Full access, stopping services, destructive deletes/reboots/disk formatting, SSH/firewall/system path changes, piped remote scripts, unrecognized programs, unreviewed third-party MCP writes, and custom Rules still confirm first.",
+                )),
+        );
         col.into_any_element()
     }
     pub(crate) fn pending_approval(&self) -> bool {
@@ -452,6 +618,17 @@ impl DesktopApp {
                 })
         }) && a.chat.current_session.zip(a.selected_server) == Some(key);
         let stopping = a.stopping_reply();
+        let response = if choice == Decision::Declined {
+            Response::default()
+        } else {
+            match a.workspace.native.approvals.response(id, cx) {
+                Ok(value) => value,
+                Err(why) => {
+                    a.notify_error(why);
+                    return;
+                }
+            }
+        };
         let pending = &mut a.workspace.native.approvals.pending;
         if let Some(i) = pending
             .iter()
@@ -472,7 +649,16 @@ impl DesktopApp {
             } else {
                 result
             };
-            if item.reply.send(result == Decision::Approved).is_ok() {
+            a.workspace.native.approvals.edits.remove(&id);
+            if item
+                .reply
+                .send(if result == Decision::Approved {
+                    response
+                } else {
+                    Response::default()
+                })
+                .is_ok()
+            {
                 if matches!(receipt, Decision::Batch | Decision::Git) {
                     let grant = a
                         .workspace
@@ -506,224 +692,6 @@ impl DesktopApp {
         }
         cx.notify()
     }
-
-    pub fn approval_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use gpui::{Animation, AnimationExt, FontWeight};
-        use rust_ops_ui::icons::Icon;
-        if self.stopping_reply() {
-            return None;
-        }
-        let key = self.chat.current_session.zip(self.selected_server)?;
-        let l = self.lang();
-        let p = self.palette();
-        let inbox = &self.workspace.native.approvals;
-        if let Some((session, server, id, receipt)) = inbox
-            .receipt
-            .filter(|(s, v, _, _)| (*s, *v) == key && !self.pending_approval())
-        {
-            let _ = (session, server);
-            let ok = matches!(
-                receipt,
-                Decision::Approved | Decision::Batch | Decision::Git
-            );
-            let color = if ok { p.success } else { p.fg_muted };
-            let note = div()
-                .flex()
-                .w_full()
-                .items_center()
-                .justify_center()
-                .gap(px(6.))
-                .text_size(p.text(12.))
-                .text_color(color)
-                .child(if ok { Icon::Shield } else { Icon::Close }.tinted(14., color))
-                .child(match receipt {
-                    Decision::Batch => l.pick("已允许本组操作", "Batch approved"),
-                    Decision::Git => l.pick(
-                        "本次任务已允许该仓库的 Git 查询",
-                        "Git checks allowed for this run",
-                    ),
-                    Decision::Approved => l.pick("已允许本次操作", "Approved once"),
-                    Decision::Declined => l.pick("已拒绝执行", "Declined"),
-                    Decision::Stale => l.pick("确认请求已失效", "Request no longer active"),
-                });
-            if cx.reduce_motion() {
-                return Some(note.into_any_element());
-            }
-            return Some(
-                note.with_animation(
-                    format!("reviewed-{id}"),
-                    Animation::new(Duration::from_millis(700)),
-                    move |el, t| {
-                        let offset = if ok { (1. - t) * (1. - t) * 15. } else { 0. };
-                        let shake = if ok {
-                            0.
-                        } else {
-                            (t * std::f32::consts::TAU * 3.).sin() * (1. - t) * 5.
-                        };
-                        el.relative()
-                            .top(px(offset))
-                            .left(px(shake))
-                            .opacity(((1. - t) * 2.5).min(1.))
-                    },
-                )
-                .into_any_element(),
-            );
-        }
-        let r = self
-            .workspace
-            .native
-            .approvals
-            .pending
-            .iter()
-            .find(|r| (r.session, r.server) == key && r.live())?;
-        let seconds = r
-            .expires
-            .saturating_duration_since(std::time::Instant::now())
-            .as_secs();
-        let id = r.id;
-        let name = self
-            .servers
-            .iter()
-            .find(|s| s.id == r.server)
-            .map(|s| format!("{} · {}@{}:{}", s.name, s.username, s.host, s.port))?;
-        let mut row = div()
-            .tab_group()
-            .flex()
-            .flex_wrap()
-            .justify_end()
-            .gap(px(6.));
-        let mut actions = vec![
-            (
-                Decision::Declined,
-                l.pick("拒绝执行", "Decline").to_string(),
-            ),
-            (
-                Decision::Approved,
-                l.pick("允许本次", "Allow once").to_string(),
-            ),
-        ];
-        let mut preview = r.command.clone();
-        if !r.group.is_empty() {
-            let n = r.group.len() + 1;
-            preview = format!("1. {preview}");
-            for (i, (_, cmd)) in r.group.iter().enumerate() {
-                preview.push_str(&format!("\n{}. {}", i + 2, cmd));
-            }
-            actions.push((
-                Decision::Batch,
-                format!(
-                    "{} {n} {}",
-                    l.pick("全部允许", "Allow all"),
-                    l.pick("项", "actions")
-                ),
-            ));
-        }
-        if git_checkout(&r.command).is_some() {
-            actions.push((
-                Decision::Git,
-                l.pick("本任务允许该仓库 Git 查询", "Allow repo checks this run")
-                    .to_string(),
-            ));
-        }
-        let count = actions.len();
-        for (pos, (choice, label)) in actions.into_iter().enumerate() {
-            let ok = choice == Decision::Approved;
-            row = row.child(
-                button(
-                    &p,
-                    if ok {
-                        ButtonKind::Primary
-                    } else {
-                        ButtonKind::Ghost
-                    },
-                )
-                .id(format!("{id}-{pos}"))
-                .tab_index(pos as isize)
-                .border_1()
-                .border_color(p.content.opacity(0.))
-                .focus(|s| s.border_color(p.warning))
-                .on_key_down(cx.listener(move |a, e: &gpui::KeyDownEvent, w, cx| {
-                    if !a.decision_keys_enabled() || e.keystroke.modifiers.modified() {
-                        return;
-                    }
-                    match e.keystroke.key.as_str() {
-                        "left" if pos > 0 => w.focus_prev(cx),
-                        "right" if pos + 1 < count => w.focus_next(cx),
-                        "escape" => a.focus_composer(w, cx),
-                        "enter" if !e.is_held => a.decide_once(key, id, choice, w, cx),
-                        _ => return,
-                    }
-                    cx.stop_propagation();
-                }))
-                .child(label)
-                .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
-                    a.decide_once(key, id, choice, w, cx);
-                })),
-            );
-        }
-        let header = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .text_size(p.text(12.))
-            .child(Icon::Shield.tinted(15., p.warning))
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.fg)
-                    .child(l.pick("等待你的确认", "Approval required")),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .truncate()
-                    .text_color(p.fg_muted)
-                    .child(name),
-            )
-            .child(div().flex_none().text_color(p.fg_subtle).child(format!(
-                "{} {}:{:02}",
-                l.pick("剩余", "Left"),
-                seconds / 60,
-                seconds % 60
-            )));
-        let card = div()
-            .w_full()
-            .max_w(px(self.workspace.reading.max))
-            .rounded(px(13.))
-            .border_1()
-            .border_color(p.warning.opacity(0.37))
-            .bg(p.content)
-            .flex()
-            .flex_col()
-            .gap(px(9.))
-            .p(px(13.))
-            .text_size(p.text(13.))
-            .child(header)
-            .child(div().text_color(p.fg_muted).child(r.reason.clone()))
-            .child(
-                div()
-                    .id(format!("approval-{id}"))
-                    .max_h(px(120.))
-                    .overflow_scroll()
-                    .p(px(9.))
-                    .rounded_md()
-                    .bg(p.hover)
-                    .font(mono_font())
-                    .child(rust_ops_common::redact::redact_str(&preview)),
-            )
-            .child(row);
-        Some(
-            div()
-                .flex()
-                .w_full()
-                .justify_center()
-                .flex_none()
-                .min_w(px(0.))
-                .child(card)
-                .into_any_element(),
-        )
-    }
 }
 
 #[cfg(test)]
@@ -744,10 +712,43 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn a_steer_retires_only_the_matching_command_and_never_approves_it() {
+        let (tx, rx) = async_channel::bounded(1);
+        let mut inbox = Inbox {
+            tx,
+            applied: async_channel::bounded(1).0,
+            edits: Default::default(),
+            grants: Default::default(),
+            pending: vec![],
+            receipt: None,
+        };
+        let run = MessageId::new();
+        let gate = inbox.gate(SessionId::new(), ServerId::new(), run);
+        let cmd = ToolInvocation::RunCommand {
+            command: "systemctl stop site".into(),
+            timeout_seconds: 30,
+        };
+        let steer = async {
+            inbox.pending.push(rx.recv().await.unwrap());
+            assert!(inbox.can_steer(run));
+            inbox.withdraw_for_update(MessageId::new());
+            assert!(inbox.waiting(gate.session));
+            inbox.withdraw_for_update(run);
+            assert!(!inbox.waiting(gate.session));
+        };
+        let (approved, _) = tokio::join!(
+            gate.ask(ToolCallId::new(), &cmd, String::new(), vec![]),
+            steer
+        );
+        assert!(!approved);
+    }
+    #[tokio::test]
     async fn approval_is_scoped_and_consumed() {
         let (tx, rx) = async_channel::bounded(1);
         let gate = Gate {
+            browser: None,
             tx,
+            applied: async_channel::bounded(1).0,
             run: MessageId::new(),
             server: ServerId::new(),
             session: SessionId::new(),
@@ -760,7 +761,7 @@ mod tests {
             let r = rx.recv().await.unwrap();
             assert_eq!(r.session, gate.session);
             assert_eq!(r.server, gate.server);
-            r.reply.send(true).unwrap()
+            r.reply.send(Response::approved()).unwrap()
         };
         let (accepted, _) = tokio::join!(
             gate.ask(ToolCallId::new(), &call, String::new(), vec![]),

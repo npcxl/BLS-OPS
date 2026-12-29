@@ -156,6 +156,7 @@ impl DesktopApp {
             "{}: ",
             lang.pick("保存模型提供商失败", "Failed to save provider")
         );
+        let wrote_secret = !trimmed_key.is_empty();
         let saved_notice = lang
             .pick("模型提供商已保存", "Model provider saved")
             .to_owned();
@@ -163,6 +164,8 @@ impl DesktopApp {
             cx,
             async move {
                 if !trimmed_key.is_empty() {
+                    let trimmed_key =
+                        crate::opskey::form_secret(trimmed_key).map_err(|e| e.to_string())?;
                     secrets::save_secret(&account, &trimmed_key)
                         .map_err(|error| format!("{key_error_prefix}{error}"))?;
                 }
@@ -192,6 +195,9 @@ impl DesktopApp {
                 Ok((saved, providers, default_provider)) => {
                     app.editing_provider = None;
                     app.provider_error = None;
+                    if wrote_secret {
+                        app.opskey_notice("模型 API Key", "Model API key");
+                    }
                     app.provider_notice = Some(saved_notice.clone());
                     app.providers = providers;
                     app.default_provider = default_provider;
@@ -391,12 +397,14 @@ impl DesktopApp {
         );
         let model = model.trim().to_owned();
         let plain_key = plain_key.trim().to_owned();
+        self.remember_form_value(&plain_key, rust_ops_common::opskey::Kind::Token, cx);
         let result = self.runtime.scheduler().spawn(
             lang.pick("测试模型连接", "Test model connection")
                 .to_owned(),
             move |ctx| async move {
                 let api_key = if !plain_key.is_empty() {
-                    plain_key
+                    tokio::task::spawn_blocking(move || crate::opskey::form_secret(plain_key))
+                        .await??
                 } else {
                     let account =
                         saved_account.ok_or_else(|| anyhow::anyhow!("请先配置 API Key"))?;

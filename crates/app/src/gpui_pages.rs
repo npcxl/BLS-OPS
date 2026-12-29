@@ -177,8 +177,8 @@ impl DesktopApp {
                                 (
                                     l.pick("查询权限", "Access"),
                                     l.pick(
-                                        "可在 SQL 面板开启只读查询",
-                                        "Enable read-only queries in SQL",
+                                        "可在输入框的权限菜单选择「只读查询」",
+                                        "Select read-only queries in the composer access menu",
                                     )
                                     .to_owned(),
                                 ),

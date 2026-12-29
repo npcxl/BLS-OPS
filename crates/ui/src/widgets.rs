@@ -1,4 +1,4 @@
-//! Small GPUI widget helpers sharing the Rust-OPS spacing, color and button
+//! Small GPUI widget helpers sharing the Airlock spacing, color and button
 //! conventions.
 
 use gpui::prelude::*;

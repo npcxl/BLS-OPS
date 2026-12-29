@@ -14,6 +14,12 @@ use SettingsTab::*;
 impl SettingsTab {
     pub(crate) fn label(self, l: Language) -> &'static str {
         match self {
+            Skills => l.pick("技能", "Skills"),
+            Workflow => l.pick("策略与用量", "Agent & usage"),
+            TerminalFiles => l.pick("终端与远程文件", "Terminal & files"),
+            Rules => l.pick("命令与路径规则", "Command & path rules"),
+            Network => l.pick("网络与代理", "Network & proxy"),
+            OpsKey => "OPSKey",
             Git => l.pick("Git 密钥", "Git credentials"),
             Shortcuts => l.pick("快捷键", "Shortcuts"),
             Memory => l.pick("已保存的记忆", "Saved memories"),
@@ -23,7 +29,7 @@ impl SettingsTab {
             Access => l.pick("执行权限", "Execution permissions"),
             External => l.pick("外部工具", "External tools"),
             Scope => l.pick("应用范围", "Scope"),
-            DataDeletion => l.pick("数据删除", "Delete data"),
+            DataDeletion => l.pick("数据删除与诊断", "Delete data & diagnostics"),
             Recovery => l.pick("恢复与备份", "Recovery & backups"),
             Model => l.pick("模型与供应商", "Models & providers"),
             Conversation => l.pick("对话与上下文", "Chat & context"),
@@ -36,6 +42,11 @@ impl SettingsTab {
     }
     pub(crate) fn icon(self) -> Icon {
         match self {
+            TerminalFiles => Icon::Terminal,
+            Workflow | Skills => Icon::Tasks,
+            Network => Icon::Network,
+            Rules => Icon::Shield,
+            OpsKey => Icon::Lock,
             Git => Icon::Git,
             Shortcuts => Icon::Terminal,
             Memory => Icon::Memory,
@@ -130,9 +141,14 @@ impl DesktopApp {
             return;
         }
         if tab != self.settings_tab {
+            self.workspace.native.opskey.reset(cx);
             self.deletion = Default::default();
         }
+        self.workspace.work.binding = None;
         self.settings_tab = tab;
+        if matches!(tab, Rules | Workflow | Network | Skills) {
+            self.load_work_fields(cx);
+        }
         if tab == Notifications {
             self.workspace.notices.mark_read();
         }
@@ -140,7 +156,8 @@ impl DesktopApp {
         if tab == Memory {
             self.load_memories(cx);
         }
-        if tab == Connections || tab == Market || tab == External || tab == Access {
+        if tab == OpsKey || tab == Connections || tab == Market || tab == External || tab == Access
+        {
             self.load_connections(cx);
         }
         cx.notify();
@@ -208,6 +225,7 @@ impl DesktopApp {
                         }))
                 });
                 base.children(context)
+                    .child(self.work_send_option(cx))
                     .child(preference!(hide_suggestions,
                         l.pick("首页快捷提问", "Welcome suggestions"),
                         l.pick("在输入框下显示常用任务。", "Show common tasks below the composer.")))
@@ -255,6 +273,9 @@ impl DesktopApp {
                 .child(div().flex().child(button(&p,ButtonKind::Secondary).id("connections-link").child(l.pick("查看本地连接","View local connections"))
                     .on_click(cx.listener(|this,_:&ClickEvent,_,cx|this.select_management_tab(Connections,cx)))))
                 ,
+            TerminalFiles=>self.terminal_settings(cx),
+            Workflow|Network|Rules|Skills=>self.workflow_page(tab,cx),
+            OpsKey=>self.opskey_page(cx),
             Git=>base.child(self.git_settings(cx)),
             Scope => base
                 .child(meta_line(&p,

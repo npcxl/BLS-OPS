@@ -113,11 +113,24 @@ fn preview_width(content: f32, scale: f32) -> Option<f32> {
     (content >= 804. * scale).then(|| (content * 0.36).clamp(300. * scale, 430. * scale))
 }
 
+type ScheduleInput = (i64, i64, Option<(String, i64)>);
 impl Jobs {
-    pub(super) fn timing(&self, l: Language, cx: &Context<DesktopApp>) -> Result<(i64, i64)> {
+    pub(super) fn timing(&self, l: Language, cx: &Context<DesktopApp>) -> Result<ScheduleInput> {
+        if self.cron_mode && !self.publish {
+            let rule = self
+                .every
+                .read(cx)
+                .text()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let next = job_store::cron::next(&rule, Utc::now().timestamp())?;
+            return Ok((0, 0, Some((rule, next))));
+        }
         Ok((
             parse_minutes(&self.delay.read(cx).text(), l)?,
             parse_minutes(&self.every.read(cx).text(), l)?,
+            None,
         ))
     }
 
@@ -277,6 +290,7 @@ impl DesktopApp {
                         j.review = None;
                         j.error = None;
                         if publish {
+                            j.cron_mode = false;
                             if j.name.read(cx).text() == "服务器巡检" {
                                 j.name.update(cx, |i, cx| i.set_text("定时文件发布", w, cx));
                             }
@@ -323,9 +337,12 @@ impl DesktopApp {
         let l = self.lang();
         let j = &self.workspace.native.jobs;
         let every = parse_minutes(&j.every.read(cx).text(), l).ok();
-        let mut timing = card(&p)
-            .child(heading(&p, Icon::Clock, l.pick("执行时间", "Schedule")))
-            .child(
+        let mut timing = card(&p).child(heading(&p, Icon::Clock, l.pick("执行时间", "Schedule")));
+        if j.cron_mode && !j.publish {
+            timing=timing.child(field(&p,l.pick("Cron 表达式","Cron expression"), &j.every,""))
+                .child(caption(&p).child(l.pick("本地时间 · 分 时 日 月 周（周日 0 或 7） · 0 9 * * 1-5 表示工作日 09:00","Local time · minute hour day month weekday · 0 9 * * 1-5 runs weekdays at 09:00")));
+        } else {
+            timing = timing.child(
                 row()
                     .w_full()
                     .gap(px(14.))
@@ -345,6 +362,7 @@ impl DesktopApp {
                         ))
                     }),
             );
+        }
         if j.publish {
             timing = timing.child(caption(&p).child(l.pick(
                 "仅替换一次。源文件或目标文件版本变化时停止发布。",
@@ -364,6 +382,7 @@ impl DesktopApp {
                         })
                         .child(interval(minutes, l))
                         .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                            a.workspace.native.jobs.cron_mode = false;
                             a.workspace
                                 .native
                                 .jobs
@@ -372,6 +391,22 @@ impl DesktopApp {
                         })),
                 );
             }
+            options = options.child(
+                button(&p, ButtonKind::Ghost)
+                    .id("job-cron")
+                    .when(j.cron_mode, |v| v.bg(p.accent_soft).text_color(p.accent))
+                    .child("Cron")
+                    .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                        let j = &mut a.workspace.native.jobs;
+                        if !j.cron_mode {
+                            j.cron_mode = true;
+                            j.every
+                                .update(cx, |field, cx| field.set_text("0 9 * * 1-5", w, cx));
+                        }
+                        w.focus(&j.every.read(cx).focus_handle_clone(), cx);
+                        cx.notify();
+                    })),
+            );
             timing = timing.child(options);
         }
         timing
@@ -405,7 +440,7 @@ impl DesktopApp {
             .rounded(px(8.))
             .px(px(15.))
             .py(px(14.));
-        let (delay, every) = match j.timing(l, cx) {
+        let (delay, every, cron) = match j.timing(l, cx) {
             Ok(t) => t,
             Err(e) => {
                 return block
@@ -418,13 +453,19 @@ impl DesktopApp {
             }
         };
         let now = Local::now();
-        let when = now + chrono::Duration::minutes(delay);
+        let when = cron
+            .as_ref()
+            .and_then(|(_, ts)| chrono::DateTime::from_timestamp(*ts, 0))
+            .map(|x| x.with_timezone(&Local))
+            .unwrap_or_else(|| now + chrono::Duration::minutes(delay));
         let date = match (when.date_naive() - now.date_naive()).num_days() {
             0 => l.pick("今天", "Today").to_string(),
             1 => l.pick("明天", "Tomorrow").to_string(),
             _ => when.format("%Y-%m-%d").to_string(),
         };
-        let start = if delay == 0 {
+        let start = if let Some((rule, _)) = &cron {
+            format!("{} · {rule}", l.pick("本地时间", "Local time"))
+        } else if delay == 0 {
             l.pick("保存后立即执行", "Runs immediately after saving")
                 .to_string()
         } else if l == Language::Zh {
@@ -444,7 +485,11 @@ impl DesktopApp {
                             .text_size(p.text(12.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.accent)
-                            .child(interval(every, l)),
+                            .child(if cron.is_some() {
+                                "Cron".to_string()
+                            } else {
+                                interval(every, l)
+                            }),
                     ),
             )
             .child(

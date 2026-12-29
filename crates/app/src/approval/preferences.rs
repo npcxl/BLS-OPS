@@ -63,7 +63,7 @@ impl AccessPreferences {
     }
 }
 impl DesktopApp {
-    fn access_identity(&self, id: ServerId) -> Option<String> {
+    pub(crate) fn access_identity(&self, id: ServerId) -> Option<String> {
         identity(
             self.servers.iter().find(|s| s.id == id)?,
             self.server_states.get(&id)?,

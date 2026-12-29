@@ -22,8 +22,18 @@ use std::{
     time::Duration,
 };
 
+mod channel;
+mod diagnostics;
+
 const FEED: &str =
+    "https://raw.githubusercontent.com/npcxl/BLS-OPS/win-work-updates/airlock-windows.json";
+const LEGACY_FEED: &str =
     "https://raw.githubusercontent.com/npcxl/BLS-OPS/win-work-updates/windows-work.json";
+// Keep the existing feed for installed clients. Never accept a URL from a manifest.
+const NATIVE_CHANNELS: [(&str, &str); 2] = [
+    ("bls-ops-windows-work", "win-work-v"),
+    ("airlock-windows", "airlock-win-v"),
+];
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,11 +74,18 @@ fn read_signed(body: &[u8], key: &PublicKey) -> Result<Package> {
     Ok(serde_json::from_slice(&payload)?)
 }
 impl Package {
+    fn tag_prefix(&self) -> Result<&'static str> {
+        NATIVE_CHANNELS
+            .iter()
+            .find_map(|&(product, tag)| (product == self.product).then_some(tag))
+            .context("与当前版本不兼容")
+    }
     fn validate(&self) -> Result<Version> {
-        ensure!(
-            self.product == "bls-ops-windows-work" && self.arch == std::env::consts::ARCH,
-            "与当前版本不兼容"
-        );
+        self.validate_for(false)
+    }
+    fn validate_for(&self, preview: bool) -> Result<Version> {
+        self.tag_prefix()?;
+        ensure!(self.arch == std::env::consts::ARCH, "与当前版本不兼容");
         ensure!(
             (1..=MAX_BYTES).contains(&self.size)
                 && self.sha256.len() == 64
@@ -76,7 +93,10 @@ impl Package {
             "安装包信息无效"
         );
         let v = Version::parse(&self.version)?;
-        ensure!(v.pre.is_empty() && v.build.is_empty(), "仅支持正式发布版本");
+        ensure!(
+            (preview || v.pre.is_empty()) && v.build.is_empty(),
+            "更新版本与所选渠道不符"
+        );
         Ok(v)
     }
     fn checked(self) -> Result<Option<Self>> {
@@ -84,17 +104,15 @@ impl Package {
         Ok((v > Version::parse(env!("CARGO_PKG_VERSION"))?).then_some(self))
     }
     fn file(&self) -> String {
-        format!(
-            "bls-ops-windows-work-{}-{}-setup.exe",
-            self.version, self.arch
-        )
+        format!("{}-{}-{}-setup.exe", self.product, self.version, self.arch)
     }
-    fn url(&self) -> String {
-        format!(
-            "https://github.com/npcxl/BLS-OPS/releases/download/win-work-v{}/{}",
+    fn url(&self) -> Result<String> {
+        Ok(format!(
+            "https://github.com/npcxl/BLS-OPS/releases/download/{}{}/{}",
+            self.tag_prefix()?,
             self.version,
             self.file()
-        )
+        ))
     }
     fn verify(&self, data: &[u8]) -> Result<()> {
         ensure!(
@@ -123,7 +141,7 @@ fn allowed(url: &url::Url) -> bool {
 }
 async fn fetch(url: &str, limit: usize, progress: Option<&AtomicUsize>) -> Result<Vec<u8>> {
     ensure!(allowed(&url::Url::parse(url)?), "无效的更新地址");
-    let client = reqwest::Client::builder()
+    let client = rust_ops_common::network::apply(reqwest::Client::builder())
         .https_only(true)
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() < 5 && allowed(attempt.url()) {
@@ -144,9 +162,19 @@ async fn fetch(url: &str, limit: usize, progress: Option<&AtomicUsize>) -> Resul
         .send()
         .await
         .map_err(|_| anyhow!("无法访问更新服务"))?;
+    // A missing new feed is expected until the first bridge release. Never
+    // retry with older metadata on a signature, integrity or transport error.
+    if url == FEED && response.status() == reqwest::StatusCode::NOT_FOUND {
+        ensure!(allowed(&url::Url::parse(LEGACY_FEED)?), "无效的更新地址");
+        response = client
+            .get(LEGACY_FEED)
+            .send()
+            .await
+            .map_err(|_| anyhow!("无法访问更新服务"))?;
+    }
     ensure!(
         response.status() == reqwest::StatusCode::OK,
-        "未找到 Windows Work 更新清单或安装包"
+        "未找到 Airlock Windows 更新清单或安装包"
     );
     ensure!(
         response.content_length().unwrap_or(0) <= limit as u64,
@@ -170,6 +198,7 @@ pub(crate) struct Updates {
     package: Option<Package>,
     ready: Option<PathBuf>,
     progress: Option<Arc<AtomicUsize>>,
+    preview_note: Option<&'static str>,
 }
 impl Updates {
     pub(crate) fn available(&self) -> bool {
@@ -220,7 +249,7 @@ async fn prepare(pkg: Package, counter: Arc<AtomicUsize>) -> Result<PathBuf> {
     if ready {
         return Ok(path);
     }
-    let bytes = fetch(&pkg.url(), pkg.size, Some(&counter)).await?;
+    let bytes = fetch(&pkg.url()?, pkg.size, Some(&counter)).await?;
     tokio::task::spawn_blocking(move || -> Result<_> {
         pkg.verify(&bytes)?;
         let temp = path.with_extension(format!("{}.part", uuid::Uuid::new_v4()));
@@ -302,10 +331,9 @@ impl DesktopApp {
         state.busy = true;
         state.status = Some(l.pick("正在检查更新…", "Checking…"));
         cx.notify();
-        let task = rt.spawn(async {
-            let bytes = fetch(FEED, 128 * 1024, None).await?;
-            verify_manifest(&bytes)
-        });
+        let preview = self.config.ui.work.preview;
+        state.preview_note = None;
+        let task = rt.spawn(channel::check(preview, l));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ =
@@ -313,13 +341,14 @@ impl DesktopApp {
                     let state = &mut a.workspace.native.updates;
                     state.busy = false;
                     match result {
-                        Ok(Ok(Some(pkg))) => {
-                            state.package = Some(pkg);
-                            a.download_work_update(cx);
-                        }
-                        Ok(Ok(None)) => {
-                            state.package = None;
-                            state.status = Some(l.pick("已是最新版本", "Up to date"));
+                        Ok(Ok((package, note))) => {
+                            state.preview_note = note;
+                            state.package = package;
+                            if state.package.is_some() {
+                                a.download_work_update(cx);
+                            } else {
+                                state.status = Some(l.pick("已是最新版本", "Up to date"));
+                            }
                         }
                         _ => state.status = Some(l.pick(
                             "未能获取有效的签名清单，请检查网络后重试。",
@@ -401,6 +430,7 @@ impl DesktopApp {
             || self.workspace.native.jobs.blocks_update()
             || self.workspace.native.data.sql_busy_for_deletion()
             || self.workspace.editors.has_drafts(None, None)
+            || self.workspace.native.opskey.busy
             || self.server_busy
             || self.deletion.busy
             || self.workspace.loading.is_some()
@@ -478,6 +508,10 @@ impl DesktopApp {
             .items_start()
             .w_full()
             .gap(px(10.))
+            .child(self.channel_controls(cx))
+            .when_some(s.preview_note, |el, note| {
+                el.child(crate::gpui_management::note(&p, note))
+            })
             .when_some(s.status, |el, status| el.child(status));
         if let Some(pkg) = &s.package {
             ui = ui
@@ -577,7 +611,21 @@ mod tests {
         assert!(pkg.clone().checked().unwrap().is_none());
         pkg.version = "1.2.3-dev.1".into();
         assert!(pkg.checked().is_err());
-        assert_eq!(sample().url(), format!("https://github.com/npcxl/BLS-OPS/releases/download/win-work-v1.2.3/bls-ops-windows-work-1.2.3-{}-setup.exe",std::env::consts::ARCH));
+        assert_eq!(sample().url().unwrap(), format!("https://github.com/npcxl/BLS-OPS/releases/download/win-work-v1.2.3/bls-ops-windows-work-1.2.3-{}-setup.exe",std::env::consts::ARCH));
+    }
+
+    #[test]
+    fn airlock_uses_its_own_tag_and_installer() {
+        let mut pkg = sample();
+        pkg.product = "airlock-windows".into();
+        pkg.validate().unwrap();
+        assert_eq!(
+            pkg.url().unwrap(),
+            format!(
+                "https://github.com/npcxl/BLS-OPS/releases/download/airlock-win-v1.2.3/airlock-windows-1.2.3-{}-setup.exe",
+                std::env::consts::ARCH
+            )
+        );
     }
 
     fn check_artifacts(dir: PathBuf, key: PublicKey) {

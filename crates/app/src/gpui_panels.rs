@@ -7,7 +7,7 @@ use gpui::{div, px, AnyElement, ClickEvent, Context, FontWeight, SharedString};
 use rust_ops_common::events::NoticeLevel;
 use rust_ops_ui::icons::{Icon, MotionIcon};
 use rust_ops_ui::theme::{mono_font, Language, OpsPalette};
-use rust_ops_ui::widgets::{badge, button, caption, dot, h_line, progress_bar, ButtonKind};
+use rust_ops_ui::widgets::{badge, button, caption, h_line, progress_bar, ButtonKind};
 
 use crate::gpui_app::{AuxTab, DesktopApp};
 use crate::model::{TaskStatus, TaskView};
@@ -36,6 +36,7 @@ impl DesktopApp {
             AuxTab::Files => self.render_files(width, cx),
             AuxTab::Output => self.render_output(cx),
             AuxTab::Access => self.render_access(cx),
+            AuxTab::Overview => self.overview(cx),
             AuxTab::Tasks => self.render_tasks_tab(&p, &lang, cx).into_any_element(),
             AuxTab::Server => self.render_server_tab(&p, &lang, cx),
             AuxTab::System => self.render_system_tab(&p, &lang).into_any_element(),
@@ -64,12 +65,13 @@ impl DesktopApp {
             })
             .child(
                 div()
-                    .h(px(46.))
+                    .h(px(42.))
                     .border_b_1()
                     .border_color(p.hairline)
                     .bg(p.content)
                     .flex_none()
-                    .px(px(5.))
+                    .px(px(6.))
+                    .gap(px(2.))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -78,7 +80,10 @@ impl DesktopApp {
                     .child(
                         rust_ops_ui::widgets::icon_button(&p)
                             .id("expand-panel")
-                            .px(px(5.))
+                            .size(px(26.))
+                            .px(px(0.))
+                            .justify_center()
+                            .rounded(px(6.))
                             .tooltip(crate::gpui_chrome::hint(
                                 &p,
                                 if self.workspace.expanded {
@@ -93,7 +98,7 @@ impl DesktopApp {
                                 } else {
                                     Icon::Expand
                                 },
-                                16.,
+                                14.5,
                                 p.icon(),
                             )
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -102,16 +107,17 @@ impl DesktopApp {
                             })),
                     )
                     .child(
-                        div()
+                        rust_ops_ui::widgets::icon_button(&p)
                             .id("close-right-panel")
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded_md()
-                            .text_size(p.text(13.))
-                            .text_color(p.fg_subtle)
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(p.hover).text_color(p.fg))
-                            .motion_icon(Icon::Close, 16., p.icon())
+                            .size(px(26.))
+                            .px(px(0.))
+                            .justify_center()
+                            .rounded(px(6.))
+                            .tooltip(crate::gpui_chrome::hint(
+                                &p,
+                                lang.pick("关闭面板", "Close panel"),
+                            ))
+                            .motion_icon(Icon::Close, 14.5, p.icon())
                             .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
                                 if this.aux_tab == AuxTab::Logs {
                                     if let Some(id) = this.chat.current_session {
@@ -136,7 +142,9 @@ impl DesktopApp {
                             None
                         },
                         self.selected_server,
-                        if self.aux_tab == AuxTab::Files {
+                        if self.aux_tab == AuxTab::Tasks {
+                            format!("{:?}", self.workspace.notices.focused_task)
+                        } else if self.aux_tab == AuxTab::Files {
                             self.workspace.files.scroll_key()
                         } else {
                             String::new()
@@ -173,6 +181,12 @@ impl DesktopApp {
                     .flex()
                     .flex_col()
                     .gap(px(10.))
+                    .when(self.aux_tab == AuxTab::Attachments, |d| {
+                        d.drag_over::<gpui::ExternalPaths>(move |d, _, _, _| d.bg(p.accent_soft))
+                            .on_drop(cx.listener(|a, paths: &gpui::ExternalPaths, _, cx| {
+                                a.attach_server_drop(paths, cx)
+                            }))
+                    })
                     .child(content),
             )
             .when_some(self.file_loader(cx), |pane, loader| pane.child(loader))
@@ -188,7 +202,12 @@ impl DesktopApp {
         lang: &Language,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let tasks: Vec<TaskView> = self.model.ordered_tasks();
+        let mut tasks: Vec<TaskView> = self.model.ordered_tasks();
+        if let Some(id) = self.workspace.notices.focused_task {
+            if let Some(index) = tasks.iter().position(|task| task.id == id) {
+                tasks[..=index].rotate_right(1);
+            }
+        }
         let task_cards: Vec<AnyElement> = tasks
             .iter()
             .map(|task| self.render_task_card(p, lang, task, cx))
@@ -261,11 +280,11 @@ impl DesktopApp {
                 .child(caption(p, lang.pick("通知", "Notices")));
         }
         for notice in notices {
-            let color = match notice.level {
-                NoticeLevel::Info => p.ai,
-                NoticeLevel::Success => p.success,
-                NoticeLevel::Warning => p.warning,
-                NoticeLevel::Error => p.danger,
+            let (icon, color) = match notice.level {
+                NoticeLevel::Info => (Icon::Bell, p.ai),
+                NoticeLevel::Success => (Icon::Check, p.success),
+                NoticeLevel::Warning => (Icon::Info, p.warning),
+                NoticeLevel::Error => (Icon::Info, p.danger),
             };
             let time = Local
                 .timestamp_opt(notice.at.timestamp(), 0)
@@ -290,7 +309,7 @@ impl DesktopApp {
                             .flex_row()
                             .items_center()
                             .gap(px(6.))
-                            .child(dot(color))
+                            .child(icon.tinted(14., color))
                             .child(
                                 div()
                                     .flex_1()
@@ -326,12 +345,12 @@ impl DesktopApp {
         task: &TaskView,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (label, color) = match &task.status {
-            TaskStatus::Running => (lang.pick("运行中", "Running"), p.ai),
-            TaskStatus::Succeeded => (lang.pick("已完成", "Completed"), p.success),
-            TaskStatus::Failed { .. } => (lang.pick("失败", "Failed"), p.danger),
-            TaskStatus::Cancelled => (lang.pick("已取消", "Cancelled"), p.fg_subtle),
-            TaskStatus::Unknown => (lang.pick("状态未知", "Unknown"), p.warning),
+        let (label, color, icon) = match &task.status {
+            TaskStatus::Running => (lang.pick("运行中", "Running"), p.ai, Icon::Pulse),
+            TaskStatus::Succeeded => (lang.pick("已完成", "Completed"), p.success, Icon::Check),
+            TaskStatus::Failed { .. } => (lang.pick("失败", "Failed"), p.danger, Icon::Info),
+            TaskStatus::Cancelled => (lang.pick("已取消", "Cancelled"), p.fg_subtle, Icon::Close),
+            TaskStatus::Unknown => (lang.pick("状态未知", "Unknown"), p.warning, Icon::Clock),
         };
         let task_id = task.id;
         let mut card = div()
@@ -351,7 +370,7 @@ impl DesktopApp {
                     .flex_row()
                     .items_center()
                     .gap(px(7.))
-                    .child(dot(color))
+                    .child(icon.tinted(14., color))
                     .child(
                         div()
                             .flex_1()
@@ -603,23 +622,6 @@ pub(crate) fn shortcut_groups(p: &OpsPalette, lang: Language) -> gpui::Div {
 }
 
 impl AuxTab {
-    pub(crate) const ALL: [Self; 15] = [
-        Self::Terminal,
-        Self::Monitor,
-        Self::Services,
-        Self::Docker,
-        Self::Sql,
-        Self::Browser,
-        Self::Files,
-        Self::Logs,
-        Self::Changes,
-        Self::Output,
-        Self::Attachments,
-        Self::Server,
-        Self::Tasks,
-        Self::System,
-        Self::Access,
-    ];
     pub(crate) fn presentation(self, l: Language) -> (Icon, &'static str) {
         match self {
             Self::Launcher => (Icon::Plus, l.pick("新标签页", "New tab")),
@@ -629,6 +631,7 @@ impl AuxTab {
             Self::Docker => (Icon::Server, l.pick("Docker 容器", "Docker containers")),
             Self::Sql => (Icon::Disk, "SQL"),
             Self::Browser => (Icon::Globe, l.pick("浏览器", "Browser")),
+            Self::Overview => (Icon::Home, l.pick("任务总览", "Overview")),
             Self::Tasks => (Icon::Tasks, l.pick("后台任务", "Tasks")),
             Self::Files => (Icon::Folder, l.pick("远程文件", "Remote files")),
             Self::Logs => (Icon::Journal, l.pick("实时日志", "Live logs")),

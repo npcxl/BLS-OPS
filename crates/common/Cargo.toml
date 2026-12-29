@@ -1,6 +1,6 @@
 [package]
 name = "rust-ops-common"
-description = "Shared types, events, redaction, logging and paths for Rust-OPS"
+description = "Shared types, events, redaction, logging and paths for Airlock"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,10 +16,12 @@ dirs.workspace = true
 keyring.workspace = true
 log.workspace = true
 regex.workspace = true
+reqwest = { workspace = true, features=["socks"] }
 serde.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 
-[dev-dependencies]
 serde_json.workspace = true
+
+[dev-dependencies]
 tempfile.workspace = true

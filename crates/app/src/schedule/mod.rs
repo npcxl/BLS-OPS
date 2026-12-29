@@ -87,6 +87,12 @@ impl DesktopApp {
             self.notify_error("正在处理本次自动化请求，请稍候");
             return true;
         }
+        if text == "/cron" || text.starts_with("/cron ") {
+            if self.schedule_draft(text, w, cx) && self.workspace.native.page.is_some() {
+                self.composer.update(cx, |i, cx| i.clear(w, cx));
+            }
+            return true;
+        }
         let last = self.latest_plan();
         let pending = last
             .and_then(|v| serde_json::from_str::<Plan>(v).ok())

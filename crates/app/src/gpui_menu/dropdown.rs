@@ -1,0 +1,161 @@
+//! Anchor the shared popup to its control instead of the cursor. This keeps the
+//! menu in the same place when it is opened with a keyboard or on the chevron.
+use super::*;
+use gpui::{Bounds, Div, Stateful};
+use std::cell::Cell;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dropdown {
+    Workspace,
+    Depth,
+    Access,
+}
+
+impl Dropdown {
+    pub(super) fn above(self) -> bool {
+        self != Self::Workspace
+    }
+
+    pub(super) fn align_right(self) -> bool {
+        matches!(self, Self::Depth | Self::Access)
+    }
+
+    fn anchor(self, bounds: Bounds<Pixels>) -> Point<Pixels> {
+        if self.align_right() {
+            let mut p = bounds.top_right();
+            p.y -= px(5.);
+            p
+        } else {
+            let mut p = bounds.bottom_left();
+            p.y += px(5.);
+            p
+        }
+    }
+}
+
+impl DesktopApp {
+    pub(crate) fn dropdown_open(&self, kind: Dropdown) -> bool {
+        self.workspace
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.trigger == Some(kind))
+    }
+
+    pub(crate) fn dropdown_button(
+        &self,
+        kind: Dropdown,
+        button: Stateful<Div>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let measured = Rc::new(Cell::new(None));
+        let target = measured.clone();
+        div()
+            .flex()
+            .when(kind != Dropdown::Depth, |row| row.flex_none())
+            .min_w(px(0.))
+            .on_children_prepainted(move |children, _, _| {
+                measured.set(children.first().copied());
+            })
+            .child(
+                button.on_click(cx.listener(move |app, e: &ClickEvent, _, cx| {
+                    let at = target
+                        .get()
+                        .map(|b| kind.anchor(b))
+                        .unwrap_or_else(|| e.position());
+                    match kind {
+                        Dropdown::Workspace => app.workspace_menu_at(at, cx),
+                        Dropdown::Access => app.access_menu_at(at, cx),
+                        Dropdown::Depth => app.depth_menu_at(at, cx),
+                    }
+                    if let Some(m) = app.workspace.menu.as_mut() {
+                        m.trigger = Some(kind);
+                    }
+                })),
+            )
+    }
+
+    pub(crate) fn access_menu_at(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
+        use crate::gpui_app::SettingsTab;
+        use rust_ops_agent::PermissionMode;
+        let mut menu = Menu::at(point);
+        let l = self.lang();
+        let idle = !self.chat.active_in_current();
+        if let Some((session, profile)) = self.chat.current_session.zip(self.bound_database()) {
+            let on = matches!(
+                self.database_access(),
+                Some(crate::data_tools::db_chat::Access::On(_))
+            );
+            for (enable, icon, label) in [
+                (false, Icon::Lock, l.pick("仅对话", "Chat only")),
+                (true, Icon::Disk, l.pick("只读查询", "Read-only queries")),
+            ] {
+                let profile = profile.clone();
+                menu.add(
+                    icon,
+                    label,
+                    Hint::Choice(enable == on),
+                    idle,
+                    move |a, _, cx| {
+                        a.choose_database_access(session, &profile, enable, cx);
+                    },
+                );
+            }
+        } else {
+            let bound = self.chat.current_session.zip(self.selected_server);
+            if bound.is_none() || self.offline() {
+                return self.open_settings(SettingsTab::Access, cx);
+            }
+            for (mode, icon, label) in [
+                (
+                    PermissionMode::ReadOnly,
+                    Icon::Lock,
+                    l.pick("只读", "Read only"),
+                ),
+                (PermissionMode::Ask, Icon::Shield, l.pick("按需确认", "Ask")),
+                (
+                    PermissionMode::Full,
+                    Icon::Shield,
+                    l.pick("完全访问", "Full access"),
+                ),
+            ] {
+                menu.add(
+                    icon,
+                    label,
+                    Hint::Choice(self.access() == mode),
+                    idle,
+                    move |a, _, cx| a.choose_access(bound, mode, cx),
+                );
+            }
+        }
+        menu.separate();
+        menu.add(
+            Icon::Tune,
+            l.pick("权限设置", "Access settings"),
+            Hint::None,
+            true,
+            |a, _, cx| a.open_settings(SettingsTab::Access, cx),
+        );
+        self.show_menu(menu, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, size};
+
+    #[test]
+    fn dropdowns_follow_control_edges_and_stay_in_the_chat_column() {
+        let bounds = Bounds::new(point(px(400.), px(600.)), size(px(86.), px(28.)));
+        assert_eq!(
+            Dropdown::Workspace.anchor(bounds),
+            point(px(400.), px(633.))
+        );
+        for kind in [Dropdown::Depth, Dropdown::Access] {
+            let mut menu = Menu::at(kind.anchor(bounds));
+            menu.trigger = Some(kind);
+            assert_eq!(menu.position(px(184.), None), point(px(302.), px(595.)));
+            assert_eq!(menu.position(px(184.), Some(px(480.))).x, px(288.));
+        }
+    }
+}

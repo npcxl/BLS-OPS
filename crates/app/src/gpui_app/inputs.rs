@@ -54,16 +54,20 @@ impl DesktopApp {
             &self.composer,
             |this, input, event: &TextInputEvent, cx| match event {
                 TextInputEvent::Submit => cx.dispatch_action(&SubmitInput),
-                TextInputEvent::Changed
+                TextInputEvent::Changed => {
+                    let input = input.read(cx);
+                    let long = rust_ops_ai::message_file::over_limit(&input.text());
                     if this.workspace.native.health.has_pending_send()
-                        || this.workspace.has_draft == input.read(cx).is_empty()
-                        || input.read(cx).materials().len() != this.workspace.material_count =>
-                {
-                    this.workspace.material_count = input.read(cx).materials().len();
-                    this.workspace.has_draft = !input.read(cx).is_empty();
-                    cx.notify();
+                        || this.workspace.has_draft == input.is_empty()
+                        || input.materials().len() != this.workspace.material_count
+                        || this.workspace.long_draft != long
+                    {
+                        this.workspace.long_draft = long;
+                        this.workspace.material_count = input.materials().len();
+                        this.workspace.has_draft = !input.is_empty();
+                        cx.notify();
+                    }
                 }
-                _ => {}
             },
         )
         .detach();

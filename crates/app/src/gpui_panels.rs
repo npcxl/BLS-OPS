@@ -19,6 +19,8 @@ impl DesktopApp {
         }
         let p = self.palette();
         let lang = self.lang();
+        let node = self.panel_node_control(width, cx);
+        let tab_width = width - node.as_ref().map_or(0., |(_, w)| *w);
         let service_list = self.aux_tab == AuxTab::Services
             && self.workspace.service_preview.is_some()
             && self.selected_service().is_none();
@@ -76,7 +78,8 @@ impl DesktopApp {
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .child(self.workspace_tabs(width, cx))
+                    .when_some(node, |row, (control, _)| row.child(control))
+                    .child(self.workspace_tabs(tab_width, cx))
                     .child(
                         rust_ops_ui::widgets::icon_button(&p)
                             .id("expand-panel")
@@ -141,7 +144,7 @@ impl DesktopApp {
                         } else {
                             None
                         },
-                        self.selected_server,
+                        self.panel_server(),
                         if self.aux_tab == AuxTab::Tasks {
                             format!("{:?}", self.workspace.notices.focused_task)
                         } else if self.aux_tab == AuxTab::Files {
@@ -626,7 +629,7 @@ impl AuxTab {
         match self {
             Self::Launcher => (Icon::Plus, l.pick("新标签页", "New tab")),
             Self::Terminal => (Icon::Terminal, l.pick("终端", "Terminal")),
-            Self::Monitor => (Icon::Pulse, l.pick("服务监控", "Monitor")),
+            Self::Monitor => (Icon::Pulse, l.pick("实时监控", "Live monitor")),
             Self::Services => (Icon::Network, l.pick("服务列表", "Services")),
             Self::Docker => (Icon::Server, l.pick("Docker 容器", "Docker containers")),
             Self::Sql => (Icon::Disk, "SQL"),

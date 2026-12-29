@@ -86,15 +86,50 @@ impl Store {
         include: bool,
         compact_through: Option<MessageId>,
     ) -> Result<(SessionId, Option<MessageId>)> {
+        self.copy_transcript(
+            workspace,
+            session,
+            Some((through, include)),
+            compact_through,
+        )?
+        .ok_or_else(|| anyhow::anyhow!("没有找到可分支的消息"))
+    }
+
+    /// Copy the saved conversation identified by a sidebar row, even when it
+    /// is not loaded in the foreground. An empty chat creates no session.
+    pub fn fork_session(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+        compact_through: Option<MessageId>,
+    ) -> Result<Option<(SessionId, Option<MessageId>)>> {
+        self.copy_transcript(workspace, session, None, compact_through)
+    }
+
+    fn copy_transcript(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+        boundary: Option<(MessageId, bool)>,
+        compact_through: Option<MessageId>,
+    ) -> Result<Option<(SessionId, Option<MessageId>)>> {
         let marker = compact_through.map(|id| id.to_string());
         let mut copied_marker = None;
         let mut db = self.open()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let source = session.to_string();
-        let (title,ts,row):(String,i64,i64)=tx.query_row(
+        // Resolve the last saved message and copy it in the same snapshot.
+        let through = boundary.map(|(id, _)| id.to_string());
+        let include = !matches!(boundary, Some((_, false)));
+        let Some((title, ts, row)) = tx.query_row(
             "SELECT s.title,m.created_at,m.rowid FROM chat_sessions s JOIN chat_messages m ON m.session_id=s.id
-             WHERE s.workspace_id=? AND s.id=? AND m.id=? AND m.role IN ('user','assistant')",
-            params![workspace.to_string(),&source,through.to_string()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+             WHERE s.workspace_id=?1 AND s.id=?2 AND (?3 IS NULL OR m.id=?3)
+             AND m.role IN ('user','assistant') ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1",
+            params![workspace.to_string(), &source, through],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
+        ).optional()? else {
+            return Ok(None);
+        };
         let fork = SessionId::new();
         let target = fork.to_string();
         let now = Store::now();
@@ -126,7 +161,7 @@ impl Store {
             }
         }
         tx.commit()?;
-        Ok((fork, copied_marker))
+        Ok(Some((fork, copied_marker)))
     }
     pub fn save_previews(&self, message: MessageId, items: &[Preview]) -> Result<()> {
         if items.is_empty() {
@@ -168,6 +203,30 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sidebar_fork_requires_saved_messages_in_its_workspace() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::new(dir.path().join("fork.db"));
+        db.init()?;
+        let space = db.default_workspace()?.id;
+        let other = db.save_workspace(None, "other")?;
+        let id = db.create_session(space, None)?.id;
+        assert!(db.fork_session(space, id, None)?.is_none());
+        db.append_message(id, "work_plan", "do not replay", "")?;
+        assert!(db.fork_session(space, id, None)?.is_none());
+        db.append_message(id, "user", "saved", "")?;
+        assert!(db.fork_session(other, id, None)?.is_none());
+        assert!(db.list_sessions(other)?.is_empty());
+        assert_eq!(db.list_sessions(space)?.len(), 1);
+        let (fork, _) = db.fork_session(space, id, None)?.unwrap();
+        db.delete_session(id)?;
+        assert!(db.fork_session(space, id, None)?.is_none());
+        let copied = db.list_messages(fork)?;
+        assert_eq!(copied.len(), 1);
+        assert_eq!(copied[0].content, "saved");
+        Ok(())
+    }
+
     #[test]
     fn workspace_branch_scopes_history_previews_and_grants() -> Result<()> {
         let dir = tempfile::tempdir()?;

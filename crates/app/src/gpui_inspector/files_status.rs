@@ -77,7 +77,7 @@ impl DesktopApp {
                 );
         }
         let Some(server) = self
-            .selected_server
+            .panel_server()
             .and_then(|id| self.servers.iter().find(|s| s.id == id))
         else {
             let empty = self.servers.is_empty();
@@ -115,7 +115,22 @@ impl DesktopApp {
                 .font_weight(FontWeight::MEDIUM)
                 .child(server.name.clone()),
         );
-        if self.connecting() {
+        if self.panel_identity_changed(id) {
+            return view
+                .child(l.pick(
+                    "服务器身份已变更，请重新建立集群。",
+                    "Server identity changed. Create a new cluster.",
+                ))
+                .child(
+                    button(&p, ButtonKind::Secondary)
+                        .id("cluster-review")
+                        .child(l.pick("查看成员", "Review members"))
+                        .on_click(
+                            cx.listener(|a, _: &ClickEvent, w, cx| a.open_cluster(true, w, cx)),
+                        ),
+                );
+        }
+        if self.panel_connecting() {
             return view.child(
                 div()
                     .flex()
@@ -187,7 +202,7 @@ impl DesktopApp {
                             .id("files-connect")
                             .child(l.pick("连接服务器", "Connect"))
                             .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
-                                if a.selected_server == Some(id) && !a.connecting() {
+                                if a.panel_server() == Some(id) && !a.panel_connecting() {
                                     a.spawn_connect_server(id, cx)
                                 }
                             })),
@@ -209,7 +224,7 @@ impl DesktopApp {
                         l.pick("编辑连接", "Edit connection")
                     })
                     .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
-                        if a.selected_server == Some(id) {
+                        if a.panel_server() == Some(id) {
                             a.edit_server(id, w, cx)
                         }
                     })),
@@ -267,7 +282,7 @@ impl DesktopApp {
         let generation = state.generation;
         let p = self.palette();
         let l = self.lang();
-        let label = if *mode == ReadMode::Locate {
+        let label = if mode.locates() {
             l.pick("正在定位", "Locating")
         } else if mode.reads_file() {
             l.pick("正在打开文件", "Opening file")

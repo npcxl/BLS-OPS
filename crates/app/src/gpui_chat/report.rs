@@ -36,7 +36,13 @@ impl timeline::Timeline<'_> {
     fn path_handler(&self) -> Option<OpenPath> {
         let session = self.app.chat.current_session?;
         let m = self.message;
-        let target = self.app.selected_server.filter(|&server| {
+        let target = self.app.panel_server().filter(|&server| {
+            if self.app.cluster().is_some()
+                && (m.steps.is_empty() || m.steps.iter().any(|s| s.context.is_none()))
+            {
+                return false;
+            }
+
             !self.app.config.ui.database_targets.contains_key(&session)
                 && m.steps
                     .iter()
@@ -60,7 +66,7 @@ impl timeline::Timeline<'_> {
                 if !path.starts_with('/') {
                     app.open_web_page(path, w, cx);
                 } else if target.is_some()
-                    && app.selected_server == target
+                    && app.panel_server() == target
                     && !app.config.ui.database_targets.contains_key(&session)
                 {
                     app.reveal_reply_path(path, cx);

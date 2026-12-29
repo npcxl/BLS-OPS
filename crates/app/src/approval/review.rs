@@ -1,5 +1,6 @@
 //! Structured, run-bound reviews. No text is parsed as a grant or a command.
 use super::*;
+use crate::file_changes::{Backup, Preview};
 use gpui::{Div, Entity, FontWeight, Window};
 use rust_ops_agent::plan::Plan;
 use rust_ops_ssh::{RemoteFileContent, TransferFolder};
@@ -10,16 +11,15 @@ pub(crate) struct Applied {
     pub target: (SessionId, ServerId),
     pub folder: TransferFolder,
     pub file: RemoteFileContent,
-    pub backup: String,
-    pub previous: String,
+    pub run: MessageId,
+    pub backup: Option<Backup>,
+    pub diff: Preview,
 }
 pub(crate) struct FilePreview {
     pub id: ToolCallId,
     pub title: String,
-    pub lines: Vec<String>,
-    pub added: u32,
-    pub removed: u32,
-    pub partial: bool,
+    pub path: String,
+    pub diff: Preview,
 }
 pub(super) enum Review {
     Command,
@@ -71,8 +71,8 @@ impl Gate {
         &self,
         folder: TransferFolder,
         file: RemoteFileContent,
-        backup: String,
-        previous: String,
+        backup: Option<Backup>,
+        diff: Preview,
     ) {
         let _ = self
             .applied
@@ -80,8 +80,9 @@ impl Gate {
                 target: (self.session, self.server),
                 folder,
                 file,
+                run: self.run,
                 backup,
-                previous,
+                diff,
             })
             .await;
     }
@@ -562,17 +563,22 @@ impl DesktopApp {
                                 .text_color(if skipped { p.fg_subtle } else { p.fg })
                                 .child(file.title.clone()),
                         )
-                        .child(
-                            div()
-                                .text_size(p.text(11.5))
-                                .text_color(p.success)
-                                .child(format!("+{}", file.added)),
-                        )
-                        .child(
-                            div()
-                                .text_size(p.text(11.5))
-                                .text_color(p.danger)
-                                .child(format!("−{}", file.removed)),
+                        .when_some(
+                            file.diff.counts.filter(|pair| *pair != (0, 0)),
+                            |row, (added, removed)| {
+                                row.child(
+                                    div()
+                                        .text_size(p.text(11.5))
+                                        .text_color(p.success)
+                                        .child(format!("+{added}")),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(p.text(11.5))
+                                        .text_color(p.danger)
+                                        .child(format!("−{removed}")),
+                                )
+                            },
                         ),
                 );
             if !skipped {
@@ -582,7 +588,7 @@ impl DesktopApp {
                     .border_t_1()
                     .border_color(p.hairline)
                     .py(px(4.));
-                for line in &file.lines {
+                for line in &file.diff.lines {
                     let c = if line.starts_with('+') {
                         p.success
                     } else if line.starts_with('-') {
@@ -603,17 +609,14 @@ impl DesktopApp {
                             .child(line.clone()),
                     );
                 }
-                if file.partial {
+                if let Some(note) = file.diff.note(l) {
                     lines = lines.child(
                         div()
                             .px(px(10.))
                             .pt(px(4.))
                             .text_size(p.text(11.5))
                             .text_color(p.warning)
-                            .child(l.pick(
-                                "仅显示部分差异，可在右侧查看完整变更。",
-                                "Partial preview. Open panel for full diff.",
-                            )),
+                            .child(note),
                     );
                 }
                 section = section.child(lines);
@@ -623,7 +626,7 @@ impl DesktopApp {
         body.into_any_element()
     }
     fn current_file_review(&self) -> Option<(ToolCallId, &[FilePreview])> {
-        let key = self.chat.current_session.zip(self.selected_server)?;
+        let key = self.review_target()?;
         self.workspace
             .native
             .approvals
@@ -639,19 +642,21 @@ impl DesktopApp {
             })
     }
     pub(crate) fn pending_plan_review(&self) -> bool {
-        let Some(key) = self.chat.current_session.zip(self.selected_server) else {
+        let Some(key) = self.review_target() else {
             return false;
         };
         self.workspace.native.approvals.pending.iter().any(|r| {
             (r.session, r.server) == key && r.live() && matches!(r.review, Review::Plan(_))
         })
     }
-    pub(crate) fn reviewing_files(&self) -> usize {
-        self.current_file_review().map_or(0, |(_, f)| f.len())
+    pub(crate) fn reviewing_paths(&self) -> impl Iterator<Item = &str> {
+        self.current_file_review()
+            .into_iter()
+            .flat_map(|(_, files)| files.iter().map(|f| f.path.as_str()))
     }
     pub(crate) fn reviewing_file_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
         let (id, files) = self.current_file_review()?;
-        let key = self.chat.current_session.zip(self.selected_server)?;
+        let key = self.review_target()?;
         let p = self.palette();
         let l = self.lang();
         Some(

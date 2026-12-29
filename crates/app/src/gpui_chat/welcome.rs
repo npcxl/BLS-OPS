@@ -60,6 +60,11 @@ impl DesktopApp {
                     "Summarize the schema and distinguish observations from guesses.",
                 ),
             ],
+            None if self.cluster().is_some() => [
+                (Icon::Pulse,"集群巡检","Check nodes","只读检查所有节点的负载、内存和磁盘，按节点汇总异常。","Check load, memory and disk across nodes. Summarize issues per node. Read only."),
+                (Icon::Network,"对比服务","Compare services","只读对比各节点的运行服务与版本差异，标注未验证项。","Compare services and versions across nodes, read only. Mark unknowns."),
+                (Icon::File,"变更计划","Plan a rollout","只制定集群滚动变更、验证和回滚计划，先不要执行。","Plan a rolling change with checks and rollback. Do not execute."),
+            ],
             None if self.selected_server.is_some() => [
                 (
                     Icon::Disk,
@@ -95,7 +100,12 @@ impl DesktopApp {
         let server = self
             .selected_server
             .and_then(|id| self.servers.iter().find(|s| s.id == id));
-        let subtitle = if database.is_some() {
+        let subtitle = if self.cluster().is_some() {
+            lang.pick(
+                "共用当前对话权限。可指定某台服务器，也可对全部节点下达任务。",
+                "One access mode for this chat. Name one node or address the entire cluster.",
+            )
+        } else if database.is_some() {
             if matches!(
                 self.database_access(),
                 Some(crate::data_tools::db_chat::Access::Off)
@@ -178,28 +188,42 @@ impl DesktopApp {
                         })),
                 )
             })
-            .when(database.is_none() && server.is_none(), |el| {
+            .when(self.cluster().is_some(), |el| {
                 el.child(
-                    target("welcome-new-task")
-                        .motion_icon(Icon::Server, 15., p.icon())
-                        .child(if self.servers.is_empty() {
-                            lang.pick("添加服务器", "Add server")
-                        } else {
-                            lang.pick("选择服务器", "Choose server")
-                        })
-                        .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
-                            a.pick_remote_target(AuxTab::Server, w, cx)
-                        })),
+                    target("cluster-members")
+                        .motion_icon(Icon::Network, 15., p.icon())
+                        .child(div().max_w(px(240.)).truncate().child(self.cluster_title()))
+                        .child(Icon::Down.symbol(12., p.fg_muted))
+                        .on_click(
+                            cx.listener(|a, _: &ClickEvent, w, cx| a.open_cluster(true, w, cx)),
+                        ),
                 )
-                .child(
-                    target("welcome-sql")
-                        .motion_icon(Icon::Disk, 15., p.icon())
-                        .child(lang.pick("数据库连接", "Database connections"))
-                        .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
-                            a.open_database_from_chat(None, w, cx)
-                        })),
-                )
-            });
+            })
+            .when(
+                database.is_none() && server.is_none() && self.cluster().is_none(),
+                |el| {
+                    el.child(
+                        target("welcome-new-task")
+                            .motion_icon(Icon::Server, 15., p.icon())
+                            .child(if self.servers.is_empty() {
+                                lang.pick("添加服务器", "Add server")
+                            } else {
+                                lang.pick("选择服务器", "Choose server")
+                            })
+                            .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                                a.pick_remote_target(AuxTab::Server, w, cx)
+                            })),
+                    )
+                    .child(
+                        target("welcome-sql")
+                            .motion_icon(Icon::Disk, 15., p.icon())
+                            .child(lang.pick("数据库连接", "Database connections"))
+                            .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                                a.open_database_from_chat(None, w, cx)
+                            })),
+                    )
+                },
+            );
         let composer = self.render_composer(p, lang, true, width, window, cx);
         let stacked = width < 465. * p.scale;
         let cards = suggestions
@@ -276,9 +300,11 @@ impl DesktopApp {
                             .line_height(relative(1.35))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_center()
-                            .child(
-                                lang.pick("今天要处理什么？", "What would you like to work on?"),
-                            ),
+                            .child(if self.cluster().is_some() {
+                                lang.pick("集群运维", "Cluster operations")
+                            } else {
+                                lang.pick("今天要处理什么？", "What would you like to work on?")
+                            }),
                     )
                     .child(
                         div()

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 /// Diff 的行数上限：再大就不在界面里逐行渲染（避免一次生成几万个节点）。
 const MAX_DIFF_LINES: usize = 20_000;
 
-/// LCS 动态规划的最大格子数：超过后退化成"整段替换"，仍然如实标注。
+/// 差异计算的内存预算。大文件优先尝试带状动态规划，避免把少数修改误计成整段替换。
 const MAX_LCS_CELLS: usize = 4_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,8 +68,57 @@ enum Op {
     Del,
 }
 
-/// 最长公共子序列 → 编辑序列；规模过大时退化成"整段替换"。
-fn edit_script(a: &[&str], b: &[&str]) -> Vec<(Op, usize, usize)> {
+type Step = (Op, usize, usize);
+
+/// A script with at most k insertions and deletions cannot stray more than k
+/// columns from the diagonal. Only accept results within that exact bound.
+fn sparse_script(a: &[&str], b: &[&str], offset: usize) -> Option<Vec<Step>> {
+    let rows = a.len() + 1;
+    let k = ((MAX_LCS_CELLS / rows).saturating_sub(3) / 2).min(128);
+    if a.len().abs_diff(b.len()) > k {
+        return None;
+    }
+    let width = 2 * k + 3; // one sentinel at either edge
+    let cell = |i: usize, j: usize| i * width + (k + 1 + j - i);
+    let mut cost = vec![(k + 1) as u16; rows * width];
+    for i in (0..rows).rev() {
+        for j in (i.saturating_sub(k)..=b.len().min(i + k)).rev() {
+            let pos = cell(i, j);
+            cost[pos] = if i == a.len() {
+                (b.len() - j) as u16
+            } else if j == b.len() {
+                (a.len() - i) as u16
+            } else if a[i] == b[j] {
+                cost[pos + width]
+            } else {
+                1 + cost[pos + width - 1].min(cost[pos + 1])
+            };
+        }
+    }
+    if cost[cell(0, 0)] as usize > k {
+        return None;
+    }
+    let (mut i, mut j) = (0, 0);
+    let mut ops = Vec::with_capacity(a.len().max(b.len()));
+    while i < a.len() || j < b.len() {
+        let pos = cell(i, j);
+        let op = if i < a.len() && j < b.len() && a[i] == b[j] {
+            Op::Equal
+        } else if j == b.len() || (i < a.len() && cost[pos + width - 1] <= cost[pos + 1]) {
+            Op::Del
+        } else {
+            Op::Add
+        };
+        ops.push((op, i + offset, j + offset));
+        i += usize::from(op != Op::Add);
+        j += usize::from(op != Op::Del);
+    }
+    Some(ops)
+}
+
+/// Return whether the middle had to be presented as a block replacement.
+fn edit_script(a: &[&str], b: &[&str]) -> (Vec<Step>, bool) {
+    let mut block = false;
     // 先剥掉公共前后缀：配置文件的改动通常只占几行，剥完规模会小一个量级。
     let mut start = 0usize;
     while start < a.len() && start < b.len() && a[start] == b[start] {
@@ -124,7 +173,10 @@ fn edit_script(a: &[&str], b: &[&str]) -> Vec<(Op, usize, usize)> {
                 ops.push((Op::Add, start + i, start + j));
                 j += 1;
             }
+        } else if let Some(sparse) = sparse_script(mid_a, mid_b, start) {
+            ops.extend(sparse);
         } else {
+            block = true;
             for index in 0..mid_a.len() {
                 ops.push((Op::Del, start + index, start));
             }
@@ -143,7 +195,7 @@ fn edit_script(a: &[&str], b: &[&str]) -> Vec<(Op, usize, usize)> {
     for index in 0..end {
         ops.push((Op::Equal, a.len() - end + index, b.len() - end + index));
     }
-    ops
+    (ops, block)
 }
 
 /// 生成统一 Diff：每段带 3 行上下文，靠近的改动合并成一段。
@@ -161,7 +213,7 @@ pub fn diff_lines(before: &str, after: &str) -> FileDiff {
         };
     }
 
-    let script = edit_script(&a, &b);
+    let (script, block) = edit_script(&a, &b);
     let mut additions = 0u32;
     let mut deletions = 0u32;
     let mut unchanged = 0u32;
@@ -255,6 +307,77 @@ pub fn diff_lines(before: &str, after: &str) -> FileDiff {
         deletions,
         unchanged,
         too_large: false,
-        note: None,
+        note: block.then(|| "改动范围较大，按整段替换展示".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bounded_diff_matches_small_exact_scripts_and_marks_unresolved_blocks() {
+        let inputs = [
+            "",
+            "a",
+            "b",
+            "a\nb",
+            "a\nb\na",
+            "b\na\nb",
+            "a\na\na",
+            "b\na\na\nb",
+        ];
+        for x in inputs {
+            for y in inputs {
+                let (a, b) = (split_lines(x), split_lines(y));
+                let ops = sparse_script(&a, &b, 0).unwrap();
+                let (mut i, mut j) = (0, 0);
+                for &(op, old, new) in &ops {
+                    assert_eq!((old, new), (i, j));
+                    if op == Op::Equal {
+                        assert_eq!(a[i], b[j]);
+                    }
+                    i += usize::from(op != Op::Add);
+                    j += usize::from(op != Op::Del);
+                }
+                assert_eq!((i, j), (a.len(), b.len()));
+                assert_eq!(ops.len(), edit_script(&a, &b).0.len());
+            }
+        }
+        let diff = diff_lines(&"old\n".repeat(2200), &"new\n".repeat(2200));
+        assert!(diff.note.is_some());
+    }
+
+    #[test]
+    fn distant_edits_keep_thousands_of_unchanged_lines() {
+        let middle = "same\n".repeat(3_000);
+        let diff = diff_lines(&format!("old\n{middle}end"), &format!("new\n{middle}last"));
+        assert_eq!(
+            (diff.additions, diff.deletions, diff.unchanged),
+            (2, 2, 3000)
+        );
+        assert_eq!(diff.hunks.len(), 2);
+        assert_eq!(
+            diff.hunks.last().unwrap().lines.last().unwrap().new_no,
+            Some(3002)
+        );
+    }
+
+    #[test]
+    fn distant_insertions_and_deletions_preserve_old_and_new_coordinates() {
+        let middle = "same\n".repeat(2500);
+        let a = format!("common\n{middle}ending");
+        let b = format!("common\nadded\nmore\n{middle}ending\nlast");
+        let forward = diff_lines(&a, &b);
+        assert_eq!(
+            (forward.additions, forward.deletions, forward.unchanged),
+            (3, 0, 2502)
+        );
+        let backward = diff_lines(&b, &a);
+        assert_eq!(
+            (backward.additions, backward.deletions, backward.unchanged),
+            (0, 3, 2502)
+        );
+        assert_eq!(forward.hunks[1].lines.last().unwrap().new_no, Some(2505));
+        assert_eq!(backward.hunks[1].lines.last().unwrap().old_no, Some(2505));
     }
 }

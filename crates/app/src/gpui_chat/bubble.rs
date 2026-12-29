@@ -4,7 +4,8 @@ use rust_ops_common::ids::MessageId;
 use rust_ops_ui::theme::OpsPalette;
 use std::{cell::OnceCell, time::Instant};
 
-const END_MS: f32 = 560.;
+const END_MS: f32 = 320.;
+pub(super) const RADIUS: f32 = 12.;
 pub(super) const MAX_FRACTION: f32 = 0.82;
 pub(super) const PADDING_X: f32 = 15.;
 pub(super) const PADDING_Y: f32 = 9.;
@@ -62,33 +63,22 @@ fn ease(t: f32, a: f32, b: f32) -> f32 {
 
 impl Frame {
     fn at(ms: f32, long: bool) -> Self {
-        // Settle into a crouch, release with upwards velocity, then let
-        // gravity pull the bubble back. The impact excites a damped spring.
-        let lift = if ms < 92. {
-            23. + 3. * ease(ms, 34., 92.)
-        } else if ms < 302. {
-            32. * ((ms - 238.) / 146.).powi(2) - 6.
-        } else {
-            let dt = ms - 302.;
-            3.1 * (-dt / 78.).exp() * (dt / 20.).sin() * (1. - ease(ms, 458., END_MS))
-        };
+        // Keep the text moving in one direction. Only the rim flexes on
+        // release and landing, with a little delay along its trailing edge.
         let strain = |t: f32| {
-            0.95 * ease(t, 30., 92.) - 1.95 * ease(t, 92., 156.)
-                + ease(t, 156., 240.)
-                + 0.85 * ease(t, 249., 327.)
-                - 1.23 * ease(t, 327., 398.)
-                + 0.5 * ease(t, 398., 471.)
-                - 0.12 * ease(t, 471., END_MS)
+            0.32 * (ease(t, 16., 66.) - ease(t, 66., 136.))
+                - 0.24 * (ease(t, 66., 136.) - ease(t, 136., 224.))
+                + 0.09 * (ease(t, 155., 224.) - ease(t, 224., END_MS - 16.))
         };
-        let weight = if long { 0.62 } else { 1. };
+        let weight = if long { 0.5 } else { 1. };
+        let squash = strain(ms) * weight;
         Self {
-            y: lift * weight,
-            squash: strain(ms) * weight,
-            // The trailing edge catches up later than the leading edge.
-            lean: (strain(ms - 22.) - strain(ms)) * weight * (1. - ease(ms, 480., END_MS)),
-            gather: 1. - ease(ms, 34., 100.),
-            alpha: ease(ms, 34., 88.),
-            ink: ease(ms, 69., 136.),
+            y: 9. * (1. - ease(ms, 32., 228.)) * weight,
+            squash,
+            lean: strain(ms - 16.) * weight - squash,
+            gather: (1. - ease(ms, 16., 112.)) * weight,
+            alpha: ease(ms, 16., 90.),
+            ink: ease(ms, 44., 120.),
         }
     }
 
@@ -124,18 +114,18 @@ impl Frame {
     fn outline(self, b: Bounds<Pixels>, mut path: PathBuilder) -> PathBuilder {
         let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
         let stretch = self.squash * w.mul_add(0.03, 1.).min(6.);
-        let inset = self.gather * (w * 0.15).min(42.);
+        let inset = self.gather * (w * 0.05).min(8.);
         let compress = self.squash * (h * 0.105).min(6.);
         let wave = self.lean * 3.2;
         let left = 0.5 - stretch + inset;
         let right = w - 0.5 + stretch * 0.5 - inset * 0.25;
         let top = 0.5 + compress;
         let bottom = h - 0.5 - compress;
-        let radius = (14.5 + 2. * self.squash)
+        let radius = (RADIUS - 0.5 + 2. * self.squash)
             .min((right - left) * 0.43)
             .min((bottom - top) * 0.43)
             .max(0.);
-        let tail = (4.5 + 7. * self.squash.abs() + 3. * self.lean.abs()).min(radius);
+        let tail = radius - 4. * self.squash.abs();
         let pt = |x, y| point(b.origin.x + px(x), b.origin.y + px(y));
         let mid = (left + right) * 0.5;
         let center = (top + bottom) * 0.5;
@@ -192,7 +182,12 @@ mod tests {
         assert!(entrance.sample(id, true, false, now).is_none());
         assert_eq!(entrance.sample(id, false, false, now).unwrap().alpha, 0.);
         assert!(entrance
-            .sample(id, false, false, now + Duration::from_millis(561))
+            .sample(
+                id,
+                false,
+                false,
+                now + Duration::from_millis(END_MS as u64 + 1)
+            )
             .is_none());
         let hidden = Entrance::new(id);
         assert!(hidden
@@ -201,23 +196,31 @@ mod tests {
     }
 
     #[test]
-    fn row_reserves_space_then_lifts_and_settles() {
-        let at = |ms| Frame::at(ms, false);
-        assert_eq!(at(32.).alpha, 0.);
-        assert!(at(92.).squash > 0. && at(92.).y > 20.);
-        assert!(at(156.).squash < 0. && at(156.).y < at(92.).y);
-        assert!(at(238.).y < 0. && at(327.).y > 0. && at(398.).y < 0.);
-        assert!(at(327.).squash > 0. && at(398.).squash < 0.);
-        let rest = at(END_MS);
-        assert_eq!((rest.alpha, rest.ink, rest.y), (1., 1., 0.));
-        assert!(rest.squash.abs() + rest.lean.abs() < 0.0001);
+    fn text_rises_once_while_the_rim_softly_settles() {
+        for long in [false, true] {
+            let at = |ms| Frame::at(ms, long);
+            let mut prev = at(0.);
+            assert_eq!(prev.alpha, 0.);
+            assert!(prev.y > 0. && prev.y <= if long { 4.5 } else { 9. });
+            assert!(at(66.).squash > 0. && at(136.).squash < 0.);
+            for ms in 1..=END_MS as u32 {
+                let frame = at(ms as f32);
+                assert!(frame.y >= 0. && frame.y <= prev.y);
+                assert!(frame.alpha >= prev.alpha && frame.ink >= prev.ink);
+                assert!(frame.squash.abs() <= 0.32);
+                prev = frame;
+            }
+            assert_eq!(at(228.).y, 0.);
+            assert_eq!((prev.alpha, prev.ink, prev.y), (1., 1., 0.));
+            assert_eq!((prev.squash, prev.lean, prev.gather), (0., 0., 0.));
+        }
     }
 
     #[test]
     fn bubble_paths_build_at_small_and_wrapped_sizes() {
         for (w, h) in [(40., 40.), (280., 44.), (700., 168.)] {
             let bounds = Bounds::new(point(px(40.), px(80.)), gpui::size(px(w), px(h)));
-            for ms in (0..=560).step_by(8) {
+            for ms in (0..=END_MS as u32).step_by(8) {
                 let frame = Frame::at(ms as f32, h > 100.);
                 assert!(frame.outline(bounds, PathBuilder::fill()).build().is_ok());
                 assert!(frame

@@ -104,16 +104,32 @@ impl DesktopApp {
                         self.workspace
                             .input_usage
                             .insert(*session_id, (*tokens, *measured, *cached));
-                        if *compacted {
-                            self.workspace.compacting.insert(*message_id);
+                        // Only the request event starts a wait. A usage receipt or
+                        // a gap between streamed tokens must never restart it.
+                        if !*measured {
                             let id = *message_id;
+                            let stamp = std::time::Instant::now();
+                            self.workspace.model_wait.insert(id, stamp);
+                            self.workspace.compacting.remove(&id);
+                            if *compacted {
+                                self.workspace.compacting.insert(id);
+                            }
+                            let delay = if *compacted {
+                                std::time::Duration::from_millis(680)
+                            } else {
+                                MODEL_WAIT_DELAY
+                            };
                             cx.spawn(async move |this, cx| {
-                                cx.background_executor()
-                                    .timer(std::time::Duration::from_millis(680))
-                                    .await;
+                                cx.background_executor().timer(delay).await;
                                 let _ = this.update(cx, |a, cx| {
-                                    if a.workspace.compacting.remove(&id) {
-                                        cx.notify()
+                                    if a.workspace.model_wait.get(&id) == Some(&stamp) {
+                                        a.workspace.compacting.remove(&id);
+                                        if a.chat
+                                            .current_active()
+                                            .is_some_and(|r| r.message_id == id)
+                                        {
+                                            cx.notify()
+                                        }
                                     }
                                 });
                             })
@@ -137,6 +153,7 @@ impl DesktopApp {
                     ..
                 } => {
                     self.workspace.model_retry.remove(message_id);
+                    self.workspace.model_wait.remove(message_id);
                     self.workspace.compacting.remove(message_id);
                     if let AppEvent::ChatCompleted { outcome, .. } = &envelope.event {
                         if matches!(
@@ -226,7 +243,7 @@ impl DesktopApp {
                     self.workspace.native.data.invalidate_samples(*server_id);
                     self.workspace.native.terminals.close(*server_id);
                     self.workspace.logs.remove_server(*server_id);
-                    if self.selected_server == Some(*server_id) {
+                    if self.panel_server() == Some(*server_id) {
                         self.workspace.files.clear();
                         refresh_inspector =
                             matches!(state, ServerConnectionState::Connected { .. });
@@ -252,6 +269,7 @@ impl DesktopApp {
             for reply in self.chat.reconcile_with_snapshot(&snapshot, &self.store) {
                 self.workspace.native.approvals.finish(reply.message_id);
                 self.workspace.model_retry.remove(&reply.message_id);
+                self.workspace.model_wait.remove(&reply.message_id);
                 self.workspace.compacting.remove(&reply.message_id);
                 self.release_queue(reply.session_id, reply.message_id, None);
             }
@@ -266,6 +284,8 @@ impl DesktopApp {
         }
     }
 }
+
+pub(crate) const MODEL_WAIT_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// Only visible changes should invalidate the virtual list. Background
 /// sessions still receive every event via ChatState.

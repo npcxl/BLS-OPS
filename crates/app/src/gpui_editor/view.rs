@@ -7,6 +7,25 @@ use rust_ops_ui::{
     widgets::{button, icon_button, ButtonKind},
 };
 
+impl Review {
+    pub(super) fn line_summary(
+        &self,
+        p: &rust_ops_ui::theme::OpsPalette,
+        l: rust_ops_ui::theme::Language,
+    ) -> gpui::Div {
+        let row = div().flex().gap(px(8.));
+        match self.counts {
+            Some((0, 0)) if self.newline_changed => row.child(l.pick("末尾换行", "Final newline")),
+            Some((add, del)) => row
+                .child(div().text_color(p.success).child(format!("+{add}")))
+                .child(div().text_color(p.danger).child(format!("−{del}"))),
+            None => row
+                .text_color(p.warning)
+                .child(l.pick("按整段替换展示", "Shown as a block replacement")),
+        }
+    }
+}
+
 impl DesktopApp {
     pub(super) fn restore_button(&self, id: u64, cx: &mut Context<Self>) -> AnyElement {
         button(&self.palette(), ButtonKind::Secondary)
@@ -166,8 +185,10 @@ impl DesktopApp {
                 .child(button(&p,ButtonKind::Secondary).id("editor-compare-latest")
                     .child(l.pick("与最新版本比较","Compare with latest"))
                     .on_click(cx.listener(move|this,_:&ClickEvent,_,cx|{
-                        if let Some(t)=this.workspace.editors.tab(id){
+                        let book = &mut this.workspace.editors;
+                        if let Some(t)=book.tabs.iter_mut().find(|t| t.id==id){
                             if let Some(base)=t.conflict.take(){
+                                t.backup=book.journal.backup(t.target,&base);
                                 t.base=base;
                                 t.dirty=t.text(cx)!=t.original();
                                 t.revision+=1;
@@ -317,16 +338,7 @@ impl DesktopApp {
                     } else {
                         l.pick("修改预览", "Review")
                     })
-                    .child(
-                        div()
-                            .text_color(p.success)
-                            .child(format!("+{}", review.additions)),
-                    )
-                    .child(
-                        div()
-                            .text_color(p.danger)
-                            .child(format!("−{}", review.deletions)),
-                    ),
+                    .child(review.line_summary(&p,l)),
             )
             .child(
                 div()

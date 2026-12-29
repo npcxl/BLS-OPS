@@ -12,6 +12,8 @@ use crate::permission::{evaluate_invocation, Decision, PermissionMode};
 use crate::tools::{parse_tool_call, tool_schemas, ToolInvocation};
 
 use crate::context::{prepare_run_input, Progress};
+mod cluster;
+mod outline;
 mod team;
 
 fn batchable(request: &ToolInvocation) -> bool {
@@ -63,6 +65,10 @@ impl ToolOutcome {
 /// Implementations must not invent results: every field comes from the real
 /// SSH/SFTP operation or is reported as an error.
 pub trait ToolExecutor: Send + Sync {
+    /// Every host operation must resolve an explicit member in this scope.
+    fn cluster_mode(&self) -> bool {
+        false
+    }
     /// Only explicitly requested, identity-pinned read-only comparison targets.
     fn inspection_names(&self) -> Vec<&str> {
         Vec::new()
@@ -175,6 +181,21 @@ pub trait AgentObserver: Send {
     fn on_usage(&mut self, _usage: &rust_ops_ai::TokenUsage) {}
     /// New assistant text chunk.
     fn on_delta(&mut self, delta: &str);
+    /// Record display metadata before dispatch without changing the approval decision.
+    fn on_operation(
+        &mut self,
+        step: &AgentToolStep,
+        _read_only: bool,
+        _objective: Option<(usize, &str)>,
+        skill: Option<&str>,
+        stage: Option<rust_ops_common::events::DeploymentStage>,
+    ) {
+        match (skill, stage) {
+            (Some(id), Some(stage)) => self.on_deployment_step(step, id, stage),
+            (Some(id), None) => self.on_skill_step(step, id),
+            _ => self.on_step(step),
+        }
+    }
     /// A validated Work call with a known route. Never used for permission checks.
     fn on_skill_step(&mut self, step: &AgentToolStep, _skill: &str) {
         self.on_step(step);
@@ -377,7 +398,9 @@ async fn run_loop(
     let plan_requested = !grill && scope == Scope::Work && executor.requires_plan();
     let mut schema = tool_schemas();
     if scope != Scope::Inspector && !grill {
-        executor.extend_schema(&mut schema);
+        if !executor.cluster_mode() {
+            executor.extend_schema(&mut schema);
+        }
         if schema.as_array().is_some_and(|tools| {
             tools
                 .iter()
@@ -394,17 +417,26 @@ async fn run_loop(
             crate::tools::extend_files(&mut schema, permission != PermissionMode::ReadOnly);
         }
         skills::extend(&mut schema, delivery);
+        messages[0].content.push_str("\n多阶段工作先用一句自然语言告诉用户目标、顺序和验收方式。按可验收的成果组织步骤，把调查、变更和复核分开。每轮只发同一目标下相互独立的调用，依赖前一步结果时先等回执。切换目标、发现重要问题或改用其他方法时，在正文简述依据和下一步。不要连续堆命令、逐条播报或展示内部推理。简单问题直接回答。");
         if delivery {
             messages[0].content.push_str("\n将实际发布和上线核验分开执行，按真实用途标注 deploymentStage。核验需匹配预期版本或内容，仅 HTTP 200 不算通过。最终说明发布目标、结果和未核实项。");
         }
         messages[0].content.push_str("\n自动使用内置技能，无需用户勾选。查看服务用 list_services，查看容器用 list_containers，文件操作优先使用本次可用的专用文件工具。专用工具无法满足时再用 run_command，有对应技能时按本次命令的实际用途填写 skillId。不要为了展示标签额外执行操作。仅在用户要求查看服务时展示清单，不要声称过程查询已显示卡片。");
+        if executor.cluster_mode() {
+            cluster::scope(&mut schema, &executor.inspection_names());
+        }
         if parallel {
-            team::extend(&mut schema, executor.inspection_names());
+            team::extend(
+                &mut schema,
+                executor.inspection_names(),
+                executor.cluster_mode(),
+            );
         }
         if plan_requested {
             crate::plan::extend(&mut schema);
         } else {
-            messages[0].content.push_str("\n本轮按当前权限直接执行，不要等待计划审批。用户只要方案或明确要求暂不执行时，不做修改。");
+            outline::extend(&mut schema);
+            messages[0].content.push_str("\n本轮按当前权限直接执行，不要等待计划审批。多个独立成果的复杂任务按需用 submit_plan 说明目标，再用 step 关联调用。简单对话和单次查询不需要大纲。用户只要方案或明确要求暂不执行时，不做修改。");
         }
         // Full access uses normal conversation for genuine blockers. Tool
         // approvals remain independent, including mixed or unsolicited calls.
@@ -437,6 +469,8 @@ async fn run_loop(
     let plan_key = ToolCallId::new();
     let mut round = 0;
     let mut progress = Progress::default();
+    let mut outline = outline::Outline::default();
+    let mut silent_calls = 0usize;
     let mut requested_clarification = false;
     loop {
         round += 1;
@@ -444,8 +478,17 @@ async fn run_loop(
             for text in observer.take_supplements() {
                 docker_only = crate::tools::docker_listing(&text);
                 progress = Progress::default();
+                outline = outline::Outline::default();
+                silent_calls = 0;
                 messages.push(ChatTurn::new("user", format!("用户在执行中追加了以下要求。先简要说明将如何处理，再按最新要求继续；与旧目标冲突时以此次补充为准，已完成的步骤不要重复。\n{text}")));
             }
+        }
+        // Use the next normal request only. A reminder is not a user message
+        // and must never survive into subsequent history or start a new call.
+        let remind = silent_calls >= 6;
+        if remind {
+            messages[0].content.push_str(outline::REVIEW);
+            silent_calls = 0;
         }
         let (tokens, compacted) =
             prepare_run_input(&mut messages, Some(&schema), original_request.as_deref());
@@ -453,9 +496,14 @@ async fn run_loop(
         if cancel.is_cancelled() {
             return Err(AgentError::Ai(AiError::Cancelled));
         }
+        let request = messages.clone();
+        if remind {
+            let len = messages[0].content.len() - outline::REVIEW.len();
+            messages[0].content.truncate(len);
+        }
         let round_start = accumulated.len();
         let reply = client
-            .chat_stream_with_tools(messages.clone(), Some(schema.clone()), cancel, |delta| {
+            .chat_stream_with_tools(request, Some(schema.clone()), cancel, |delta| {
                 accumulated.push_str(delta);
                 observer.on_delta(delta);
             })
@@ -520,6 +568,9 @@ async fn run_loop(
             accumulated.push_str("\n\n");
             observer.on_delta("\n\n");
         }
+        if !accumulated[round_start..].trim().is_empty() {
+            silent_calls = 0;
+        }
         let start = messages.len();
         messages.push(reply.assistant_turn());
         // Clarification takes precedence over every operation in a mixed response.
@@ -572,6 +623,15 @@ async fn run_loop(
                     call.id,
                     "尚未执行。请单独提出一个简短问题，可附最多五个不同的选项。",
                 ));
+                continue;
+            }
+            if call.name == outline::NAME {
+                let note = if scope == Scope::Work && !grill && !plan_requested {
+                    outline.submit(&call.arguments, &mut accumulated, observer)
+                } else {
+                    "本轮不提供普通任务大纲，原有计划审阅和权限要求不变。"
+                };
+                messages.push(ChatTurn::tool_result(call.id, note));
                 continue;
             }
             if scope == Scope::Work && call.name == crate::plan::NAME {
@@ -677,6 +737,12 @@ async fn run_loop(
                 ));
                 continue;
             }
+            let cluster_scope = executor.cluster_mode();
+            let mut call = call;
+            let Some((executor, node_context)) = cluster::route(executor, &mut call) else {
+                messages.push(ChatTurn::tool_result(call.id, "ERROR: 未执行。集群操作必须指定本轮成员表中的 node；不支持当前节点之外的工具。"));
+                continue;
+            };
             let mut invocation = match parse_tool_call(&call) {
                 Ok(ToolInvocation::ServiceSnapshot) if docker_only => {
                     ToolInvocation::DockerSnapshot
@@ -774,7 +840,7 @@ async fn run_loop(
             let summary = invocation.summary();
             let label = invocation.tool_name();
             let running = AgentToolStep {
-                context: None,
+                context: node_context,
                 content_offset: 0,
                 elapsed_ms: None,
                 step_id,
@@ -789,16 +855,17 @@ async fn run_loop(
             let skill = (scope == Scope::Work)
                 .then(|| skills::route(&invocation, &call.arguments))
                 .flatten();
-            if let Some(skill) = skill.or(stage.map(|_| "release")) {
+            let skill = skill.or(stage.map(|_| "release"));
+            if let Some(skill) = skill {
                 skills::activate(&mut messages[0].content, skill);
-                if let Some(stage) = stage {
-                    observer.on_deployment_step(&running, skill, stage);
-                } else {
-                    observer.on_skill_step(&running, skill);
-                }
-            } else {
-                observer.on_step(&running);
             }
+            if scope == Scope::Work && label != "server_info" {
+                silent_calls += 1;
+            }
+            let read_only = crate::permission::classify_invocation(&invocation).risk
+                == crate::permission::ToolRisk::Read;
+            let objective = outline.phase(&call.name, &call.arguments);
+            observer.on_operation(&running, read_only, objective, skill, stage);
             let mut failure = AgentToolStatus::Failed;
             let decision = if review
                 && (!matches!(
@@ -823,7 +890,8 @@ async fn run_loop(
                     };
                     // Cancellation is handled before the atomic commit. Never drop an in-flight rollback.
                     let mut rest = Vec::new();
-                    if reason.is_some()
+                    if !cluster_scope
+                        && reason.is_some()
                         && !crate::permission::classify_invocation(&invocation).severe
                     {
                         for (id, pending) in calls.as_slice().iter().take(7) {
@@ -867,7 +935,7 @@ async fn run_loop(
                 }
                 Decision::Confirm(reason) => {
                     let mut rest = Vec::new();
-                    if batchable(&invocation) {
+                    if !cluster_scope && batchable(&invocation) {
                         for (id, pending) in calls.as_slice().iter().take(15) {
                             let Ok(candidate) = parse_tool_call(pending) else {
                                 break;
@@ -908,7 +976,7 @@ async fn run_loop(
                 inspected = true;
             }
             observer.on_step(&AgentToolStep {
-                context: None,
+                context: running.context.clone(),
                 content_offset: 0,
                 elapsed_ms: None,
                 step_id,

@@ -1,14 +1,13 @@
 //! Foreground SFTP edits retain the exact folder handle and version shown in approval.
 use super::*;
 use anyhow::ensure;
-use rust_ops_common::{
-    file_diff::{diff_lines, DiffKind},
-    ids::ToolCallId,
-    redact::redact_str,
-};
+use rust_ops_common::{ids::ToolCallId, redact::redact_str};
 use tokio_util::sync::CancellationToken;
 
-use crate::approval::FilePreview;
+use crate::{
+    approval::FilePreview,
+    file_changes::{Backup, Preview},
+};
 use rust_ops_ssh::{RemoteFileContent, TransferFolder};
 
 /// Held only by one run. The original folder and version stay bound until commit.
@@ -62,54 +61,12 @@ fn replace_literal(before: &str, old: &str, text: &str) -> Result<String> {
 }
 
 fn preview(id: ToolCallId, path: &str, before: &str, after: &str, new: bool) -> FilePreview {
-    let diff = diff_lines(before, after);
-    let mut lines = Vec::new();
-    let mut partial = diff.too_large;
-    let mut size = 0;
-    // Never render fragments from a key block in isolation.
-    let unsafe_body = [before, after]
-        .into_iter()
-        .any(|s| s.contains("PRIVATE KEY-----"));
-    if unsafe_body {
-        partial = true;
-        lines.push("含私钥，未展示差异正文。".into());
-    } else {
-        for line in diff.hunks.iter().flat_map(|h| &h.lines) {
-            let (prefix, number) = match line.kind {
-                DiffKind::Add => ("+", line.new_no),
-                DiffKind::Del => ("-", line.old_no),
-                DiffKind::Context => continue,
-            };
-            size += line.text.len();
-            if lines.len() >= 160 || size > 16000 {
-                partial = true;
-                break;
-            }
-            let safe = rust_ops_common::opskey::mask(&redact_str(line.text.trim_end_matches('\r')));
-            let safe = safe.replace(
-                |c: char| {
-                    (c.is_control() && c != '\t')
-                        || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
-                },
-                "�",
-            );
-            lines.push(format!(
-                "{prefix} {:>4}  {safe}",
-                number.unwrap_or_default()
-            ));
-        }
-    }
-    if before != after && !partial && lines.is_empty() {
-        lines.push("换行符或文件结尾发生变化".into());
-    }
     let action = if new { "新建" } else { "编辑" };
     FilePreview {
         id,
         title: format!("{action} {}", redact_str(path)),
-        lines,
-        added: diff.additions,
-        removed: diff.deletions,
-        partial,
+        path: path.to_owned(),
+        diff: Preview::new(before, after),
     }
 }
 
@@ -202,7 +159,7 @@ impl ServerToolExecutor {
                 if let Some(reason) = approval {
                     let mut previews = vec![first.preview(id)];
                     let mut pending = Vec::<(ToolCallId, Prepared)>::new();
-                    if !previews[0].partial {
+                    if previews[0].diff.omission.is_none() {
                         for (other, next) in remaining {
                             // Repeated paths are sequential patches, never siblings in a single review.
                             let ToolInvocation::FileChange { ref path, .. } = next else {
@@ -220,7 +177,7 @@ impl ServerToolExecutor {
                                 break;
                             }
                             let preview = edit.preview(other);
-                            if preview.partial {
+                            if preview.diff.omission.is_some() {
                                 break;
                             }
                             previews.push(preview);
@@ -266,13 +223,22 @@ impl ServerToolExecutor {
                     anyhow::bail!("文件已变化，未覆盖，请重新读取并核对")
                 }
                 rust_ops_ssh::EditResult::Saved { file, backup } => {
-                    gate.applied(folder, file, backup.clone(), original.version.sha256)
-                        .await;
+                    let diff = Preview::new(
+                        original.content.as_deref().unwrap_or_default(),
+                        file.content.as_deref().unwrap_or_default(),
+                    );
+                    let saved = Backup {
+                        path: backup.clone(),
+                        hash: original.version.sha256,
+                    };
+                    gate.applied(folder, file, Some(saved), diff).await;
                     format!("已编辑并验证 {path}，备份 {backup}")
                 }
             }
         } else {
-            folder.create_text(&name, &after, cancel).await?;
+            let file = folder.create_text(&name, &after, cancel).await?;
+            let diff = Preview::new("", file.content.as_deref().unwrap_or_default());
+            gate.applied(folder, file, None, diff).await;
             format!("已新建并回读验证 {path}")
         };
         Ok(Some(result))
@@ -284,7 +250,8 @@ fn literal_diff_rejects_ambiguity_and_redacts_secret_lines() {
     assert!(replace_literal("a\na", "a", "b").is_err());
     assert_eq!(replace_literal("一\n二", "二", "三\n").unwrap(), "一\n三\n");
     let diff = preview(ToolCallId::new(), "/opt/test", "old", "new", false);
-    assert_eq!((diff.added, diff.removed, diff.lines.len()), (1, 1, 2));
+    assert_eq!(diff.diff.counts, Some((1, 1)));
+    assert_eq!(diff.diff.lines.len(), 2);
     let diff = preview(
         ToolCallId::new(),
         "/test",
@@ -292,5 +259,5 @@ fn literal_diff_rejects_ambiguity_and_redacts_secret_lines() {
         "password=example-test-value",
         true,
     );
-    assert!(!diff.lines.join("").contains("example-test-value"));
+    assert!(!diff.diff.lines.join("").contains("example-test-value"));
 }

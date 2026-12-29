@@ -1,6 +1,10 @@
 //! A bounded, event-driven PTY view. Keeping it alive is independent of the selected chat.
+mod controls;
 mod history;
 mod ime;
+#[cfg(test)]
+mod smoke;
+mod window;
 use crate::{gpui_app::DesktopApp, server_service::server_session_key};
 use alacritty_terminal::{
     event::{Event, EventListener},
@@ -8,12 +12,14 @@ use alacritty_terminal::{
     term::{cell::Flags, Config, Term, TermMode},
     vte::ansi::{Color, Processor},
 };
+use controls::MenuAt;
 use gpui::{
     canvas, div, prelude::*, px, rgb, AnyElement, ClickEvent, ClipboardItem, Context, Div,
     FocusHandle, KeyDownEvent, MouseButton, Rgba, ScrollEvent, Window,
 };
 use rust_ops_common::ids::ServerId;
 use rust_ops_ssh::ShellInput;
+use rust_ops_ui::icons::Icon;
 use rust_ops_ui::widgets::{button, ButtonKind};
 use std::{collections::HashMap, time::Duration};
 use tokio::sync::mpsc::{channel, Sender};
@@ -43,6 +49,11 @@ impl EventListener for Reply {
 }
 
 struct Screen {
+    home: gpui::AnyWindowHandle,
+    popup: Option<gpui::AnyWindowHandle>,
+    opening: bool,
+    menu: Option<MenuAt>,
+    pending_paste: Option<String>,
     origin: gpui::Point<gpui::Pixels>,
     search: gpui::Entity<rust_ops_ui::text_input::TextInput>,
     finding: bool,
@@ -156,104 +167,32 @@ fn ink(color: Color, default: Rgba) -> Rgba {
 }
 
 impl DesktopApp {
-    fn paste_shell(
-        &mut self,
-        id: ServerId,
-        generation: u64,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
-            return;
-        };
-        if text.len() > 65536
-            || text
-                .chars()
-                .any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
-        {
-            self.notify_error("终端拒绝粘贴控制字符或超过 64 KiB 的文本");
-            return;
-        }
-        let Some(s) = self
-            .workspace
+    fn shell_at(&mut self, id: ServerId, generation: u64, w: &Window) -> Option<&mut Screen> {
+        let local = self.file_target().is_some_and(|(_, server)| server == id);
+        self.workspace
             .native
             .terminals
             .live
             .get_mut(&id)
-            .filter(|s| s.generation == generation && s.ended.is_none())
-        else {
-            return;
-        };
-        if !text.contains(['\r', '\n']) {
-            s.send(text.into_bytes());
-            w.focus(&s.focus, cx);
-            return;
-        }
-        let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        let bracketed = s.term.mode().contains(TermMode::BRACKETED_PASTE);
-        if !self.config.ui.terminal_options.warn(&text, bracketed) {
-            let paste = format!("\x1b[200~{}\x1b[201~", text.trim_end_matches('\n'));
-            s.send(paste.into_bytes());
-            w.focus(&s.focus, cx);
-            return;
-        }
-        let l = self.lang();
-        let buttons = [
-            gpui::PromptButton::Cancel(l.pick("取消", "Cancel").into()),
-            gpui::PromptButton::Other(l.pick("粘贴", "Paste").into()),
-        ];
-        let choice = w.prompt(
-            gpui::PromptLevel::Warning,
-            l.pick(
-                "多行文本可能立即执行命令，确认粘贴？",
-                "Pasting multiple lines may execute commands. Continue?",
-            ),
-            Some(&format!(
-                "{} {}",
-                text.lines().count(),
-                l.pick(
-                    "行，末尾换行将移除。",
-                    "lines. Trailing line breaks will be removed."
-                )
-            )),
-            &buttons,
-            cx,
-        );
-        let weak = cx.weak_entity();
-        w.spawn(cx, async move |cx| {
-            if !matches!(choice.await, Ok(1)) {
-                return;
-            }
-            let _ = cx.update(|w, cx| {
-                let _ = weak.update(cx, |a, cx| {
-                    if !a.file_target().is_some_and(|(_, current)| current == id) {
-                        return;
-                    }
-                    if let Some(s) = a
-                        .workspace
-                        .native
-                        .terminals
-                        .live
-                        .get_mut(&id)
-                        .filter(|s| s.generation == generation && s.ended.is_none())
-                    {
-                        let text = text.trim_end_matches('\n');
-                        let paste = if s.term.mode().contains(TermMode::BRACKETED_PASTE) {
-                            format!("\x1b[200~{text}\x1b[201~")
-                        } else {
-                            text.replace('\n', "\r")
-                        };
-                        s.send(paste.into_bytes());
-                        w.focus(&s.focus, cx);
-                        cx.notify()
-                    }
-                });
-            });
-        })
-        .detach();
+            .filter(|s| {
+                s.generation == generation
+                    && !s.opening
+                    && s.popup.unwrap_or(s.home) == w.window_handle()
+                    && (s.popup.is_some() || local)
+            })
     }
     fn open_shell(&mut self, id: ServerId, w: &mut Window, cx: &mut Context<Self>) {
         if !self.file_target().is_some_and(|(_, current)| current == id) {
+            return;
+        }
+        if self
+            .workspace
+            .native
+            .terminals
+            .live
+            .get(&id)
+            .is_some_and(|s| s.ended.is_none() || s.popup.is_some() || s.opening)
+        {
             return;
         }
         let Some(rt) = self.runtime.handle() else {
@@ -263,6 +202,23 @@ impl DesktopApp {
         let (tx, rx) = channel(128);
         let (out, read) = async_channel::bounded(32);
         let size = Size(80, 24);
+        self.attach_shell(id, size, tx, w, cx);
+        let generation = self.workspace.native.terminals.generation;
+        let task = rt.spawn(async move {
+            sessions
+                .shell(&server_session_key(id), rx, out, 80, 24)
+                .await
+        });
+        self.listen_shell(id, generation, task, read, cx);
+    }
+    fn attach_shell(
+        &mut self,
+        id: ServerId,
+        size: Size,
+        tx: Sender<ShellInput>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
         self.workspace.native.terminals.generation += 1;
@@ -276,6 +232,11 @@ impl DesktopApp {
         self.workspace.native.terminals.live.insert(
             id,
             Screen {
+                home: w.window_handle(),
+                popup: None,
+                opening: false,
+                menu: None,
+                pending_paste: None,
                 origin: gpui::point(px(0.), px(0.)),
                 search,
                 ime,
@@ -293,11 +254,16 @@ impl DesktopApp {
                 generation,
             },
         );
-        let task = rt.spawn(async move {
-            sessions
-                .shell(&server_session_key(id), rx, out, 80, 24)
-                .await
-        });
+        cx.notify();
+    }
+    fn listen_shell(
+        &mut self,
+        id: ServerId,
+        generation: u64,
+        task: tokio::task::JoinHandle<anyhow::Result<()>>,
+        read: async_channel::Receiver<Vec<u8>>,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |weak, cx| {
             while let Ok(mut batch) = read.recv().await {
                 while batch.len() < 256 * 1024 {
@@ -321,7 +287,9 @@ impl DesktopApp {
                         };
                         s.received |= !batch.is_empty();
                         s.parser.advance(&mut s.term, &batch);
-                        if a.selected_server == Some(id) {
+                        if let Some(popup) = s.popup {
+                            let _ = popup.update(cx, |_, w, _| w.refresh());
+                        } else if a.panel_server() == Some(id) {
                             cx.notify()
                         }
                         true
@@ -349,6 +317,8 @@ impl DesktopApp {
                     .get_mut(&id)
                     .filter(|s| s.generation == generation)
                 {
+                    s.pending_paste = None;
+                    s.menu = None;
                     s.ended = Some(msg);
                     cx.notify()
                 }
@@ -388,8 +358,32 @@ impl DesktopApp {
                             cx.listener(move |a, _: &ClickEvent, w, cx| a.open_shell(id, w, cx)),
                         ),
                 )
+                .child(
+                    button(&p, ButtonKind::Ghost)
+                        .id("pty-start-window")
+                        .child(Icon::Display.tinted(15., p.fg_muted))
+                        .child(l.pick("在新窗口打开", "Open in new window"))
+                        .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                            if a.workspace.native.terminals.live.contains_key(&id) {
+                                return;
+                            }
+                            a.open_shell(id, w, cx);
+                            if let Some(screen) = a.workspace.native.terminals.live.get(&id) {
+                                a.pop_shell(id, screen.generation, w, cx);
+                            }
+                        })),
+                )
                 .into_any_element();
         };
+        if s.popup.is_some() || s.opening {
+            return self.popped_placeholder(id, s, cx);
+        }
+        self.draw_shell(id, s, cx)
+    }
+
+    fn draw_shell(&self, id: ServerId, s: &Screen, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette();
+        let l = self.lang();
         let opts = &self.config.ui.terminal_options;
         let font = opts.font();
         let size = p.text(opts.size());
@@ -430,8 +424,8 @@ impl DesktopApp {
                 std::mem::swap(&mut fg, &mut bg)
             }
             if content.selection.is_some_and(|r| r.contains(cell.point)) {
-                bg = p.accent;
-                fg = p.on_accent;
+                bg = p.selection;
+                fg = p.fg;
             }
             if width > 0 && (start || colors != (fg, bg)) {
                 row = flush(row, &mut run, colors, &mut width)
@@ -457,78 +451,8 @@ impl DesktopApp {
         }
         rows.push(flush(row, &mut run, colors, &mut width));
         let generation = s.generation;
-        let mut actions = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(4.))
-            .flex_none();
-        for (key, title) in [
-            (
-                "copy",
-                if content.selection.is_some() {
-                    l.pick("复制选区", "Copy selection")
-                } else {
-                    l.pick("复制屏幕", "Copy screen")
-                },
-            ),
-            ("paste", l.pick("粘贴", "Paste")),
-            ("find", l.pick("查找", "Find")),
-            ("quote", l.pick("引用最近 50 行", "Quote last 50 lines")),
-            ("close", l.pick("关闭", "Close")),
-            ("restart", l.pick("重连", "Reconnect")),
-        ] {
-            if (key == "restart" && s.ended.is_none()) || (key == "paste" && s.ended.is_some()) {
-                continue;
-            }
-            actions = actions.child(
-                button(&p, ButtonKind::Ghost)
-                    .id(format!("pty-{key}"))
-                    .child(title)
-                    .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
-                        if !a.file_target().is_some_and(|(_, current)| current == id) {
-                            return;
-                        }
-                        let terminals = &mut a.workspace.native.terminals;
-                        if let Some(s) = terminals
-                            .live
-                            .get_mut(&id)
-                            .filter(|s| s.generation == generation)
-                        {
-                            match key {
-                                "copy" => {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(s.text()))
-                                }
-                                "paste" => a.paste_shell(id, generation, w, cx),
-                                "find" => {
-                                    s.finding = !s.finding;
-                                    if s.finding {
-                                        w.focus(&s.search.read(cx).focus_handle_clone(), cx)
-                                    } else {
-                                        w.focus(&s.focus, cx)
-                                    }
-                                }
-                                "quote" => {
-                                    if let Some(text) = a.terminal_reference() {
-                                        a.quote_draft(&text, w, cx)
-                                    } else {
-                                        a.notify_error(a.lang().pick(
-                                            "还没有可引用的终端输出",
-                                            "No terminal output yet",
-                                        ))
-                                    }
-                                }
-                                "close" => {
-                                    terminals.close(id);
-                                    a.focus_composer(w, cx);
-                                }
-                                _ => a.open_shell(id, w, cx),
-                            }
-                        }
-                        cx.notify()
-                    })),
-            );
-        }
+        let actions = self.shell_toolbar(id, s, cx);
+        let host = s.popup.unwrap_or(s.home);
         let entity = cx.weak_entity();
         let fh = s.focus.clone();
         let ime_focus = fh.clone();
@@ -549,6 +473,14 @@ impl DesktopApp {
             .flex_1()
             .min_h(px(0.))
             .size_full()
+            .relative()
+            .on_action(
+                cx.listener(move |a, _: &crate::gpui_app::CloseModal, w, cx| {
+                    if !a.shell_escape(id, generation, w, cx) {
+                        cx.propagate();
+                    }
+                }),
+            )
             .child(actions)
             .when(s.finding, |panel| panel.child(self.search_bar(id, s, cx)))
             .when(!s.received && s.ended.is_none() && s.error.is_none(), |d| {
@@ -581,6 +513,14 @@ impl DesktopApp {
                     .line_height(px(row_height))
                     .font(font)
                     .whitespace_nowrap()
+                    .cursor_text()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |a, e: &gpui::MouseDownEvent, w, cx| {
+                            a.shell_menu_at(id, generation, e.position, w, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |a, e: &gpui::MouseDownEvent, w, cx| {
@@ -593,6 +533,10 @@ impl DesktopApp {
                                 .get_mut(&id)
                                 .filter(|s| s.generation == generation)
                             {
+                                if s.pending_paste.is_some() {
+                                    return;
+                                }
+                                s.menu = None;
                                 s.start_select(e.position, cell_width, row_height, e.click_count);
                                 cx.notify()
                             }
@@ -630,33 +574,23 @@ impl DesktopApp {
                     )
                     .on_key_down(cx.listener(move |a, e: &KeyDownEvent, w, cx| {
                         let k = &e.keystroke;
-                        let Some(s) = a
-                            .workspace
-                            .native
-                            .terminals
-                            .live
-                            .get_mut(&id)
-                            .filter(|s| s.generation == generation)
-                        else {
+                        let Some(s) = a.shell_at(id, generation, w) else {
                             return;
                         };
-                        if k.modifiers.control
-                            && k.modifiers.shift
-                            && k.key.eq_ignore_ascii_case("f")
-                        {
-                            s.finding = true;
-                            w.focus(&s.search.read(cx).focus_handle_clone(), cx);
-                        } else if k.modifiers.control
-                            && k.modifiers.shift
-                            && k.key.eq_ignore_ascii_case("c")
-                        {
-                            cx.write_to_clipboard(ClipboardItem::new_string(s.text()));
-                        } else if k.modifiers.control
-                            && k.modifiers.shift
-                            && k.key.eq_ignore_ascii_case("v")
+                        if s.pending_paste.is_some() || s.menu.is_some() {
+                            if k.key == "escape" {
+                                s.pending_paste = None;
+                                s.menu = None;
+                                cx.notify()
+                            }
+                            cx.stop_propagation();
+                            return;
+                        }
+                        if let Some(action) =
+                            controls::shortcut(k, s.term.renderable_content().selection.is_some())
                         {
                             if !e.is_held {
-                                a.paste_shell(id, generation, w, cx)
+                                a.shell_action(id, generation, action, w, cx);
                             }
                         } else if s.ended.is_some() || !s.ime.read(cx).marked.is_empty() {
                             return;
@@ -739,7 +673,10 @@ impl DesktopApp {
                                         if let Some(s) =
                                             a.workspace.native.terminals.live.get_mut(&id)
                                         {
-                                            if s.generation != generation {
+                                            if s.generation != generation
+                                                || s.popup.unwrap_or(s.home) != host
+                                                || s.opening
+                                            {
                                                 return;
                                             }
                                             s.origin = bounds.origin;
@@ -770,6 +707,10 @@ impl DesktopApp {
                         .size_full(),
                     ),
             )
+            .when(s.pending_paste.is_some(), |d| {
+                d.child(self.paste_review(id, s, cx))
+            })
+            .when_some(s.menu, |d, at| d.child(self.shell_menu(id, s, at, cx)))
             .into_any_element()
     }
 }

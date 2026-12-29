@@ -4,8 +4,13 @@ mod changes;
 mod dialog;
 pub(crate) mod inline;
 mod preflight;
+mod receipts;
 mod view;
-use crate::{gpui_app::DesktopApp, gpui_inspector::FilePreview};
+use crate::{
+    file_changes::{Backup, Journal, Origin, Preview},
+    gpui_app::DesktopApp,
+    gpui_inspector::FilePreview,
+};
 use gpui::{AppContext, Context, Entity, Window};
 use rust_ops_common::{
     file_diff::{diff_lines, DiffLine},
@@ -26,6 +31,7 @@ pub(crate) struct EditorBook {
     serial: u64,
     closing: bool,
     rewind: Option<Target>,
+    journal: Journal,
 }
 
 struct Tab {
@@ -46,17 +52,12 @@ struct Tab {
     backup: Option<Backup>,
 }
 
-struct Backup {
-    path: String,
-    hash: String,
-}
 struct Review {
     checked: Option<&'static str>,
     restore: bool,
     bytes: String,
     rows: Vec<DiffLine>,
-    additions: u32,
-    deletions: u32,
+    counts: Option<(u32, u32)>,
     newline_changed: bool,
     page: usize,
 }
@@ -106,8 +107,10 @@ fn compare(before: &str, bytes: String) -> Result<Review, String> {
         newline_changed: before.ends_with('\n') != bytes.ends_with('\n'),
         bytes,
         rows: diff.hunks.into_iter().flat_map(|h| h.lines).collect(),
-        additions: diff.additions,
-        deletions: diff.deletions,
+        counts: diff
+            .note
+            .is_none()
+            .then_some((diff.additions, diff.deletions)),
         page: 0,
     })
 }
@@ -148,11 +151,13 @@ impl EditorBook {
         {
             self.inline = None;
         }
+        self.journal.forget(|(s, _)| s == session);
         self.active.retain(|(s, _), _| *s != session);
         self.tabs.retain(|t| t.target.0 != session);
     }
     pub fn forget_server(&mut self, server: ServerId) {
         self.inline = None;
+        self.journal.forget(|(_, s)| s == server);
         self.active.retain(|(_, s), _| *s != server);
         self.tabs.retain(|t| t.target.1 != server);
     }
@@ -273,6 +278,7 @@ impl DesktopApp {
         }
         let p = self.palette();
         let book = &mut self.workspace.editors;
+        let backup = book.journal.backup(target, file);
         let id = if let Some(tab) = book
             .tabs
             .iter_mut()
@@ -287,6 +293,7 @@ impl DesktopApp {
                 } else {
                     tab.conflict = None;
                     if !tab.dirty && tab.base.version.sha256 != file.version.sha256 {
+                        tab.backup = backup;
                         tab.base = file.clone();
                         tab.input
                             .update(cx, |field, cx| field.set_text(editable(text), window, cx));
@@ -314,7 +321,7 @@ impl DesktopApp {
                 discard: false,
                 conflict: None,
                 error: None,
-                backup: None,
+                backup,
             });
             id
         };
@@ -496,6 +503,7 @@ impl DesktopApp {
         let folder = tab.folder.clone();
         let name = tab.name.clone();
         let expected = tab.base.version.clone();
+        let before = tab.original().to_owned();
         let (tx, rx) = tokio::sync::oneshot::channel();
         let title = format!("SFTP · {}", tab.name);
         let task = self
@@ -513,7 +521,14 @@ impl DesktopApp {
                     }
                     Err(err) => Err(anyhow::anyhow!("{err}")),
                 };
-                let _ = tx.send(result);
+                let preview = match &result {
+                    Ok(EditResult::Saved { file, .. }) => file
+                        .content
+                        .as_deref()
+                        .map(|after| Preview::new(&before, after)),
+                    _ => None,
+                };
+                let _ = tx.send((result, preview));
                 outcome
             });
         if let Err(err) = task {
@@ -524,16 +539,21 @@ impl DesktopApp {
         tab.busy = true;
         tab.error = None;
         cx.spawn(async move|this,cx|{
-            let result=rx.await.unwrap_or_else(|_|Err("保存结果未确认 / Save unverified".into()));
+            let (result,preview)=rx.await.unwrap_or_else(|_|(Err("保存结果未确认 / Save unverified".into()),None));
             let _=this.update(cx,|app,cx|{
                 let current=app.file_target();
                 let p=app.palette();
-                let Some(tab)=app.workspace.editors.tab(id) else{return};
+                let book = &mut app.workspace.editors;
+                let Some(tab) = book.tabs.iter_mut().find(|t| t.id==id && t.target==target) else{return};
                 tab.busy=false;
                 tab.review=None;
                 match result {
                     Ok(EditResult::Saved{file,backup})=>{
                         tab.backup=Some(Backup{path:backup,hash:tab.base.version.sha256.clone()});
+                        if let Some(diff) = preview {
+                            let origin = if restore {Origin::Restore} else {Origin::Editor};
+                            book.journal.record(target, origin, &file, tab.backup.clone(), diff);
+                        }
                         if restore && tab.revision==revision {
                             tab.input=Self::new_editor_input(id,file.content.as_deref().unwrap_or_default(),&p,cx);
                             tab.revision=tab.revision.wrapping_add(1);
@@ -574,7 +594,7 @@ mod tests {
     #[test]
     fn review_includes_trailing_newline_and_line_numbers() {
         let r = compare("a\nb\n", "a\n中".into()).unwrap();
-        assert_eq!((r.additions, r.deletions), (1, 1));
+        assert_eq!(r.counts, Some((1, 1)));
         assert!(r.newline_changed);
         assert_eq!(r.rows.last().unwrap().new_no, Some(2));
         let r = compare("a", "a\n".into()).unwrap();

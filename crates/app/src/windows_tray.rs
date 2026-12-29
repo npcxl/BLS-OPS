@@ -203,10 +203,9 @@ pub(crate) struct Tray {
 impl Tray {
     pub(crate) fn notification_callback(
         &self,
-        target: crate::gpui_notifications::Destination,
-    ) -> impl Fn() + Send + 'static {
+    ) -> impl Fn(crate::gpui_notifications::Destination) + 'static {
         let tx = self.tx.clone();
-        move || {
+        move |target| {
             let _ = tx.try_send(Command::Notification(target));
         }
     }
@@ -298,6 +297,7 @@ impl DesktopApp {
     }
     // Reuse the existing Work heartbeat. No new polling thread or scheduler.
     pub(crate) fn poll_tray(&mut self, scheduled: bool, cx: &mut Context<Self>) {
+        self.poll_desktop_notices(cx);
         self.update_power(
             scheduled || self.chat.any_active() || self.model.active_count() > 0,
             cx,

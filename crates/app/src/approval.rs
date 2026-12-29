@@ -311,6 +311,16 @@ impl Inbox {
         self.pending.retain(|r| r.run != run);
         self.reap();
     }
+    #[cfg(windows)]
+    pub(crate) fn pending_reviews(
+        &self,
+    ) -> impl Iterator<Item = (SessionId, MessageId, ToolCallId)> + '_ {
+        self.pending
+            .iter()
+            .filter(|r| r.live())
+            .map(|r| (r.session, r.run, r.id))
+    }
+
     // Point the card at a live request only. Navigation cannot decide or renew it.
     pub(crate) fn focus_request(
         &mut self,
@@ -348,9 +358,25 @@ impl Inbox {
         self.reap();
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AccessTarget {
+    Chat(SessionId),
+    Single(SessionId, ServerId),
+}
+
 impl DesktopApp {
+    pub(crate) fn access_target(&self) -> Option<AccessTarget> {
+        let session = self.chat.current_session?;
+        if self.cluster().is_some() {
+            Some(AccessTarget::Chat(session))
+        } else {
+            Some(AccessTarget::Single(session, self.selected_server?))
+        }
+    }
     pub fn access(&self) -> PermissionMode {
-        self.access_for(self.selected_server)
+        self.cluster()
+            .map(|g| g.access())
+            .unwrap_or_else(|| self.access_for(self.selected_server))
     }
     pub fn access_label(&self) -> &'static str {
         if let Some(access) = self.database_access() {
@@ -369,11 +395,11 @@ impl DesktopApp {
     }
     pub(crate) fn choose_access(
         &mut self,
-        bound: Option<(SessionId, ServerId)>,
+        target: AccessTarget,
         value: PermissionMode,
         cx: &mut Context<Self>,
     ) {
-        if self.offline() || self.chat.current_session.zip(self.selected_server) != bound {
+        if self.offline() || self.access_target() != Some(target) {
             return;
         }
         if self.chat.active_in_current() {
@@ -383,8 +409,14 @@ impl DesktopApp {
             ));
             return;
         }
-        if let Some(key) = bound {
-            self.save_task_access(key.0, key.1, value);
+        match target {
+            AccessTarget::Chat(id) => {
+                if let Some(group) = self.config.ui.clusters.get_mut(&id) {
+                    group.set_access(value);
+                    self.persist_config();
+                }
+            }
+            AccessTarget::Single(session, server) => self.save_task_access(session, server, value),
         }
         if value == PermissionMode::Full && self.requires_review() {
             self.runtime.events().notify(
@@ -419,20 +451,21 @@ impl DesktopApp {
                 .into_any_element();
         }
         let mode = self.access();
+        let cluster_session = self.cluster().is_some();
         let bound = self.chat.current_session.zip(self.selected_server);
         let mut col = div()
             .flex()
             .flex_col()
             .gap(px(9.))
             .child(l.pick("当前对话的执行权限", "Access for this chat"));
-        if bound.is_none() {
+        let Some(target) = self.access_target() else {
             return col
                 .child(l.pick(
                     "请先选择服务器或数据库对话",
                     "Select a server or database chat first",
                 ))
                 .into_any_element();
-        }
+        };
         if self.offline() {
             let Some((_, server)) = bound else {
                 return col.into_any_element();
@@ -481,10 +514,12 @@ impl DesktopApp {
                 )
                 .into_any_element();
         }
-        col = col.child(crate::gpui_management::note(&p, l.pick(
+        col = col.child(crate::gpui_management::note(&p, if cluster_session {
+            l.pick("整个集群共用此对话的权限，不修改单机设置。","One access mode for the entire cluster. Individual server settings stay unchanged.")
+        } else {l.pick(
             "三种模式均允许只读检查。发送时打开的当前网页可按需向模型提供脱敏摘要，切换页面后失效。",
             "All modes allow inspection. The page visible at send time can provide a redacted excerpt to the model on demand. Switching pages ends access.",
-        )));
+        )}));
         for (value, title, help) in [
             (
                 PermissionMode::ReadOnly,
@@ -535,7 +570,7 @@ impl DesktopApp {
                             .child(help),
                     )
                     .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
-                        a.choose_access(bound, value, cx)
+                        a.choose_access(target, value, cx)
                     })),
             )
         }
@@ -568,31 +603,39 @@ impl DesktopApp {
         );
         col.into_any_element()
     }
+    fn review_target(&self) -> Option<(SessionId, ServerId)> {
+        let session = self.chat.current_session?;
+        let Some(group) = self.cluster() else {
+            return self.selected_server.map(|id| (session, id));
+        };
+        let run = self.chat.current_active()?.message_id;
+        self.workspace
+            .native
+            .approvals
+            .pending
+            .iter()
+            .find(|r| r.session == session && r.run == run && group.contains(r.server) && r.live())
+            .map(|r| (session, r.server))
+    }
     pub(crate) fn pending_approval(&self) -> bool {
-        self.chat
-            .current_session
-            .zip(self.selected_server)
-            .is_some_and(|key| {
-                self.workspace
-                    .native
-                    .approvals
-                    .pending
-                    .iter()
-                    .any(|r| (r.session, r.server) == key && r.live())
-            })
+        self.review_target().is_some_and(|key| {
+            self.workspace
+                .native
+                .approvals
+                .pending
+                .iter()
+                .any(|r| (r.session, r.server) == key && r.live())
+        })
     }
     pub(crate) fn approval_for(&self, step: ToolCallId) -> bool {
-        self.chat
-            .current_session
-            .zip(self.selected_server)
-            .is_some_and(|key| {
-                self.workspace
-                    .native
-                    .approvals
-                    .pending
-                    .iter()
-                    .any(|r| r.id == step && (r.session, r.server) == key && r.live())
-            })
+        self.review_target().is_some_and(|key| {
+            self.workspace
+                .native
+                .approvals
+                .pending
+                .iter()
+                .any(|r| r.id == step && (r.session, r.server) == key && r.live())
+        })
     }
 
     fn decide_once(
@@ -604,8 +647,7 @@ impl DesktopApp {
         cx: &mut Context<Self>,
     ) {
         let a = self;
-        if a.chat.current_session.zip(a.selected_server) != Some(key) || !a.decision_keys_enabled()
-        {
+        if a.review_target() != Some(key) || !a.decision_keys_enabled() {
             return;
         }
         let still_active = a.chat.messages.last().is_some_and(|m| {
@@ -614,9 +656,14 @@ impl DesktopApp {
                 .is_some_and(|active| active.message_id == m.id)
                 && m.streaming
                 && m.steps.iter().any(|s| {
-                    s.step_id == id && s.status == rust_ops_common::events::AgentToolStatus::Running
+                    s.step_id == id
+                        && s.status == rust_ops_common::events::AgentToolStatus::Running
+                        && (a.cluster().is_none()
+                            || s.context
+                                .as_ref()
+                                .is_some_and(|target| target.server == key.1))
                 })
-        }) && a.chat.current_session.zip(a.selected_server) == Some(key);
+        }) && a.review_target() == Some(key);
         let stopping = a.stopping_reply();
         let response = if choice == Decision::Declined {
             Response::default()
@@ -728,18 +775,23 @@ mod tests {
             command: "systemctl stop site".into(),
             timeout_seconds: 30,
         };
+        let step = ToolCallId::new();
         let steer = async {
             inbox.pending.push(rx.recv().await.unwrap());
+            #[cfg(windows)]
+            assert_eq!(
+                inbox.pending_reviews().collect::<Vec<_>>(),
+                vec![(gate.session, run, step)]
+            );
             assert!(inbox.can_steer(run));
             inbox.withdraw_for_update(MessageId::new());
             assert!(inbox.waiting(gate.session));
             inbox.withdraw_for_update(run);
             assert!(!inbox.waiting(gate.session));
+            #[cfg(windows)]
+            assert!(inbox.pending_reviews().next().is_none());
         };
-        let (approved, _) = tokio::join!(
-            gate.ask(ToolCallId::new(), &cmd, String::new(), vec![]),
-            steer
-        );
+        let (approved, _) = tokio::join!(gate.ask(step, &cmd, String::new(), vec![]), steer);
         assert!(!approved);
     }
     #[tokio::test]

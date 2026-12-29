@@ -109,6 +109,7 @@ async fn check_review(approved: bool, mode: PermissionMode) {
         let sent = requests.lock().unwrap();
         assert!(sent[0].contains("当前为规划模式"));
         assert!(sent[0].contains("update_plan"));
+        assert!(!sent[0].contains("submit_plan"));
         assert!(!sent[4].contains("当前为规划模式"));
         assert!(sent[4].contains(&format!("规划阶段结束。本轮执行权限仍为{}", mode.label())));
         assert!(sent[4].contains("review-first-then-verify"));

@@ -401,6 +401,11 @@ impl DesktopApp {
         self.servers.retain(|s| !servers.contains(&s.id));
         self.config.ui.targets.retain(|_, id| !servers.contains(id));
         for id in &servers {
+            for group in self.config.ui.clusters.values_mut() {
+                group.invalidate(*id)
+            }
+        }
+        for id in &servers {
             self.config.ui.access.forget_server(*id);
         }
         self.config

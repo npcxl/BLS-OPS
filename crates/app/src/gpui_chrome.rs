@@ -220,15 +220,25 @@ pub(crate) fn hint(
 }
 
 impl DesktopApp {
-    pub(crate) fn task_tools(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn chat_tools(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let l = self.lang();
         let n = self.model.active_count();
         let label = l.pick("任务工具", "Task tools");
-        icon_button(&p)
+        let open = self.config.ui.right_panel_visible;
+        let panel_label = if open {
+            l.pick("收起右侧面板", "Hide side panel")
+        } else {
+            l.pick("展开右侧面板", "Show side panel")
+        };
+        let tasks = icon_button(&p)
             .id("open-tasks")
             .flex_none()
             .h(px(28.))
+            .min_w(px(28.))
+            .px(px(6.))
+            .justify_center()
+            .rounded(px(6.))
             .aria_label(label)
             .tooltip(hint(&p, label))
             .motion_icon(Icon::Workflow, 16., p.icon())
@@ -237,7 +247,28 @@ impl DesktopApp {
             })
             .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
                 a.execute_command(CommandAction::ShowAux(AuxTab::Tasks), w, cx)
-            }))
+            }));
+        let toggle = icon_button(&p)
+            .id("toggle-right")
+            .flex_none()
+            .size(px(28.))
+            .px(px(0.))
+            .justify_center()
+            .rounded(px(6.))
+            .aria_label(panel_label)
+            .tooltip(hint(&p, panel_label))
+            .when(open, |b| b.bg(p.active))
+            .motion_icon(Icon::RightPanel, 16., p.nav_icon(open))
+            .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
+                a.execute_command(CommandAction::ToggleRightPanel, w, cx)
+            }));
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(tasks)
+            .child(toggle)
             .into_any_element()
     }
     pub(crate) fn render_topbar(
@@ -250,10 +281,6 @@ impl DesktopApp {
         let l = self.lang();
         let native_buttons = cfg!(target_os = "macos") && !window.is_fullscreen();
         let caption_buttons = cfg!(target_os = "windows") && !window.is_fullscreen();
-        let in_chat = self.workspace.picker != Some(crate::gpui_picker::Picker::NewTask)
-            && self.workspace.native.page.is_none();
-        let open = in_chat && self.config.ui.right_panel_visible;
-
         let back = self.history_arrow(false, cx);
         let forward = self.history_arrow(true, cx);
         let menu = brand_motion::menu(&p, window, cx);
@@ -277,8 +304,7 @@ impl DesktopApp {
                 .active(move |s| s.bg(p.active))
                 .aria_label(label.to_owned())
                 .tooltip(hint(&p, label))
-                .when(id == "toggle-right" && open, |button| button.bg(p.active))
-                .motion_icon(icon, 15.5, p.nav_icon(id == "toggle-right" && open))
+                .motion_icon(icon, 15.5, p.icon())
                 .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                     this.execute_command(command.clone(), w, cx)
                 }))
@@ -321,38 +347,6 @@ impl DesktopApp {
             .relative()
             .child(brand)
             .child(drag_region().flex_1().min_w(px(12.)))
-            .child(
-                icon_button(&p)
-                    .id("notice-center")
-                    .aria_label(l.pick("通知中心", "Notifications"))
-                    .flex_none()
-                    .size(px(28.))
-                    .justify_center()
-                    .rounded(px(6.))
-                    .tooltip(hint(&p, l.pick("通知中心", "Notifications")))
-                    .motion_icon(Icon::Bell, 15.5, p.icon())
-                    .on_click(cx.listener(|app, event: &ClickEvent, _, cx| {
-                        app.open_notice_menu(event.position(), cx);
-                    }))
-                    .relative()
-                    .when(self.workspace.notices.unread > 0, |b| {
-                        b.child(
-                            div()
-                                .absolute()
-                                .right(px(4.))
-                                .top(px(3.))
-                                .rounded_full()
-                                .size(px(6.5))
-                                .bg(p.ai),
-                        )
-                    }),
-            )
-            .child(action(
-                "toggle-right",
-                Icon::RightPanel,
-                l.pick("切换工作区面板", "Toggle side panel"),
-                CommandAction::ToggleRightPanel,
-            ))
             .child(self.title_search(window, cx))
             .when(caption_buttons, |bar| {
                 bar.child(caption_controls(&p, l, window.is_maximized()))

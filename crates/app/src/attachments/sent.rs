@@ -128,6 +128,14 @@ fn split_marker(rest: &str) -> Option<(&str, &str)> {
 }
 
 fn extract(text: &str) -> (String, Vec<String>) {
+    if let Some((body, rest)) = rust_ops_ai::message_file::unpack(text) {
+        let (extra, names) = extract_attachments(rest);
+        return (format!("{body}{extra}"), names);
+    }
+    extract_attachments(text)
+}
+
+fn extract_attachments(text: &str) -> (String, Vec<String>) {
     let mut names = Vec::new();
     let mut rest = text.trim_end();
     // Legacy dual-route messages emitted remote paths right after media markers.
@@ -298,6 +306,20 @@ pub(crate) fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn automatic_file_edits_round_trip_without_losing_whitespace_or_literal_markers() {
+        let body = format!(
+            "  {}\r\n\n[本轮对话附件 · example.png]\n  ",
+            "文".repeat(2001)
+        );
+        let message = rust_ops_ai::message_file::pack(body.clone());
+        assert_eq!(clean_text(&message), body);
+        assert_eq!(
+            extract(&(message + "\n\n[本轮对话附件 · photo.png]")),
+            (body, vec!["photo.png".to_owned()])
+        );
+    }
+
     #[test]
     fn sent_media_keeps_order_without_opening_paths() {
         let (body, items) = extract("查看\n\n[本轮对话附件 · a.png]\n\n[本轮对话附件 · b.pdf]");

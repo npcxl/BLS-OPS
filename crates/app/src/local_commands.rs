@@ -291,7 +291,7 @@ impl DesktopApp {
         let panel = match t.as_str() {
             "打开终端" => Some(AuxTab::Terminal),
             "打开远程文件" => Some(AuxTab::Files),
-            "打开服务监控" => Some(AuxTab::Monitor),
+            "打开实时监控" | "打开服务监控" => Some(AuxTab::Monitor),
             "打开Docker" | "打开docker" | "打开容器面板" | "打开Docker容器" | "打开docker容器" => {
                 Some(AuxTab::Docker)
             }

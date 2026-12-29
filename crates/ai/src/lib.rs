@@ -10,6 +10,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod media;
+pub mod message_file;
 pub use media::ModelFile;
 mod responses;
 pub mod run_options;
@@ -152,10 +153,10 @@ impl ChatTurn {
         }
     }
 
-    fn to_wire(&self) -> serde_json::Value {
+    fn to_wire(&self, message_file: bool) -> serde_json::Value {
         let mut value = serde_json::json!({
             "role": self.role,
-            "content": self.wire_content(false),
+            "content": self.wire_content(false, message_file),
         });
         if let Some(tool_calls) = &self.tool_calls {
             value["tool_calls"] = serde_json::json!(tool_calls
@@ -303,6 +304,7 @@ pub struct OpenAiClient {
     base_url: String,
     http: reqwest::Client,
     responses: AtomicBool,
+    inline_message_file: AtomicBool,
     reconnect: Option<Box<Reconnect>>,
 }
 
@@ -343,6 +345,7 @@ impl OpenAiClient {
         Ok(Self {
             reconnect: None,
             responses: AtomicBool::new(responses::preferred(&base_url)),
+            inline_message_file: AtomicBool::new(false),
             base_url,
             config,
             http,
@@ -495,6 +498,15 @@ impl OpenAiClient {
                     on_delta(delta);
                 })
                 .await;
+            // Only an explicit format rejection before any output can be retried
+            // as UTF-8 text. Never resend a file due to a tool or stream error.
+            if !visible
+                && result.as_ref().is_err_and(message_file::unsupported)
+                && self.message_file_index(&messages).is_some()
+                && !self.inline_message_file.swap(true, Ordering::Relaxed)
+            {
+                continue;
+            }
             if self.reconnect.is_none()
                 || visible
                 || !matches!(
@@ -527,9 +539,10 @@ impl OpenAiClient {
                 .respond(messages, tools, cancel, retry, &mut on_delta)
                 .await;
         }
+        let current_file = self.message_file_index(messages);
         let mut body = serde_json::json!({
             "model": self.config.model,
-            "messages": messages.iter().map(ChatTurn::to_wire).collect::<Vec<_>>(),
+            "messages": messages.iter().enumerate().map(|(i,turn)| turn.to_wire(Some(i) == current_file)).collect::<Vec<_>>(),
             "stream": true,
             "stream_options": { "include_usage": true },
         });

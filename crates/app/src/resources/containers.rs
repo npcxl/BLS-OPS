@@ -197,7 +197,7 @@ impl DesktopApp {
         let d = &self.workspace.native.data.containers;
         let Some(owner) = self.file_target() else {
             let db = self.bound_database().is_some();
-            let target = self.selected_server;
+            let target = self.panel_server();
             let subtitle = if db {
                 l.pick(
                     "当前是数据库会话。请切换到服务器对话查看容器。",
@@ -241,7 +241,7 @@ impl DesktopApp {
                                 l.pick("选择服务器", "Choose server")
                             })
                             .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
-                                if a.selected_server != target || a.connecting() {
+                                if a.panel_server() != target || a.panel_connecting() {
                                     return;
                                 }
                                 if let Some(id) = target {

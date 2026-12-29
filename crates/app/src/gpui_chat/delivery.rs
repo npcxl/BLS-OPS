@@ -212,6 +212,7 @@ mod tests {
             tool: "run_command".into(),
             status,
             context: Some(StepContext {
+                read_only: None,
                 server,
                 batch: 1,
                 skill_id: None,

@@ -475,10 +475,14 @@ impl DesktopApp {
             panel = panel.child(div().text_color(p.danger).child(e.clone()));
         }
         if let Some(review) = &i.proposal {
-            panel = panel.child(div().text_color(p.fg_muted).child(format!(
-                "修改预览  +{}  −{}",
-                review.additions, review.deletions
-            )));
+            panel = panel.child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .text_color(p.fg_muted)
+                    .child(self.lang().pick("修改预览", "Review"))
+                    .child(review.line_summary(&p, self.lang())),
+            );
             let mut lines = div()
                 .id("inline-diff")
                 .max_h(px(168.))

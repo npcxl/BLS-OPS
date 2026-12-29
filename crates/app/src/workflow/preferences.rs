@@ -484,36 +484,6 @@ impl DesktopApp {
                         "Tasks run under current access. Start a message with /plan to review that task first.",
                     )),
                 );
-                let mut levels = div().flex().flex_wrap().items_center().gap(px(6.));
-                for i in 0..5u8 {
-                    let label = depth_label(i, l);
-                    let active = v.depth == i;
-                    levels = levels.child(
-                        button(
-                            &p,
-                            if active {
-                                ButtonKind::Primary
-                            } else {
-                                ButtonKind::Secondary
-                            },
-                        )
-                        .id(("work-depth", i as usize))
-                        .h(px(28.))
-                        .px(px(10.))
-                        .py(px(0.))
-                        .rounded(px(6.))
-                        .child(label)
-                        .on_click(cx.listener(
-                            move |a, _: &ClickEvent, _, cx| {
-                                let mut v = a.edited_work();
-                                v.depth = i;
-                                a.save_overrides(a.workspace.work.scope.clone(), v);
-                                a.persist_config();
-                                cx.notify()
-                            },
-                        )),
-                    )
-                }
                 let mut params = div()
                     .flex()
                     .flex_col()
@@ -554,15 +524,6 @@ impl DesktopApp {
                     }
                 }
                 page = page
-                    .child(crate::gpui_settings::setting_block(
-                        &p,
-                        l.pick("默认思考深度", "Default thinking depth"),
-                        l.pick(
-                            "控制下一轮对话发送给模型的推理强度。",
-                            "Controls reasoning depth requested for new turns.",
-                        ),
-                        levels,
-                    ))
                     .child(rust_ops_ui::widgets::h_line(p.hairline))
                     .child(crate::gpui_settings::setting_block(
                         &p,

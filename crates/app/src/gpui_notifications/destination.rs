@@ -1,5 +1,5 @@
 //! In-memory notification targets. Neither session IDs nor commands are
-//! serialized into a Windows toast. Activation can only navigate.
+//! serialized into a desktop alert. Activation can only navigate.
 use super::*;
 use rust_ops_common::{
     events::ChatOutcome,
@@ -29,6 +29,7 @@ impl Destination {
             enabled(ui, level)
         }
     }
+    #[cfg(not(windows))]
     pub(super) fn toast(self, l: Language, level: NoticeLevel) -> &'static str {
         match self {
             Self::Approval(..) => l.pick(

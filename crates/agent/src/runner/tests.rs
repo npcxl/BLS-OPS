@@ -1,4 +1,5 @@
 use super::*;
+mod cluster;
 mod reviews;
 use rust_ops_ai::{AiClientConfig, OpenAiClient};
 use rust_ops_common::events::{AgentToolStatus, AgentToolStep};
@@ -724,4 +725,201 @@ async fn deployment_tags_never_change_permission_or_turn_an_inventory_into_a_pub
         ]
     );
     assert_eq!(executor.calls.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn silent_work_gets_one_stage_review_without_an_extra_request_or_approval() {
+    let calls = (0..6).map(|i| serde_json::json!({
+        "index": i, "id": format!("check_{i}"),
+        "function":{"name":"run_command","arguments":format!(r#"{{"command":"ls /tmp/fixture{i}"}}"#)}
+    })).collect::<Vec<_>>();
+    let batch = serde_json::json!({"choices":[{"delta":{"tool_calls":calls},"finish_reason":"tool_calls"}]});
+    let next = serde_json::json!({"choices":[{"delta":{"content":"目录已核对，接下来检查文件。","tool_calls":[
+        {"index":0,"id":"verify","function":{"name":"read_file","arguments":r#"{"path":"/tmp/fixture"}"#}}
+    ]},"finish_reason":"tool_calls"}]});
+    let requests = Arc::new(Mutex::new(vec![]));
+    let replies = vec![
+        sse_response(&[&batch.to_string()]),
+        sse_response(&[&next.to_string()]),
+        sse_response(&[
+            r#"{"choices":[{"delta":{"content":"核对完成。"},"finish_reason":"stop"}]}"#,
+        ]),
+    ];
+    let client = OpenAiClient::new(AiClientConfig {
+        base_url: spawn_model_server(replies, requests.clone()).await,
+        model: "fixture".into(),
+        api_key: "fixture".into(),
+        allow_insecure_http: true,
+        timeout_seconds: 5,
+    })
+    .unwrap();
+    let exec = MockExecutor {
+        calls: Mutex::new(vec![]),
+        replies: Mutex::new(vec![]),
+    };
+    let mut sink = RecordingObserver {
+        supplemental: vec![],
+        deltas: String::new(),
+        steps: vec![],
+    };
+    let result = run_work_agent(
+        &client,
+        &exec,
+        PermissionMode::ReadOnly,
+        vec![ChatTurn::new("user", "检查目录和文件")],
+        &CancellationToken::new(),
+        &mut sink,
+    )
+    .await
+    .unwrap();
+    assert_eq!(exec.calls.lock().unwrap().len(), 7);
+    assert_eq!(result.rounds, 3);
+    assert_eq!(result.content, "目录已核对，接下来检查文件。\n\n核对完成。");
+    assert_eq!(sink.deltas, result.content);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0].contains("按可验收的成果组织步骤"));
+    assert_eq!(
+        requests
+            .iter()
+            .map(|r| r.contains("阶段复核："))
+            .collect::<Vec<_>>(),
+        [false, true, false]
+    );
+    assert!(requests.iter().all(|r| !r.contains("update_plan")));
+}
+
+#[tokio::test]
+async fn direct_outline_labels_only_linked_calls_without_changing_permissions() {
+    #[derive(Default)]
+    struct Sink {
+        prose: String,
+        labels: Vec<Option<String>>,
+        outcomes: Vec<AgentToolStatus>,
+    }
+    impl AgentObserver for Sink {
+        fn on_delta(&mut self, text: &str) {
+            self.prose.push_str(text);
+        }
+        fn on_operation(
+            &mut self,
+            _: &AgentToolStep,
+            _: bool,
+            objective: Option<(usize, &str)>,
+            _: Option<&str>,
+            _: Option<rust_ops_common::events::DeploymentStage>,
+        ) {
+            self.labels.push(objective.map(|(_, s)| s.into()));
+        }
+        fn on_step(&mut self, step: &AgentToolStep) {
+            assert_ne!(step.tool, crate::plan::NAME);
+            self.outcomes.push(step.status);
+        }
+    }
+    let calls = [
+        (
+            "submit_plan",
+            serde_json::json!({"summary":"先核对目录，再检查服务。","steps":[{"id":"dir","title":"核对目录"},{"id":"svc","title":"检查服务"}]}),
+        ),
+        (
+            "run_command",
+            serde_json::json!({"command":"pwd","step":"dir"}),
+        ),
+        (
+            "run_command",
+            serde_json::json!({"command":"ls","step":"dir"}),
+        ),
+        (
+            "run_command",
+            serde_json::json!({"command":"touch /tmp/fixture","step":"svc"}),
+        ),
+        (
+            "run_command",
+            serde_json::json!({"command":"id","step":"unknown"}),
+        ),
+        ("list_dir", serde_json::json!({"path":"/tmp"})),
+    ];
+    let replies = calls.iter().enumerate().map(|(i,(name,args))| {
+        let payload=serde_json::json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":format!("id_{i}"),"function":{"name":name,"arguments":args.to_string()}}]},"finish_reason":"tool_calls"}]});
+        sse_response(&[&payload.to_string()])
+    }).chain(std::iter::once(sse_response(&[r#"{"choices":[{"delta":{"content":"检查结束。"},"finish_reason":"stop"}]}"#]))).collect();
+    let requests = Arc::new(Mutex::new(vec![]));
+    let client = OpenAiClient::new(AiClientConfig {
+        base_url: spawn_model_server(replies, requests.clone()).await,
+        model: "stub".into(),
+        api_key: "fixture".into(),
+        allow_insecure_http: true,
+        timeout_seconds: 5,
+    })
+    .unwrap();
+    let executor = MockExecutor {
+        calls: Mutex::new(vec![]),
+        replies: Mutex::new(vec![]),
+    };
+    let mut sink = Sink::default();
+    let result = run_work_agent(
+        &client,
+        &executor,
+        PermissionMode::ReadOnly,
+        vec![ChatTurn::new("user", "核对目录并检查服务")],
+        &CancellationToken::new(),
+        &mut sink,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.content, "先核对目录，再检查服务。\n\n检查结束。");
+    assert_eq!(sink.prose, result.content);
+    assert_eq!(
+        sink.labels.iter().map(|s| s.as_deref()).collect::<Vec<_>>(),
+        [
+            Some("核对目录"),
+            Some("核对目录"),
+            Some("检查服务"),
+            None,
+            None
+        ]
+    );
+    assert_eq!(sink.outcomes.len(), 5);
+    assert_eq!(sink.outcomes[2], AgentToolStatus::Blocked);
+    assert_eq!(executor.calls.lock().unwrap().len(), 4);
+    let sent = requests.lock().unwrap();
+    assert!(sent[0].contains("submit_plan") && !sent[0].contains("update_plan"));
+}
+
+#[test]
+fn rejected_outline_and_existing_prose_do_not_inject_another_opening() {
+    let mut sink = RecordingObserver {
+        supplemental: vec![],
+        deltas: String::new(),
+        steps: vec![],
+    };
+    let mut outline = outline::Outline::default();
+    let mut prose = String::new();
+    let valid = r#"{"summary":"先查目录，再核对服务。","steps":[{"id":"one","title":"核对目录"},{"id":"two","title":"检查服务"}]}"#;
+    for invalid in [
+        valid.replace("two", "one"),
+        valid.replace("检查服务", "ls /etc"),
+        valid.replace("核对目录", "核对\\n目录"),
+    ] {
+        outline.submit(&invalid, &mut prose, &mut sink);
+        assert!(outline.phase("run_command", r#"{"step":"one"}"#).is_none());
+        assert!(prose.is_empty());
+    }
+    prose.push_str("先检查运行状态。");
+    outline.submit(valid, &mut prose, &mut sink);
+    assert_eq!(prose, "先检查运行状态。");
+    assert!(sink.deltas.is_empty());
+    assert!(outline.phase("server_info", r#"{"step":"one"}"#).is_none());
+    let reordered = r#"{"summary":"调整顺序。","steps":[{"id":"two","title":"检查服务"},{"id":"new","title":"核对目录"}]}"#;
+    outline.submit(reordered, &mut prose, &mut sink);
+    assert_eq!(outline.phase("run_command", r#"{"step":"one"}"#), None);
+    assert_eq!(
+        outline.phase("run_command", r#"{"step":"two"}"#),
+        Some((1, "检查服务"))
+    );
+    assert_eq!(
+        outline.phase("run_command", r#"{"step":"new"}"#),
+        Some((2, "核对目录"))
+    );
+    assert_eq!(prose, "先检查运行状态。");
 }

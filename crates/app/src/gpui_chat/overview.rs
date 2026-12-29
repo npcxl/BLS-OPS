@@ -24,11 +24,15 @@ impl DesktopApp {
             .overflow_y_scroll()
             .p(px(14.))
             .text_size(p.text(13.));
-        let target = self
-            .servers
-            .iter()
-            .find(|s| Some(s.id) == self.selected_server)
-            .map(|s| s.name.as_str())
+        let cluster_title = self.cluster().map(|g| self.cluster_label(g));
+        let target = cluster_title
+            .as_deref()
+            .or_else(|| {
+                self.servers
+                    .iter()
+                    .find(|s| Some(s.id) == self.selected_server)
+                    .map(|s| s.name.as_str())
+            })
             .unwrap_or("本地");
         let wait = self.pending_approval();
         let state = if wait {
@@ -138,9 +142,13 @@ impl DesktopApp {
             }
         }
         let paths = self.changed_paths();
-        page = page.child(section(format!("文件变更 · {}", paths.len())));
+        page = page.child(section(format!(
+            "{} · {}",
+            l.pick("文件变更", "File changes"),
+            paths.len()
+        )));
         for path in paths {
-            page = page.child(note(&p, path))
+            page = page.child(note(&p, rust_ops_common::redact::redact_str(path)))
         }
         let mut actions = div().flex().flex_wrap().gap(px(6.)).mt(px(14.));
         for (i, tab) in [AuxTab::Changes, AuxTab::Output, AuxTab::Tasks]

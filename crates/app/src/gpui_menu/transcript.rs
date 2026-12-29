@@ -80,8 +80,8 @@ impl DesktopApp {
             {
                 menu.separate();
                 menu.add(
-                    Icon::Plus,
-                    l.pick("从此处分支", "Branch from here"),
+                    Icon::Git,
+                    l.pick("从此处分支", "Fork from here"),
                     Hint::None,
                     m.error.is_none() && !m.cancelled,
                     move |a, w, cx| a.branch_at(id, false, w, cx),

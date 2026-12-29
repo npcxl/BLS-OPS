@@ -386,6 +386,7 @@ mod tests {
             .unwrap();
         let step = AgentToolStep {
             context: Some(rust_ops_common::events::StepContext {
+                read_only: None,
                 deployment: None,
                 skill_id: None,
                 server,

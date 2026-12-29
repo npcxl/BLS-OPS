@@ -16,6 +16,7 @@ pub(crate) const GUTTER: f32 = 8.;
 pub(crate) enum TaskGroup {
     Server(ServerId),
     Database(uuid::Uuid),
+    Cluster(SessionId),
     Local,
 }
 
@@ -84,6 +85,7 @@ pub(crate) struct WorkspaceUi {
     pub input_usage: HashMap<SessionId, (usize, bool, Option<u64>)>,
     pub interruptions: crate::checkpoint::Interruptions,
     pub model_retry: std::collections::HashMap<rust_ops_common::ids::MessageId, (usize, usize)>,
+    pub model_wait: HashMap<rust_ops_common::ids::MessageId, std::time::Instant>,
     pub compacting: std::collections::HashSet<rust_ops_common::ids::MessageId>,
     pub has_draft: bool,
     pub replying_to: Option<(
@@ -93,7 +95,8 @@ pub(crate) struct WorkspaceUi {
     pub expanded_files: std::collections::HashSet<rust_ops_common::ids::ToolCallId>,
     pub expanded_steps: std::collections::HashSet<rust_ops_common::ids::ToolCallId>,
     pub evidence: crate::gpui_chat::evidence::View,
-    pub show_output: std::collections::HashSet<rust_ops_common::ids::ToolCallId>,
+    pub show_output: HashMap<rust_ops_common::ids::ToolCallId, bool>,
+    pub open_sections: HashMap<rust_ops_common::ids::ToolCallId, bool>,
     pub expanded_services: std::collections::HashSet<String>,
     pub service_pages: HashMap<String, ServicePage>,
     pub service_preview: Option<crate::gpui_chat::ServicePreview>,
@@ -120,6 +123,7 @@ pub(crate) struct WorkspaceUi {
     pub attachments: HashMap<SessionId, crate::attachments::Files>,
     pub drafts: HashMap<SessionId, rust_ops_ui::text_area::Draft>,
     pub material_count: usize,
+    pub long_draft: bool,
     pub started_at: std::time::Instant,
     pub error: Option<String>,
 }
@@ -199,6 +203,7 @@ impl WorkspaceUi {
             input_usage: Default::default(),
             interruptions: Default::default(),
             model_retry: Default::default(),
+            model_wait: Default::default(),
             compacting: Default::default(),
             has_draft: false,
             expanded_files: Default::default(),
@@ -212,6 +217,7 @@ impl WorkspaceUi {
             expanded_text: Default::default(),
             evidence: Default::default(),
             show_output: Default::default(),
+            open_sections: Default::default(),
             reply_durations: Default::default(),
             create_after_save: false,
             folded_groups: Default::default(),
@@ -222,6 +228,7 @@ impl WorkspaceUi {
             attachments: HashMap::new(),
             drafts: HashMap::new(),
             material_count: 0,
+            long_draft: false,
             started_at: std::time::Instant::now(),
             error: None,
         }
@@ -230,6 +237,9 @@ impl WorkspaceUi {
 
 impl DesktopApp {
     pub(crate) fn bind_target(&mut self, target: Option<ServerId>, cx: &mut Context<Self>) {
+        if self.cluster().is_some() {
+            return;
+        }
         if self.selected_server != target {
             self.reset_service_filters(cx);
             self.workspace.native.health.cancel_send();
@@ -290,6 +300,7 @@ impl DesktopApp {
         self.workspace.expanded_steps.clear();
         self.workspace.evidence = Default::default();
         self.workspace.show_output.clear();
+        self.workspace.open_sections.clear();
         self.workspace.outgoing_bubble = None;
         self.workspace.expanded_text.clear();
         self.message_search.clear_jump();
@@ -330,6 +341,7 @@ impl DesktopApp {
         &self,
         p: &OpsPalette,
         compact: bool,
+        side: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if self.chat.current_session.is_none() {
@@ -346,37 +358,53 @@ impl DesktopApp {
                 rust_ops_agent::PermissionMode::ReadOnly => (Icon::Lock, p.fg_muted),
             },
         };
+        let label_ink = if (self.selected_server.is_some() || self.cluster().is_some())
+            && db_access.is_none()
+            && self.access() == rust_ops_agent::PermissionMode::Full
+        {
+            p.warning
+        } else {
+            p.fg_muted
+        };
         div()
             .flex()
             .items_center()
             .flex_none()
             .gap(px(2.))
-            .when(self.selected_server.is_some() || db_access.is_some(), |v| {
-                let opened = self.dropdown_open(crate::gpui_menu::Dropdown::Access);
-                v.child(
-                    self.dropdown_button(
-                        crate::gpui_menu::Dropdown::Access,
-                        icon_button(p)
-                            .id("permission-mode")
-                            .h(px(24.))
-                            .rounded(px(6.))
-                            .px(px(6.))
-                            .py(px(0.))
-                            .gap(px(5.))
-                            .text_size(p.text(12.))
-                            .text_color(p.fg_muted)
-                            .when(opened, |d| d.bg(p.active).text_color(p.fg))
-                            .child(access_icon.tinted(13., ink))
-                            .when(!compact, |el| el.child(access_label))
-                            .child(
-                                if opened { Icon::Up } else { Icon::Down }.tinted(9.5, p.fg_subtle),
-                            )
-                            .tooltip(crate::gpui_chrome::hint(p, access_label))
-                            .aria_label(access_label),
-                        cx,
-                    ),
-                )
-            })
+            .when(
+                self.selected_server.is_some() || self.cluster().is_some() || db_access.is_some(),
+                |v| {
+                    let opened = self.dropdown_open(crate::gpui_menu::Dropdown::Access);
+                    v.child(
+                        self.dropdown_button(
+                            crate::gpui_menu::Dropdown::Access,
+                            icon_button(p)
+                                .id("permission-mode")
+                                .h(px(side))
+                                .rounded_full()
+                                .justify_center()
+                                .p(px(0.))
+                                .when(compact, |b| b.w(px(side)))
+                                .when(!compact, |b| b.px(px(6.)))
+                                .gap(px(4.))
+                                .whitespace_nowrap()
+                                .text_size(p.text(13.))
+                                .text_color(label_ink)
+                                .when(opened, |d| d.bg(p.active))
+                                .child(access_icon.tinted(15., ink))
+                                .when(!compact, |el| {
+                                    el.child(access_label).child(
+                                        if opened { Icon::Up } else { Icon::Down }
+                                            .tinted(10., label_ink),
+                                    )
+                                })
+                                .tooltip(crate::gpui_chrome::hint(p, access_label))
+                                .aria_label(access_label),
+                            cx,
+                        ),
+                    )
+                },
+            )
             .into_any_element()
     }
 }

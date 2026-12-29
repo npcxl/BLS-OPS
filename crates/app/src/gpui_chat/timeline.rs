@@ -1,5 +1,7 @@
 //! Keep tool calls where they occurred in the visible answer. Adjacent model
-//! rounds without new commentary share one disclosure, keyed by the first call.
+//! rounds share a bounded disclosure only while their purpose and risk agree.
+mod stages;
+mod wait;
 use super::*;
 use gpui::{Animation, AnimationExt, Div, WeakEntity};
 use rust_ops_common::ids::ToolCallId;
@@ -55,25 +57,6 @@ pub(super) fn restored(content: &str, layout: &crate::legacy::cards::Layout) -> 
     result
 }
 
-fn boundary(previous: &AgentToolStep, next: &AgentToolStep) -> bool {
-    match (&previous.context, &next.context) {
-        (Some(a), Some(b)) if a.server != b.server || a.phase != b.phase => return true,
-        (Some(a), Some(b))
-            if previous.tool == "parallel_inspections" && previous.tool == next.tool =>
-        {
-            return a.batch != b.batch
-        }
-        (Some(_), None) | (None, Some(_)) => return true,
-        _ => {}
-    }
-    let separates = |s: &AgentToolStep| {
-        matches!(
-            s.tool.as_str(),
-            "service_snapshot" | "inspect_database" | "ask_user" | "parallel_inspections"
-        )
-    };
-    separates(previous) || separates(next)
-}
 pub(super) fn parts(content: &str, steps: &[AgentToolStep]) -> Vec<Part> {
     let text = content.trim_start();
     let mut parts = Vec::new();
@@ -97,7 +80,10 @@ pub(super) fn parts(content: &str, steps: &[AgentToolStep]) -> Vec<Part> {
             continue;
         }
         match parts.last_mut() {
-            Some(Part::Activity(r)) if previous.is_some_and(|prev| !boundary(prev, s)) => {
+            Some(Part::Activity(r))
+                if r.len() < stages::MAX_ACTIONS
+                    && previous.is_some_and(|prev| !stages::boundary(prev, s)) =>
+            {
                 r.end = index + 1
             }
             _ => parts.push(Part::Activity(index..index + 1)),
@@ -181,7 +167,13 @@ fn skill_tag(
     };
     Some((Icon::Sparkles, name))
 }
-fn describe(steps: &[AgentToolStep], live: bool, pending: bool, l: Language) -> String {
+fn describe(
+    steps: &[AgentToolStep],
+    live: bool,
+    pending: bool,
+    l: Language,
+    objective: bool,
+) -> String {
     if let [s] = steps {
         if s.status == AgentToolStatus::Succeeded {
             match s.tool.as_str() {
@@ -219,25 +211,36 @@ fn describe(steps: &[AgentToolStep], live: bool, pending: bool, l: Language) -> 
     }
     let mut items = Vec::new();
     let current = unfinished > 0 && live && !pending && steps.len() == unfinished;
-    for (i, n) in buckets.into_iter().enumerate() {
-        if n == 0 {
-            continue;
-        }
-        let noun = ["个子任务", "条命令", "个文件", "个目录", "项操作"][i];
-        let verb = ["执行", "执行", "读取", "查看", "调用"][i];
+    // The detailed breakdown remains in each section. Keep the goal row
+    // short so a mix of tools cannot push failures off the screen.
+    if objective {
+        let n = steps.len();
         items.push(if l == Language::En {
-            format!(
-                "{} {n} {}",
-                if current { "Running" } else { "Total" },
-                ["subtasks", "commands", "files", "directories", "actions"][i]
-            )
-        } else if current {
-            format!("正在{verb} {n} {noun}")
-        } else if failed + unfinished + blocked + unapproved > 0 {
-            format!("{n} {noun}")
+            format!("{n} action{}", if n == 1 { "" } else { "s" })
         } else {
-            format!("{verb}了 {n} {noun}")
+            format!("{n} 项操作")
         });
+    } else {
+        for (i, n) in buckets.into_iter().enumerate() {
+            if n == 0 {
+                continue;
+            }
+            let noun = ["个子任务", "条命令", "个文件", "个目录", "项操作"][i];
+            let verb = ["执行", "执行", "读取", "查看", "调用"][i];
+            items.push(if l == Language::En {
+                format!(
+                    "{} {n} {}",
+                    if current { "Running" } else { "Total" },
+                    ["subtasks", "commands", "files", "directories", "actions"][i]
+                )
+            } else if current {
+                format!("正在{verb} {n} {noun}")
+            } else if failed + unfinished + blocked + unapproved > 0 {
+                format!("{n} {noun}")
+            } else {
+                format!("{verb}了 {n} {noun}")
+            });
+        }
     }
     if blocked > 0 {
         items.push(format!(
@@ -254,7 +257,7 @@ fn describe(steps: &[AgentToolStep], live: bool, pending: bool, l: Language) -> 
     if failed > 0 {
         items.push(format!("{failed} {}", l.pick("项失败", "failed")))
     }
-    if unfinished > 0 && live && !current && !pending {
+    if unfinished > 0 && live && (!current || objective) && !pending {
         items.push(format!("{unfinished} {}", l.pick("项进行中", "running")))
     }
     if unfinished > 0 && !live {
@@ -262,11 +265,17 @@ fn describe(steps: &[AgentToolStep], live: bool, pending: bool, l: Language) -> 
     }
     items.join(" · ")
 }
+#[derive(Clone, Copy)]
+enum Disclosure {
+    Group,
+    Section(bool),
+    Output(bool),
+}
 fn toggle(
     owner: &WeakEntity<DesktopApp>,
     msg: MessageId,
     key: ToolCallId,
-    detail: bool,
+    detail: Disclosure,
     window: &mut gpui::Window,
     cx: &mut App,
 ) {
@@ -274,13 +283,18 @@ fn toggle(
         let Some(i) = a.chat.messages.iter().position(|m| m.id == msg) else {
             return;
         };
-        let open = if detail {
-            &mut a.workspace.show_output
-        } else {
-            &mut a.workspace.expanded_steps
-        };
-        if !open.remove(&key) {
-            open.insert(key);
+        match detail {
+            Disclosure::Group => {
+                if !a.workspace.expanded_steps.remove(&key) {
+                    a.workspace.expanded_steps.insert(key);
+                }
+            }
+            Disclosure::Output(open) => {
+                a.workspace.show_output.insert(key, open);
+            }
+            Disclosure::Section(open) => {
+                a.workspace.open_sections.insert(key, open);
+            }
         }
         a.resize_disclosure(i, window, cx);
         cx.notify();
@@ -353,10 +367,16 @@ impl Timeline<'_> {
         let l = self.lang;
         let p = self.p;
         let mut body = div().w_full().min_w(px(0.)).flex().flex_col().gap(px(14.));
+        if let Some(nodes) = self.app.cluster_progress(&m.steps, m.streaming) {
+            body = body.child(nodes);
+        }
         let latest = results::ResultIndex::for_message(m);
         let view = self.presentation();
-        let mut parts = m.parts.iter().enumerate().peekable();
-        while let Some((i, part)) = parts.next() {
+        let mut rendered_until = 0;
+        for (i, part) in m.parts.iter().enumerate() {
+            if i < rendered_until {
+                continue;
+            }
             match part {
                 Part::Supplement(text) => {
                     body = body.child(pending::applied_supplements(
@@ -381,24 +401,15 @@ impl Timeline<'_> {
                     )
                 }
                 Part::Activity(range) => {
-                    let mut range = range.clone();
-                    while let Some((_, Part::Activity(next))) = parts.peek() {
-                        let a = &m.steps[range.end - 1];
-                        let b = &m.steps[next.start];
-                        if view.service.is_some()
-                            || a.context.as_ref().map(|c| (&c.server, &c.phase))
-                                != b.context.as_ref().map(|c| (&c.server, &c.phase))
-                            || (a.tool == "parallel_inspections")
-                                != (b.tool == "parallel_inspections")
-                        {
-                            break;
-                        }
-                        range.end = next.end;
-                        parts.next();
-                    }
+                    let (range, n) = stages::objective(&m.parts[i + 1..], &m.steps, range, |s| {
+                        m.streaming
+                            && s.status == AgentToolStatus::Running
+                            && self.app.approval_for(s.step_id)
+                    });
+                    rendered_until = i + n;
                     let group = &m.steps[range.clone()];
-                    body = body.child(self.group(group));
-                    if let Some(card) = self.result_card(range, &latest, view.deployment) {
+                    body = body.child(self.group(group, &m.parts[i..rendered_until]));
+                    if let Some(card) = self.result_card(range.clone(), &latest, view.deployment) {
                         body = body.child(card);
                     }
                     if let Some(key) = view.service.as_ref() {
@@ -424,39 +435,7 @@ impl Timeline<'_> {
                 body = body.child(card);
             }
         }
-        let busy = m.steps.iter().any(|s| s.status == AgentToolStatus::Running);
-        if m.streaming
-            && !self.app.stopping_reply()
-            && !busy
-            && m.question.is_none()
-            && !self.app.pending_approval()
-            && !self.app.connecting()
-            && self
-                .app
-                .chat
-                .current_active()
-                .is_some_and(|r| r.message_id == m.id)
-            && (self.app.workspace.model_retry.contains_key(&m.id)
-                || m.content.trim().is_empty()
-                || matches!(
-                    m.parts.last(),
-                    Some(Part::Activity(_) | Part::Supplement(_))
-                ))
-        {
-            let retry_label;
-            let title = if let Some((attempt, limit)) = self.app.workspace.model_retry.get(&m.id) {
-                retry_label = format!(
-                    "{} · {attempt}/{limit}",
-                    l.pick("正在重连模型", "Reconnecting to model")
-                );
-                retry_label.as_str()
-            } else if self.app.workspace.compacting.contains(&m.id) {
-                l.pick("正在压缩上下文", "Compacting context")
-            } else if matches!(m.parts.last(), Some(Part::Supplement(_))) {
-                l.pick("正在处理追加消息", "Processing your update")
-            } else {
-                l.pick("正在思考", "Thinking")
-            };
+        if let Some(title) = self.wait_title() {
             let mut line = div()
                 .flex()
                 .items_center()
@@ -481,7 +460,7 @@ impl Timeline<'_> {
         }
         body
     }
-    fn group(&self, steps: &[AgentToolStep]) -> Div {
+    fn group(&self, steps: &[AgentToolStep], sections: &[Part]) -> Div {
         let p = self.p;
         let l = self.lang;
         let m = self.message;
@@ -519,18 +498,7 @@ impl Timeline<'_> {
         } else {
             kind(&running.unwrap_or(&steps[0]).tool, l).0
         };
-        let phase = steps[0]
-            .context
-            .as_ref()
-            .and_then(|c| c.phase.as_ref())
-            .map(|(_, title)| title);
-        let summary = if let Some(title) = phase.filter(|_| inventory.is_none()) {
-            if review {
-                format!("{} · {title}", l.pick("待核对", "Review"))
-            } else {
-                title.clone()
-            }
-        } else if let Some(snapshot) = inventory {
+        let summary = if let Some(snapshot) = inventory {
             let actions = steps.len();
             if snapshot.docker_only {
                 if l == Language::En {
@@ -555,8 +523,9 @@ impl Timeline<'_> {
                 format!("已检查 {} 项服务 · {actions} 项操作", snapshot.count)
             }
         } else {
-            describe(steps, m.streaming, pending, l)
+            stages::heading(steps, m.streaming, pending, l)
         };
+        let summary = self.app.cluster_step_title(&steps[0], summary);
         let all_ok = running.is_none()
             && !review
             && steps.iter().all(|s| s.status == AgentToolStatus::Succeeded);
@@ -595,28 +564,18 @@ impl Timeline<'_> {
                     .when(running.is_some(), |d| d.text_color(p.fg))
                     .child(summary),
             )
-            .on_click(move |_: &ClickEvent, w, cx| toggle(&owner, msg, key, false, w, cx));
-        if let Some(step) = running {
-            header = header
-                .when(pending, |h| {
-                    h.child(
-                        div()
-                            .flex_none()
-                            .text_color(p.warning)
-                            .child(l.pick("待确认", "Approval")),
-                    )
-                })
-                .child(
-                    div()
-                        .min_w(px(0.))
-                        .flex_1()
-                        .truncate()
-                        .text_color(p.fg_muted)
-                        .child(step.summary.clone()),
-                );
-        } else {
-            header = header.child(div().flex_1());
+            .on_click(move |_: &ClickEvent, w, cx| {
+                toggle(&owner, msg, key, Disclosure::Group, w, cx)
+            });
+        if pending {
+            header = header.child(
+                div()
+                    .flex_none()
+                    .text_color(p.warning)
+                    .child(l.pick("待确认", "Approval")),
+            );
         }
+        header = header.child(div().flex_1());
         if running.is_none() && !steps.iter().any(|s| s.tool == "parallel_inspections") {
             if let Some(ms) = steps.iter().map(|s| s.elapsed_ms).sum::<Option<u64>>() {
                 header = header.child(
@@ -643,31 +602,57 @@ impl Timeline<'_> {
                 .ml(px(6.))
                 .pl(px(10.))
                 .border_color(p.hairline);
-            let mut previous = None;
-            let batches = steps
-                .first()
-                .and_then(|s| s.context.as_ref())
-                .map(|c| c.batch)
-                != steps
-                    .last()
-                    .and_then(|s| s.context.as_ref())
-                    .map(|c| c.batch);
-            // Backend batches can include hidden identity checks.
-            let mut visible_batch = 0;
-            for s in steps {
-                let batch = s.context.as_ref().map(|c| c.batch);
-                if batches && batch != previous && batch.is_some() {
-                    visible_batch += 1;
+            for (index, section) in sections.iter().enumerate() {
+                let Part::Activity(range) = section else {
+                    continue;
+                };
+                let items = &m.steps[range.clone()];
+                if sections.len() > 1 {
+                    let key = items[0].step_id;
+                    let open = self
+                        .app
+                        .workspace
+                        .open_sections
+                        .get(&key)
+                        .copied()
+                        .unwrap_or(index == 0);
+                    let owner = self.owner.clone();
+                    let warning = items
+                        .iter()
+                        .any(|s| evidence::needs_review(s.status, m.streaming));
                     list = list.child(
                         div()
-                            .pt(px(6.))
-                            .text_size(p.text(11.5))
-                            .text_color(p.fg_subtle)
-                            .child(format!("{} {visible_batch}", l.pick("批次", "Batch"))),
+                            .id(format!("section-{key}"))
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .py(px(5.))
+                            .px(px(5.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .hover(move |d| d.bg(hover))
+                            .text_size(p.text(12.))
+                            .text_color(if warning { p.warning } else { p.fg_muted })
+                            .child(
+                                if open { Icon::Down } else { Icon::Next }.tinted(11., p.fg_subtle),
+                            )
+                            .child(div().min_w(px(0.)).truncate().child(stages::section_title(
+                                items,
+                                m.streaming,
+                                l,
+                            )))
+                            .on_click(move |_: &ClickEvent, w, cx| {
+                                toggle(&owner, msg, key, Disclosure::Section(!open), w, cx)
+                            }),
                     );
+                    if !open {
+                        continue;
+                    }
                 }
-                previous = batch;
-                list = list.child(self.step(s))
+                for item in items {
+                    list = list.child(self.step(item));
+                }
             }
             el = el.child(list);
         }
@@ -683,8 +668,13 @@ impl Timeline<'_> {
         let running = self.message.streaming && s.status == AgentToolStatus::Running && !waiting;
         let succeeded = s.status == AgentToolStatus::Succeeded;
         let (color, status) = status(s, self.message.streaming, waiting, p, l);
-        let open = self.app.workspace.show_output.contains(&key)
-            ^ (!self.app.config.ui.compact_steps && self.message.steps.len() == 1);
+        let open = self
+            .app
+            .workspace
+            .show_output
+            .get(&key)
+            .copied()
+            .unwrap_or(!self.app.config.ui.compact_steps && self.message.steps.len() == 1);
         let owner = self.owner.clone();
         let hover = p.hover;
         let indicator: AnyElement = if running {
@@ -716,7 +706,7 @@ impl Timeline<'_> {
                         .flex_1()
                         .truncate()
                         .text_color(if succeeded { p.fg_muted } else { p.fg })
-                        .child(s.summary.clone()),
+                        .child(stages::step_label(s, waiting, l)),
                 )
                 .when(!succeeded, |row| {
                     row.child(
@@ -737,7 +727,9 @@ impl Timeline<'_> {
                     )
                 })
                 .child(if open { Icon::Down } else { Icon::Next }.tinted(11., p.fg_subtle))
-                .on_click(move |_: &ClickEvent, w, cx| toggle(&owner, msg, key, true, w, cx)),
+                .on_click(move |_: &ClickEvent, w, cx| {
+                    toggle(&owner, msg, key, Disclosure::Output(!open), w, cx)
+                }),
         );
         if open {
             let output = if let Some(data) = self.message.service_cards.get(&s.step_id) {
@@ -871,6 +863,7 @@ mod tests {
         s.summary = "nginx".into();
         assert_eq!(skill_tag(&s, false, false, Language::Zh), None);
         s.context = Some(rust_ops_common::events::StepContext {
+            read_only: None,
             server: rust_ops_common::ids::ServerId::new(),
             phase: None,
             batch: 1,
@@ -939,7 +932,7 @@ mod tests {
         refused.status = AgentToolStatus::Unapproved;
         let mut blocked = step(0);
         blocked.status = AgentToolStatus::Blocked;
-        let line = describe(&[refused, blocked], false, false, Language::Zh);
+        let line = describe(&[refused, blocked], false, false, Language::Zh, false);
         assert!(line.contains("未获批准") && line.contains("权限限制"));
         assert!(!line.contains("执行了") && !line.contains("失败"));
     }
@@ -957,31 +950,10 @@ mod tests {
         child.tool = "parallel_inspections".into();
         child.status = AgentToolStatus::Running;
         let group = [child, step(1)];
-        assert!(describe(&group, false, false, Language::Zh).contains("未完成"));
+        assert!(describe(&group, false, false, Language::Zh, false).contains("未完成"));
         assert!(matches!(
             &parts("结果", &group)[..],
             [Part::Activity(_), Part::Activity(_), Part::Text(_)]
         ));
-    }
-
-    #[test]
-    fn three_real_phases_cover_fifty_calls_without_merging_hosts() {
-        let host = rust_ops_common::ids::ServerId::new();
-        let mut steps = (0..50)
-            .map(|i| {
-                let mut s = step(0);
-                s.context = Some(rust_ops_common::events::StepContext {
-                    deployment: None,
-                    skill_id: None,
-                    server: host,
-                    batch: i / 4,
-                    phase: Some((i / 17, format!("Goal {}", i / 17))),
-                });
-                s
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(parts("", &steps).len(), 3);
-        steps[6].context.as_mut().unwrap().server = rust_ops_common::ids::ServerId::new();
-        assert_eq!(parts("", &steps).len(), 5);
     }
 }

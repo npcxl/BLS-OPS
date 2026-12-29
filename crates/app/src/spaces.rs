@@ -149,15 +149,46 @@ impl DesktopApp {
                 .values()
                 .all(|queue| queue.is_empty())
     }
+    pub(crate) fn switch_space_from_menu(
+        &mut self,
+        id: WorkspaceId,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.deletion.busy || self.chat.workspace_id == Some(id) {
+            return;
+        }
+        if self.workspace.picker == Some(Picker::NewTask) {
+            self.close_picker(window, cx);
+        }
+        if self.workspace.picker.is_none() {
+            self.apply_space(Some(id), None, cx);
+        }
+    }
+
     fn activate_space(
         &mut self,
         key: Option<WorkspaceId>,
         name: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.workspace.spaces.busy || self.workspace.picker != Some(Picker::Spaces) {
+        if self.workspace.picker != Some(Picker::Spaces) {
             return;
         }
+        self.apply_space(key, name, cx)
+    }
+
+    fn apply_space(
+        &mut self,
+        key: Option<WorkspaceId>,
+        name: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.spaces.busy {
+            return;
+        }
+        let origin = self.workspace.picker;
+        let previous = self.chat.workspace_id;
         let rename = key.is_some() && name.is_some();
         if !rename && !self.can_switch_space() {
             self.notify_error(self.lang().pick(
@@ -196,7 +227,7 @@ impl DesktopApp {
                 };
                 Ok::<_, anyhow::Error>((rows, selected, data))
             },
-            |a, result, cx| {
+            move |a, result, cx| {
                 a.workspace.spaces.busy = false;
                 let (rows, selected, data) = match result {
                     Ok(data) => data,
@@ -207,10 +238,12 @@ impl DesktopApp {
                 if a.chat.workspace_id == Some(selected.id) {
                     a.chat.workspace_name = selected.name.clone();
                 }
-                if a.workspace.picker != Some(Picker::Spaces) {
+                if a.workspace.picker != origin || a.chat.workspace_id != previous {
                     return;
                 }
-                a.workspace.input.update(cx, |i, cx| i.reset_text(cx));
+                if origin == Some(Picker::Spaces) {
+                    a.workspace.input.update(cx, |i, cx| i.reset_text(cx));
+                }
                 if let Some((sessions, target, messages)) = data {
                     if !a.can_switch_space() {
                         a.notify_error(a.lang().pick(

@@ -7,22 +7,18 @@ use std::cell::Cell;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Dropdown {
     Workspace,
-    Depth,
+    PanelNode,
     Access,
 }
 
 impl Dropdown {
     pub(super) fn above(self) -> bool {
-        self != Self::Workspace
-    }
-
-    pub(super) fn align_right(self) -> bool {
-        matches!(self, Self::Depth | Self::Access)
+        self == Self::Access
     }
 
     fn anchor(self, bounds: Bounds<Pixels>) -> Point<Pixels> {
-        if self.align_right() {
-            let mut p = bounds.top_right();
+        if self.above() {
+            let mut p = bounds.origin;
             p.y -= px(5.);
             p
         } else {
@@ -51,7 +47,7 @@ impl DesktopApp {
         let target = measured.clone();
         div()
             .flex()
-            .when(kind != Dropdown::Depth, |row| row.flex_none())
+            .flex_none()
             .min_w(px(0.))
             .on_children_prepainted(move |children, _, _| {
                 measured.set(children.first().copied());
@@ -63,15 +59,52 @@ impl DesktopApp {
                         .map(|b| kind.anchor(b))
                         .unwrap_or_else(|| e.position());
                     match kind {
+                        Dropdown::PanelNode => app.panel_node_menu(at, cx),
                         Dropdown::Workspace => app.workspace_menu_at(at, cx),
                         Dropdown::Access => app.access_menu_at(at, cx),
-                        Dropdown::Depth => app.depth_menu_at(at, cx),
                     }
                     if let Some(m) = app.workspace.menu.as_mut() {
                         m.trigger = Some(kind);
                     }
                 })),
             )
+    }
+
+    fn panel_node_menu(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(session) = self.chat.current_session else {
+            return;
+        };
+        let Some(group) = self.cluster() else {
+            return;
+        };
+        let mut menu = Menu::at(point);
+        let l = self.lang();
+        let current = self.panel_server();
+        for (i, id) in group.node_ids().enumerate() {
+            let name = self.node_name(i, id);
+            let status = self.panel_status(id);
+            let available = self.servers.iter().any(|s| s.id == id);
+            menu.add(
+                Icon::Server,
+                format!("{name} · {status}"),
+                Hint::Choice(current == Some(id)),
+                available,
+                move |app, _, cx| app.select_panel_node(session, id, cx),
+            );
+        }
+        menu.separate();
+        menu.add(
+            Icon::Network,
+            l.pick("管理集群连接", "Cluster connections"),
+            Hint::None,
+            true,
+            move |app, w, cx| {
+                if app.chat.current_session == Some(session) && app.cluster().is_some() {
+                    app.open_cluster(true, w, cx)
+                }
+            },
+        );
+        self.show_menu(menu, cx);
     }
 
     pub(crate) fn access_menu_at(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
@@ -101,10 +134,9 @@ impl DesktopApp {
                 );
             }
         } else {
-            let bound = self.chat.current_session.zip(self.selected_server);
-            if bound.is_none() || self.offline() {
+            let Some(target) = self.access_target().filter(|_| !self.offline()) else {
                 return self.open_settings(SettingsTab::Access, cx);
-            }
+            };
             for (mode, icon, label) in [
                 (
                     PermissionMode::ReadOnly,
@@ -123,7 +155,7 @@ impl DesktopApp {
                     label,
                     Hint::Choice(self.access() == mode),
                     idle,
-                    move |a, _, cx| a.choose_access(bound, mode, cx),
+                    move |a, _, cx| a.choose_access(target, mode, cx),
                 );
             }
         }
@@ -151,11 +183,9 @@ mod tests {
             Dropdown::Workspace.anchor(bounds),
             point(px(400.), px(633.))
         );
-        for kind in [Dropdown::Depth, Dropdown::Access] {
-            let mut menu = Menu::at(kind.anchor(bounds));
-            menu.trigger = Some(kind);
-            assert_eq!(menu.position(px(184.), None), point(px(302.), px(595.)));
-            assert_eq!(menu.position(px(184.), Some(px(480.))).x, px(288.));
-        }
+        let mut menu = Menu::at(Dropdown::Access.anchor(bounds));
+        menu.trigger = Some(Dropdown::Access);
+        assert_eq!(menu.position(px(184.), None), point(px(400.), px(595.)));
+        assert_eq!(menu.position(px(184.), Some(px(480.))).x, px(288.));
     }
 }

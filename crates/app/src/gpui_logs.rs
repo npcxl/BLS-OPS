@@ -356,7 +356,7 @@ impl DesktopApp {
                 .into_any_element();
         };
         let server = self
-            .selected_server
+            .panel_server()
             .and_then(|id| self.servers.iter().find(|s| s.id == id));
         if let Some(server) = server {
             panel = panel.child(div().flex_none().text_color(p.fg_muted).child(format!(
@@ -369,7 +369,7 @@ impl DesktopApp {
             && !logs
                 .panes
                 .get(&session)
-                .is_some_and(|v| Some(v.server) == self.selected_server)
+                .is_some_and(|v| Some(v.server) == self.panel_server())
         {
             return self.inspector_offline(cx).min_h_full().into_any_element();
         }
@@ -385,7 +385,7 @@ impl DesktopApp {
                         .id("logs-connect")
                         .child(l.pick("选择或连接服务器", "Choose or connect a server"))
                         .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                            if this.selected_server.is_none() {
+                            if this.panel_server().is_none() {
                                 this.open_picker(Picker::Servers, w, cx);
                             } else {
                                 this.show_inspector(AuxTab::Server, cx);
@@ -396,7 +396,7 @@ impl DesktopApp {
         let pane = logs
             .panes
             .get(&session)
-            .filter(|v| Some(v.server) == self.selected_server);
+            .filter(|v| Some(v.server) == self.panel_server());
         let choose = icon_button(&p)
             .id("logs-choose")
             .motion_icon(Icon::Refresh, 14., p.icon())
@@ -697,7 +697,7 @@ impl DesktopApp {
                     }));
                 } else {
                     let app = cx.weak_entity();
-                    let server = self.selected_server;
+                    let server = self.panel_server();
                     let source = source_label(&view.source).to_owned();
                     let lines = list(view.list.clone(), move |i, _, _| {
                         let text = rows.get(i).map(|s| s.to_string()).unwrap_or_default();
@@ -748,7 +748,7 @@ impl DesktopApp {
                                     .on_click(move |_: &ClickEvent, w, cx| {
                                         let _ = app.update(cx, |a, cx| {
                                             if a.chat.current_session != Some(session)
-                                                || a.selected_server != server
+                                                || a.panel_server() != server
                                                 || !a
                                                     .workspace
                                                     .logs

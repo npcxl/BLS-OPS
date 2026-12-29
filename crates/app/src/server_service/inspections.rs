@@ -104,6 +104,7 @@ impl DesktopApp {
             result.insert(
                 name.to_owned(),
                 Arc::new(ServerToolExecutor {
+                    cluster: false,
                     inspectors: Default::default(),
                     planning: false,
                     rules,

@@ -146,6 +146,19 @@ impl DesktopApp {
         let Some(id) = self.workspace.native.health.focus.take() else {
             return;
         };
+        // A completed connection may arrive while the user is typing a URL.
+        // Consume this focus request now rather than stealing focus later.
+        if self.config.ui.right_panel_visible {
+            let native = &self.workspace.native;
+            let field = match self.aux_tab {
+                crate::gpui_app::AuxTab::Browser => Some(&native.browser.address),
+                crate::gpui_app::AuxTab::Launcher => Some(&native.launch_query),
+                _ => None,
+            };
+            if field.is_some_and(|input| input.read(cx).focus_handle_clone().is_focused(w)) {
+                return;
+            }
+        }
         if self.selected_server == Some(id)
             && !self.settings_open
             && !self.server_form_visible

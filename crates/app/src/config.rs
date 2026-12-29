@@ -114,6 +114,8 @@ pub struct UiConfig {
     pub disable_reconnect: bool,
     pub(crate) access: crate::approval::AccessPreferences,
     pub desktop_notifications: bool,
+    pub compact_desktop_notices: bool,
+    pub desktop_notice_seconds: u8,
     pub(crate) git_grants: Vec<crate::work_git::Grant>,
     pub(crate) database_targets: HashMap<SessionId, uuid::Uuid>,
     pub(crate) import_report: Option<crate::legacy::Report>,
@@ -137,6 +139,7 @@ pub struct UiConfig {
     pub right_panel_width: f32,
     /// Stable task metadata. Never infer a target from server display order.
     pub targets: HashMap<SessionId, ServerId>,
+    pub(crate) clusters: HashMap<SessionId, crate::cluster::Group>,
     pub(crate) last_chat: Option<SessionId>,
     pub(crate) compact_through: HashMap<SessionId, rust_ops_common::ids::MessageId>,
     pub(crate) chat_models: HashMap<SessionId, crate::conversation_model::Choice>,
@@ -163,6 +166,8 @@ impl Default for UiConfig {
             disable_reconnect: false,
             access: Default::default(),
             desktop_notifications: true,
+            compact_desktop_notices: false,
+            desktop_notice_seconds: 6,
             git_grants: Vec::new(),
             database_targets: HashMap::new(),
             import_report: None,
@@ -182,6 +187,7 @@ impl Default for UiConfig {
             right_panel_visible: false,
             right_panel_width: DEFAULT_RIGHT_PANEL_WIDTH,
             targets: HashMap::new(),
+            clusters: HashMap::new(),
             last_chat: None,
             compact_through: HashMap::new(),
             chat_models: HashMap::new(),
@@ -195,6 +201,7 @@ impl Default for UiConfig {
 impl UiConfig {
     /// Clamps non-finite or out-of-range values.
     pub fn sanitize(mut self) -> Self {
+        self.number_clusters();
         self.font_scale = if self.font_scale.is_finite() {
             self.font_scale.clamp(MIN_FONT_SCALE, MAX_FONT_SCALE)
         } else {

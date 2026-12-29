@@ -223,6 +223,13 @@ impl Files {
         }
     }
     fn compose(&self, target: Option<Target>) -> Result<String, &'static str> {
+        self.compose_for_node(target, None)
+    }
+    fn compose_for_node(
+        &self,
+        target: Option<Target>,
+        node: Option<usize>,
+    ) -> Result<String, &'static str> {
         let mut texts = String::new();
         let mut paths = String::new();
         let mut media = String::new();
@@ -243,7 +250,14 @@ impl Files {
                     target: owner,
                     path,
                 } if target.as_ref() == Some(owner) => {
-                    paths.push_str(&format!("\n\n服务器附件路径 {path}"));
+                    if let Some(index) = node {
+                        paths.push_str(&format!(
+                            "\n\n仅节点 s{} 上的服务器附件路径 {path}",
+                            index + 1
+                        ));
+                    } else {
+                        paths.push_str(&format!("\n\n服务器附件路径 {path}"));
+                    }
                 }
                 FileState::Remote { .. } => {
                     return Err("附件属于其他服务器，请切回原服务器或移除引用。")
@@ -286,7 +300,7 @@ impl DesktopApp {
         let s = self
             .servers
             .iter()
-            .find(|s| Some(s.id) == self.selected_server)?;
+            .find(|s| Some(s.id) == self.panel_server())?;
         Some(Target(s.id, s.host.clone(), s.port, s.username.clone()))
     }
     pub(crate) fn cancel_send_intent(&mut self, id: SessionId) {
@@ -307,13 +321,13 @@ impl DesktopApp {
             .and_then(|id| self.workspace.attachments.get(&id))
             .is_some_and(|f| !f.items.is_empty())
     }
-    pub(crate) fn offline_chat_draft(&self) -> bool {
+    pub(crate) fn offline_chat_draft(&self, message_file: bool) -> bool {
         self.offline()
             && self
                 .chat
                 .current_session
                 .and_then(|id| self.workspace.attachments.get(&id))
-                .is_some_and(Files::chat_only)
+                .map_or(message_file, Files::chat_only)
     }
     pub(crate) fn has_model_input(&self) -> bool {
         self.chat
@@ -347,7 +361,16 @@ impl DesktopApp {
             cx.notify();
             return false;
         }
-        match files.compose(self.attachment_target()) {
+        let target = self.attachment_target();
+        let node = self.cluster().and_then(|g| {
+            g.node_ids()
+                .position(|id| Some(id) == target.as_ref().map(|t| t.0))
+        });
+        let composed = match node {
+            Some(_) => files.compose_for_node(target, node),
+            None => files.compose(target),
+        };
+        match composed {
             Ok(text) => {
                 content.push_str(&text);
                 true
@@ -736,6 +759,10 @@ mod tests {
         assert!(f.items[0].origin.local().is_none());
         assert!(f.ready() && f.intent.is_none());
         assert!(f.compose(None).is_err());
+        assert!(f
+            .compose_for_node(Some(target.clone()), Some(1))
+            .unwrap()
+            .contains("仅节点 s2"));
         assert_eq!(
             f.compose(Some(target.clone())).unwrap(),
             "\n\n服务器附件路径 /srv/配置/app.conf"

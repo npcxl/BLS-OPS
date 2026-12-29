@@ -156,7 +156,7 @@ impl TransferFolder {
         name: &str,
         text: &str,
         cancel: &CancellationToken,
-    ) -> Result<()> {
+    ) -> Result<crate::RemoteFileContent> {
         ensure!(
             text.len() as u64 <= crate::MAX_EDIT_BYTES && !text.contains('\0'),
             "仅支持最长 128 KiB 的 UTF-8 文本"
@@ -176,7 +176,7 @@ impl TransferFolder {
             actual.content.as_deref() == Some(text),
             "已新建，但回读内容不同，请核对目标"
         );
-        Ok(())
+        Ok(actual)
     }
 
     async fn put_new(

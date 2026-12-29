@@ -65,14 +65,33 @@ impl ChatTurn {
         }
     }
 
-    pub(super) fn wire_content(&self, responses: bool) -> Value {
-        if self.media.is_empty() || self.role != "user" {
+    pub(super) fn wire_content(&self, responses: bool, message_file: bool) -> Value {
+        if self.role != "user" {
             return Value::String(self.content.clone());
         }
-        let mut parts = Vec::with_capacity(self.media.len() + 1);
-        if !self.content.is_empty() {
+        // Encode only after protect_turns has masked credentials. History and
+        // text-only gateways use the same UTF-8 block as a manual .txt attachment.
+        let file = super::message_file::unpack(&self.content);
+        let native = message_file && file.is_some();
+        let text = match file {
+            Some((_, rest)) if native => format!("{}{rest}", super::message_file::INSTRUCTION),
+            Some((body, rest)) => format!(
+                "{}\n\n--- 附件 · message.txt ---\n{body}{rest}",
+                super::message_file::INSTRUCTION
+            ),
+            None => self.content.clone(),
+        };
+        if self.media.is_empty() && !native {
+            return Value::String(text);
+        }
+        let mut parts = Vec::with_capacity(self.media.len() + 2);
+        if !text.is_empty() {
             let kind = if responses { "input_text" } else { "text" };
-            parts.push(json!({"type":kind,"text":self.content}));
+            parts.push(json!({"type":kind,"text":text}));
+        }
+        if let Some((body, _)) = file.filter(|_| native) {
+            let txt = ModelFile::encode("text/plain", body.as_bytes(), Some("message.txt".into()));
+            parts.push(txt.part(responses));
         }
         parts.extend(self.media.iter().map(|file| file.part(responses)));
         Value::Array(parts)
@@ -85,11 +104,14 @@ pub(super) fn protect_error(messages: &[ChatTurn], error: AiError) -> AiError {
     let AiError::Http { status, .. } = &error else {
         return error;
     };
-    if !messages.iter().any(|turn| !turn.media.is_empty()) {
+    if !messages.iter().any(|turn| {
+        !turn.media.is_empty()
+            || (turn.role == "user" && super::message_file::unpack(&turn.content).is_some())
+    }) {
         return error;
     }
     let detail = match *status {
-        400 | 415 | 422 => "模型服务拒绝了含附件的请求，请确认模型支持所选图片或 PDF 后重新添加。",
+        400 | 415 | 422 => "模型服务拒绝了含附件的请求，请确认模型支持所选文件类型。",
         401 | 403 => "请求未获授权，请检查模型服务的密钥和访问权限。",
         413 => "模型服务拒绝了附件大小，请缩小后重新添加。",
         429 => "模型服务已限流或额度不足，请检查用量后重试。",
@@ -126,19 +148,19 @@ mod tests {
     #[test]
     fn attachments_are_transient_and_protocol_specific() {
         let mut turn = ChatTurn::new("user", "read");
-        let plain = turn.to_wire();
+        let plain = turn.to_wire(false);
         turn.attach_files(vec![
             ModelFile::image(b"abc", false),
             ModelFile::pdf("doc.pdf", b"def"),
         ]);
-        let chat = turn.to_wire();
+        let chat = turn.to_wire(false);
         assert_eq!(chat["content"][0], json!({"type":"text","text":"read"}));
         assert_eq!(
             chat["content"][1]["image_url"]["url"],
             "data:image/png;base64,YWJj"
         );
         assert_eq!(chat["content"][2]["file"]["filename"], "doc.pdf");
-        let responses = turn.wire_content(true);
+        let responses = turn.wire_content(true, false);
         assert_eq!(responses[0]["type"], "input_text");
         assert_eq!(
             responses[1]["image_url"],
@@ -153,6 +175,6 @@ mod tests {
         assert!(!format!("{turn:?}").contains("YWJj"));
         let mut tool = ChatTurn::tool_result("1", "result");
         tool.attach_files(turn.media);
-        assert_eq!(tool.to_wire()["content"], "result");
+        assert_eq!(tool.to_wire(false)["content"], "result");
     }
 }

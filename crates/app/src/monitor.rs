@@ -153,12 +153,14 @@ impl Monitor {
 
 impl DesktopApp {
     fn monitor_target(&self) -> Option<ServerId> {
-        self.selected_server.filter(|id| {
-            matches!(
-                self.server_states.get(id),
-                Some(ServerConnectionState::Connected { .. })
-            )
-        })
+        self.panel_server()
+            .filter(|id| !self.panel_identity_changed(*id))
+            .filter(|id| {
+                matches!(
+                    self.server_states.get(id),
+                    Some(ServerConnectionState::Connected { .. })
+                )
+            })
     }
 
     pub(crate) fn poll_monitor(&mut self, force: bool, cx: &mut Context<Self>) {

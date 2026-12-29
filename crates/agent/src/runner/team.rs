@@ -48,15 +48,25 @@ pub(super) fn requested(text: &str) -> bool {
         })
 }
 
-pub(super) fn extend(schema: &mut Value, targets: Vec<&str>) {
-    let mut names = vec!["current"];
+pub(super) fn extend(schema: &mut Value, targets: Vec<&str>, cluster: bool) {
+    let mut names = if cluster { vec![] } else { vec!["current"] };
+    let required = if cluster {
+        vec!["task", "server"]
+    } else {
+        vec!["task"]
+    };
+    let default_hint = if cluster {
+        "每项必须明确指定节点 server。"
+    } else {
+        "server 默认 current。"
+    };
     names.extend(targets);
     if let Some(tools) = schema.as_array_mut() {
         tools.push(json!({"type":"function","function":{"name":NAME,
-            "description":"并行分配 2 至 4 项独立核查。只读仅限子任务，写入和缺口核实由主任务按原权限完成，不要重复分派。role 是专业分工，不授予权限。server 默认 current。跨机只能选本轮明确授权且已连接的枚举值，未列出时要说明缺口，禁止自行连接或通过其他主机代查。核实实测证据，不共享历史。",
+            "description":format!("并行分配 2 至 4 项独立核查。只读仅限子任务，写入和缺口核实由主任务按原权限完成，不要重复分派。role 是专业分工，不授予权限。{default_hint}跨机只能选本轮明确授权且已连接的枚举值，未列出时要说明缺口，禁止自行连接或通过其他主机代查。核实实测证据，不共享历史。"),
             "parameters":{"type":"object","properties":{"tasks":{"type":"array","items":{
                 "type":"object","properties":{"task":{"type":"string"},"role":{"type":"string"},"server":{"type":"string","enum":names}},
-                "required":["task"],"additionalProperties":false
+                "required":required,"additionalProperties":false
             },"minItems":2,"maxItems":4}},"required":["tasks"],"additionalProperties":false}}}))
     }
 }
@@ -130,7 +140,7 @@ fn workers<'a>(
     tasks
         .iter()
         .map(|t| {
-            if t.server == "current" {
+            if t.server == "current" && !executor.cluster_mode() {
                 Some(executor)
             } else if allowed.contains(&t.server.as_str()) {
                 executor.inspection_target(&t.server)
@@ -226,6 +236,12 @@ pub(super) async fn inspect(
         ));
     };
     let Some(workers) = workers(&tasks, executor) else {
+        if executor.cluster_mode() {
+            return Ok((
+                "ERROR: 整批未执行。每项核查必须指定本轮节点表中的 server。".into(),
+                false,
+            ));
+        }
         return Ok(("ERROR: 目标不在本轮已连接的只读对比白名单内，整批未执行。请用户在输入框直接输入「对比 @服务器名 …」指定目标。".into(), false));
     };
     let (tx, mut rx) = tokio::sync::mpsc::channel(12);
@@ -245,6 +261,7 @@ pub(super) async fn inspect(
             context: executor
                 .inspection_id()
                 .map(|server| rust_ops_common::events::StepContext {
+                    read_only: None,
                     server,
                     deployment: None,
                     skill_id: None,

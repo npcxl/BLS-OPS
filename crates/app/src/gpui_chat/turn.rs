@@ -59,7 +59,7 @@ impl timeline::Timeline<'_> {
     }
     pub(super) fn different_access(&self) -> Option<String> {
         let mode = self.sent_mode()?;
-        if self.app.selected_server.is_none() || mode == self.app.access() {
+        if self.app.access_target().is_none() || mode == self.app.access() {
             return None;
         }
         self.access_at_send()

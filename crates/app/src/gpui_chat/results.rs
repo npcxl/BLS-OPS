@@ -666,6 +666,7 @@ mod tests {
     fn step(tool: &str, output: &str) -> AgentToolStep {
         AgentToolStep {
             context: Some(StepContext {
+                read_only: None,
                 deployment: None,
                 skill_id: None,
                 server: ServerId::new(),

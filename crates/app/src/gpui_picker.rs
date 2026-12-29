@@ -12,6 +12,7 @@ use rust_ops_ui::{
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(crate) enum Picker {
     NewTask,
+    Cluster,
     Spaces,
     Servers,
     Remote(crate::gpui_app::AuxTab),
@@ -19,6 +20,7 @@ pub(crate) enum Picker {
     History,
     Actions(SessionId),
     Rename(SessionId),
+    RenameCluster(SessionId),
     Delete(SessionId),
 }
 
@@ -43,6 +45,10 @@ impl DesktopApp {
     }
     pub(crate) fn open_picker(&mut self, mode: Picker, w: &mut Window, cx: &mut Context<Self>) {
         if self.deletion.busy {
+            return;
+        }
+        if self.cluster().is_some() && matches!(mode, Picker::Servers | Picker::Remote(_)) {
+            self.open_cluster(true, w, cx);
             return;
         }
         self.deletion = Default::default();
@@ -71,6 +77,10 @@ impl DesktopApp {
             self.open_catalog(cx);
         }
         let initial = match mode {
+            Picker::RenameCluster(folder) => self
+                .cluster_folder(folder)
+                .map(|g| self.cluster_label(g))
+                .unwrap_or_default(),
             Picker::Rename(id) => self
                 .chat
                 .sessions
@@ -84,6 +94,7 @@ impl DesktopApp {
             input.set_placeholder(
                 match mode {
                     Picker::Spaces => l.pick("输入新工作区名称", "New workspace name"),
+                    Picker::RenameCluster(_) => l.pick("输入集群名称", "Cluster name"),
                     Picker::Rename(_) => l.pick("输入对话名称", "Chat name"),
                     Picker::NewTask => l.pick("搜索服务器或数据库…", "Find a server or database…"),
                     Picker::History => l.pick(
@@ -98,7 +109,7 @@ impl DesktopApp {
             let length = initial.len();
             input.set_text(initial, w, cx);
             w.focus(&input.focus_handle_clone(), cx);
-            if matches!(mode, Picker::Rename(_)) {
+            if matches!(mode, Picker::Rename(_) | Picker::RenameCluster(_)) {
                 input.select_prefix(length, w, cx);
             }
         });
@@ -119,6 +130,18 @@ impl DesktopApp {
 
     pub(crate) fn finish_rename(&mut self, id: SessionId, w: &mut Window, cx: &mut Context<Self>) {
         let name = self.workspace.input.read(cx).text().trim().to_owned();
+        if self.workspace.picker == Some(Picker::RenameCluster(id)) {
+            if can_rename(
+                self.cluster_folder(id)
+                    .map(|g| self.cluster_label(g))
+                    .as_deref(),
+                &name,
+            ) {
+                self.rename_cluster(id, name);
+                self.close_picker(w, cx);
+            }
+            return;
+        }
         if !can_rename(
             self.chat
                 .sessions
@@ -162,10 +185,12 @@ impl DesktopApp {
             Picker::NewTask | Picker::Servers | Picker::Remote(_) => {
                 l.pick("选择服务器", "Choose a server")
             }
+            Picker::Cluster => return self.cluster_picker(cx),
             Picker::Spaces => l.pick("工作区", "Workspaces"),
             Picker::History => l.pick("任务历史", "Task history"),
             Picker::Models => l.pick("切换默认模型", "Default model"),
             Picker::Actions(_) => l.pick("对话操作", "Chat actions"),
+            Picker::RenameCluster(_) => l.pick("重命名集群", "Rename cluster"),
             Picker::Rename(_) => l.pick("重命名", "Rename"),
             Picker::Delete(_) => l.pick("删除这条对话？", "Delete this chat?"),
         };
@@ -216,7 +241,10 @@ impl DesktopApp {
                 )
         };
         if !matches!(mode, Picker::Actions(_) | Picker::Delete(_)) {
-            let rename = matches!(mode, Picker::Rename(_) | Picker::Spaces);
+            let rename = matches!(
+                mode,
+                Picker::Rename(_) | Picker::RenameCluster(_) | Picker::Spaces
+            );
             let hint = l.pick("清空搜索", "Clear search");
             body = body.child(
                 div()
@@ -346,8 +374,11 @@ impl DesktopApp {
                 rows = self.space_rows(cx);
             }
             Picker::NewTask => return self.render_task_page(cx),
-            Picker::Models => unreachable!(),
-            Picker::Actions(id) | Picker::Delete(id) | Picker::Rename(id) => {
+            Picker::Models | Picker::Cluster => unreachable!(),
+            Picker::Actions(id)
+            | Picker::Delete(id)
+            | Picker::Rename(id)
+            | Picker::RenameCluster(id) => {
                 let session = self.chat.sessions.iter().find(|s| s.id == id);
                 let name = session.map(|s| s.title.clone()).unwrap_or_default();
                 let active = self.chat.active_for(id).is_some() || self.scheduling(id);
@@ -478,8 +509,17 @@ impl DesktopApp {
                             },
                         );
                 }
-                if mode == Picker::Rename(id) {
-                    let enabled = can_rename(session.map(|s| s.title.as_str()), &input_text);
+                if matches!(mode, Picker::Rename(_) | Picker::RenameCluster(_)) {
+                    let enabled = if mode == Picker::RenameCluster(id) {
+                        can_rename(
+                            self.cluster_folder(id)
+                                .map(|g| self.cluster_label(g))
+                                .as_deref(),
+                            &input_text,
+                        )
+                    } else {
+                        can_rename(session.map(|s| s.title.as_str()), &input_text)
+                    };
                     body = body.child(
                         div()
                             .flex()
@@ -602,7 +642,7 @@ impl DesktopApp {
                     .occlude()
                     .w(px(match mode {
                         Picker::Delete(_) => 380.,
-                        Picker::Rename(_) => 404.,
+                        Picker::Rename(_) | Picker::RenameCluster(_) => 404.,
                         _ => 490.,
                     }))
                     .rounded(px(8.))
@@ -818,7 +858,7 @@ impl DesktopApp {
     ) {
         match mode {
             Picker::Spaces => self.save_space(cx),
-            Picker::Rename(id) => self.finish_rename(id, w, cx),
+            Picker::Rename(id) | Picker::RenameCluster(id) => self.finish_rename(id, w, cx),
             Picker::Models => self.submit_model(w, cx),
             Picker::NewTask if self.workspace.create_after_save => return,
             Picker::NewTask | Picker::History | Picker::Servers | Picker::Remote(_) => {

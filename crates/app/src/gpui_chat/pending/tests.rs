@@ -1,6 +1,7 @@
 use super::*;
 fn queued(after: MessageId, text: &str) -> Pending {
     let scope = Scope {
+        cluster: None,
         server: None,
         database: None,
         database_access: None,
@@ -11,6 +12,21 @@ fn queued(after: MessageId, text: &str) -> Pending {
     };
     Pending::new(after, scope, text.to_string().into(), None)
 }
+#[test]
+fn long_text_queues_intact_without_steering_or_uploading() {
+    let text = format!("  {}\n尾部  ", "中文".repeat(1200));
+    let mut item = queued(MessageId::new(), &text);
+    let mailbox = Mailbox::default();
+    item.offer(&mailbox);
+    assert!(item.message_file && item.files.is_none());
+    assert!(item.offered.is_none() && mailbox.receive().is_empty());
+    assert_eq!(item.draft.text(), text);
+    item.set_draft("短消息".to_owned().into());
+    assert!(item.can_append());
+    item.set_draft(text.into());
+    assert!(!item.can_append());
+}
+
 #[test]
 fn queued_text_cannot_inherit_a_new_database_grant() {
     use crate::data_tools::db_chat::Access;

@@ -3,20 +3,9 @@ use super::*;
 use gpui::Div;
 use rust_ops_ui::widgets::icon_button;
 
-pub(super) fn clock(created: i64) -> String {
-    Local
-        .timestamp_millis_opt(created)
-        .single()
-        .map(|value| {
-            let fmt = if value.date_naive() == Local::now().date_naive() {
-                "%H:%M"
-            } else {
-                "%m/%d %H:%M"
-            };
-            value.format(fmt).to_string()
-        })
-        .unwrap_or_default()
-}
+mod timestamp;
+pub(super) use timestamp::clock;
+
 fn draft(a: &mut DesktopApp, text: &str, w: &mut gpui::Window, cx: &mut Context<DesktopApp>) {
     if !a.composer.read(cx).is_empty() {
         a.notify_error(a.lang().pick(
@@ -43,7 +32,13 @@ impl timeline::Timeline<'_> {
         };
         let text = copy.clone();
         let owner = self.owner.clone();
-        let time = clock(msg.created_at);
+        let time = || timestamp::Stamp {
+            id: msg.id,
+            created: msg.created_at,
+            size: p.text(11.5),
+            ink: p.fg_muted,
+        };
+        let meta = |label: String| div().min_w(px(0.)).truncate().child(label);
         let mut tools = div()
             .flex()
             .items_center()
@@ -55,10 +50,8 @@ impl timeline::Timeline<'_> {
         if user {
             tools = tools
                 .justify_end()
-                .when_some(self.access_at_send(), |el, label| el.child(label))
-                .when(!self.app.config.ui.hide_timestamps, |el| {
-                    el.child(time.clone())
-                });
+                .when_some(self.access_at_send(), |el, label| el.child(meta(label)))
+                .when(!self.app.config.ui.hide_timestamps, |el| el.child(time()));
         }
         if !copy.is_empty() {
             tools = tools.child(
@@ -146,21 +139,16 @@ impl timeline::Timeline<'_> {
             }
             tools = tools.child(div().flex_1());
             if let Some(label) = self.different_access() {
-                tools = tools.child(label);
+                tools = tools.child(meta(label));
             }
             if !msg.model.is_empty() {
-                tools = tools.child(
-                    div()
-                        .min_w(px(0.))
-                        .truncate()
-                        .child(crate::brands::model_label(&msg.model)),
-                )
+                tools = tools.child(meta(crate::brands::model_label(&msg.model)))
             }
             if !self.app.config.ui.hide_timestamps {
                 if !msg.model.is_empty() {
                     tools = tools.child(div().px(px(5.)).child("·"));
                 }
-                tools = tools.child(time)
+                tools = tools.child(time())
             }
         }
         tools
@@ -225,33 +213,44 @@ impl timeline::Timeline<'_> {
                 crate::attachments::viewer::Source::Sent(id, &self.app.workspace.pictures),
             )),
         );
-        let long = body.as_deref().is_some_and(|text| {
-            let run = gpui::TextRun {
-                len: text.len(),
-                font: rust_ops_ui::theme::ui_font(),
-                color: p.fg.into(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            window
-                .text_system()
-                .shape_text(
-                    text.to_owned().into(),
-                    p.text(14.),
-                    &[run],
-                    Some(wrap),
-                    None,
-                )
-                .is_ok_and(|lines| {
-                    lines
-                        .iter()
-                        .map(|l| l.wrap_boundaries.len() + 1)
-                        .sum::<usize>()
-                        > 5
-                })
-        });
+        let file = rust_ops_ai::message_file::unpack(&m.content);
+        let long = file.is_some()
+            || body.as_deref().is_some_and(|text| {
+                let run = gpui::TextRun {
+                    len: text.len(),
+                    font: rust_ops_ui::theme::ui_font(),
+                    color: p.fg.into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                window
+                    .text_system()
+                    .shape_text(
+                        text.to_owned().into(),
+                        p.text(14.),
+                        &[run],
+                        Some(wrap),
+                        None,
+                    )
+                    .is_ok_and(|lines| {
+                        lines
+                            .iter()
+                            .map(|l| l.wrap_boundaries.len() + 1)
+                            .sum::<usize>()
+                            > 5
+                    })
+            });
         let open = self.app.workspace.expanded_text.contains(&id);
+        let body = match file {
+            Some((text, _)) if !open => Some(format!(
+                "message.txt · {} {} · {}",
+                text.chars().count(),
+                l.pick("字", "characters"),
+                l.pick("仅模型", "Model only")
+            )),
+            _ => body,
+        };
         let motion = body.as_ref().and_then(|_| {
             self.app
                 .workspace
@@ -275,7 +274,7 @@ impl timeline::Timeline<'_> {
                     d.overflow_hidden()
                         .px(px(bubble::PADDING_X))
                         .py(px(bubble::PADDING_Y))
-                        .rounded(px(12.))
+                        .rounded(px(bubble::RADIUS))
                         .bg(p.surface2)
                         .border_1()
                         .border_color(p.hairline)
@@ -288,6 +287,13 @@ impl timeline::Timeline<'_> {
                     div()
                         .min_w(px(0.))
                         .when_some(motion, |d, frame| d.opacity(frame.ink))
+                        .when(file.is_some() && !open, |d| {
+                            d.flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .text_size(p.text(13.))
+                                .child(Icon::File.tinted(16., p.fg_muted))
+                        })
                         .when(long && !open, |d| {
                             d.max_h(p.text(14. * 1.65 * 5.)).overflow_hidden()
                         })

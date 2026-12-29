@@ -52,11 +52,40 @@ impl Screen {
             s.update(point, side)
         }
     }
+    pub(super) fn select_all(&mut self) {
+        let grid = self.term.grid();
+        use alacritty_terminal::term::cell::LineLength;
+        // Avoid highlighting the unused grid below the last line of output.
+        let last = (0..=grid.bottommost_line().0).rev().find_map(|y| {
+            let len = grid[Line(y)].line_length().0;
+            len.checked_sub(1)
+                .map(|col| Point::new(Line(y), Column(col)))
+        });
+        let Some(last) = last.or_else(|| {
+            (grid.topmost_line().0 < 0).then(|| Point::new(Line(-1), Column(grid.columns() - 1)))
+        }) else {
+            self.term.selection = None;
+            return;
+        };
+        let mut selection = Selection::new(
+            SelectionType::Simple,
+            Point::new(grid.topmost_line(), Column(0)),
+            Side::Left,
+        );
+        selection.update(last, Side::Right);
+        self.term.selection = Some(selection);
+        self.dragging = false;
+    }
     pub(super) fn text(&self) -> String {
+        self.term
+            .renderable_content()
+            .selection
+            .map_or_else(|| self.visible_text(), |range| extract(&self.term, range))
+    }
+    pub(super) fn visible_text(&self) -> String {
         let grid = self.term.grid();
         let offset = grid.display_offset() as i32;
-        let selection = self.term.renderable_content().selection;
-        let range = selection.unwrap_or_else(|| {
+        let range = {
             SelectionRange::new(
                 Point::new(Line(-offset), Column(0)),
                 Point::new(
@@ -65,7 +94,7 @@ impl Screen {
                 ),
                 false,
             )
-        });
+        };
         extract(&self.term, range)
     }
     fn find(&mut self, previous: bool, cx: &mut Context<DesktopApp>) {

@@ -22,6 +22,7 @@ pub const CHAT_TASK_TITLE: &str = "AI 对话";
 /// permanently bound to this stable server id.
 #[derive(Clone)]
 pub struct ServerBinding {
+    pub(crate) cluster: bool,
     pub(crate) inspectors: crate::server_service::Inspectors,
     pub(crate) planning: bool,
     pub(crate) verify_first: bool,
@@ -110,7 +111,11 @@ pub(crate) fn spawn_saved_chat(
         }
         let mut request = request;
         if recall && database.is_none() {
-            let server = request.server.as_ref().map(|b| b.server_id.to_string());
+            let server = request
+                .server
+                .as_ref()
+                .filter(|b| !b.cluster)
+                .map(|b| b.server_id.to_string());
             let local = store.clone();
             if let Ok(Ok(notes)) =
                 tokio::task::spawn_blocking(move || local.chat_notes(server.as_deref())).await
@@ -430,19 +435,27 @@ impl AgentObserver for ChatAgentObserver<'_> {
         });
     }
 
-    fn on_deployment_step(
+    fn on_operation(
         &mut self,
         step: &AgentToolStep,
-        skill: &str,
-        stage: rust_ops_common::events::DeploymentStage,
+        read_only: bool,
+        objective: Option<(usize, &str)>,
+        skill: Option<&str>,
+        stage: Option<rust_ops_common::events::DeploymentStage>,
     ) {
-        self.phase.deployment = Some(stage);
-        self.on_skill_step(step, skill);
-        self.phase.deployment = None;
-    }
-    fn on_skill_step(&mut self, step: &AgentToolStep, skill: &str) {
-        self.phase.skill_id = Some(skill.to_owned());
+        // Direct-run objectives label only this operation. Only update_plan
+        // can record an accepted review or change the persistent active phase.
+        let previous = self.phase.phase.clone();
+        if let Some((i, title)) = objective {
+            self.phase.phase = Some((i, title.to_owned()));
+        }
+        self.phase.read_only = Some(read_only);
+        self.phase.deployment = stage;
+        self.phase.skill_id = skill.map(str::to_owned);
         self.on_step(step);
+        self.phase.phase = previous;
+        self.phase.read_only = None;
+        self.phase.deployment = None;
         self.phase.skill_id = None;
     }
     fn on_step(&mut self, step: &AgentToolStep) {
@@ -464,7 +477,7 @@ impl AgentObserver for ChatAgentObserver<'_> {
             });
         }
         let mut context = self.phase.clone();
-        if step.tool == "parallel_inspections" {
+        if step.tool == "parallel_inspections" || step.context.is_some() {
             if let Some(target) = step.context.as_ref() {
                 context.server = target.server;
             }
@@ -521,6 +534,7 @@ async fn run_agent_reply(
         String::new()
     };
     let executor = ServerToolExecutor {
+        cluster: binding.cluster,
         inspectors: binding.inspectors,
         planning: binding.planning,
         rules: binding.rules,
@@ -537,6 +551,7 @@ async fn run_agent_reply(
     let mut observer = ChatAgentObserver {
         verify_first: binding.verify_first,
         phase: rust_ops_common::events::StepContext {
+            read_only: None,
             deployment: None,
             skill_id: None,
             server: binding.server_id,
@@ -655,6 +670,103 @@ mod tests {
         let store = Store::new(dir.path().join("rust-ops.db"));
         store.init().expect("init");
         (dir, store)
+    }
+
+    #[test]
+    fn direct_objectives_survive_receipts_and_history_without_leaking_to_the_next_call() {
+        use rust_ops_common::{
+            events::{AgentToolStatus, StepContext},
+            ids::ToolCallId,
+        };
+
+        let (_dir, store) = test_store();
+        let workspace = store.default_workspace().unwrap();
+        let session_id = store.create_session(workspace.id, None).unwrap().id;
+        let message_id = MessageId::new();
+        let server = ServerId::new();
+        let events = EventBus::new();
+        let mut rx = events.subscribe();
+        let app = AppRuntime::new(events).unwrap();
+        let writer = store.clone();
+        app.scheduler()
+            .spawn("fixture", move |ctx| async move {
+                let mut observer = ChatAgentObserver {
+                    ctx: &ctx,
+                    session_id,
+                    message_id,
+                    verify_first: false,
+                    phase: StepContext {
+                        server,
+                        phase: None,
+                        batch: 0,
+                        read_only: None,
+                        skill_id: None,
+                        deployment: None,
+                    },
+                    mailbox: Default::default(),
+                    started: Default::default(),
+                    steps: vec![],
+                    accumulated: String::new(),
+                };
+                observer.on_delta("先核对目录。");
+                for goal in [Some((0, "核对目录")), None] {
+                    observer.on_context(20, false);
+                    let mut s = AgentToolStep {
+                        step_id: ToolCallId::new(),
+                        tool: "run_command".into(),
+                        summary: "pwd".into(),
+                        output: String::new(),
+                        status: AgentToolStatus::Running,
+                        content_offset: 0,
+                        context: None,
+                        elapsed_ms: None,
+                    };
+                    observer.on_operation(&s, true, goal, None, None);
+                    s.status = AgentToolStatus::Succeeded;
+                    observer.on_step(&s);
+                }
+                finish_success(
+                    &ctx,
+                    &writer,
+                    session_id,
+                    message_id,
+                    &observer.accumulated,
+                    "fixture",
+                    &observer.steps,
+                );
+                Ok(())
+            })
+            .unwrap();
+        let live = app.handle().unwrap().block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let mut live = vec![];
+                loop {
+                    match rx.recv().await.unwrap().event {
+                        AppEvent::AgentStep { step, .. } => live.push(step),
+                        AppEvent::ChatCompleted { .. } => break live,
+                        _ => {}
+                    }
+                }
+            })
+            .await
+            .unwrap()
+        });
+        assert_eq!(live.len(), 4);
+        let loaded = store.list_message_steps(session_id).unwrap();
+        let rows = &loaded[&message_id];
+        assert_eq!(rows.len(), 2);
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row.status, AgentToolStatus::Succeeded);
+            assert_eq!(row.step_id, live[i * 2].step_id);
+            assert_eq!(row.content_offset, "先核对目录。".len());
+            let ctx = row.context.as_ref().unwrap();
+            assert_eq!(ctx.phase, (i == 0).then(|| (0, "核对目录".to_string())));
+            assert_eq!(ctx.read_only, Some(true));
+            assert_eq!(ctx.server, server);
+            for event in &live[i * 2..i * 2 + 2] {
+                assert_eq!(event.context.as_ref().unwrap().phase, ctx.phase);
+            }
+        }
     }
 
     #[test]

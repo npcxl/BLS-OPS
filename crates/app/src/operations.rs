@@ -132,6 +132,7 @@ async fn perform(ssh: ServerService, j: &Job) -> Result<String> {
     })
     .await??;
     let executor = ServerToolExecutor {
+        cluster: false,
         inspectors: Default::default(),
         planning: false,
         rules: Default::default(),

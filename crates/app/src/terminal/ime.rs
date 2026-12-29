@@ -9,26 +9,32 @@ pub(super) struct Ime {
     pub(super) marked: String,
     caret: Range<usize>,
 }
-pub(super) struct Commit(String);
+pub(super) struct Commit(String, gpui::AnyWindowHandle);
 impl EventEmitter<Commit> for Ime {}
 
 pub(super) fn new(id: ServerId, generation: u64, cx: &mut Context<DesktopApp>) -> Entity<Ime> {
     let input = cx.new(|_| Ime::default());
-    cx.subscribe(&input, move |app, _, Commit(text): &Commit, cx| {
-        if app.aux_tab != crate::gpui_app::AuxTab::Terminal
-            || app.settings_open
-            || app.palette_open
-            || !app.file_target().is_some_and(|(_, owner)| owner == id)
-        {
-            return;
-        }
+    cx.subscribe(&input, move |app, _, Commit(text, source): &Commit, cx| {
+        let main = app.aux_tab == crate::gpui_app::AuxTab::Terminal
+            && app.config.ui.right_panel_visible
+            && !app.settings_open
+            && !app.palette_open
+            && app.file_target().is_some_and(|(_, owner)| owner == id);
         if let Some(s) = app
             .workspace
             .native
             .terminals
             .live
             .get_mut(&id)
-            .filter(|s| s.generation == generation && s.ended.is_none())
+            .filter(|s| {
+                s.generation == generation
+                    && s.ended.is_none()
+                    && !s.opening
+                    && s.pending_paste.is_none()
+                    && s.menu.is_none()
+                    && s.popup.unwrap_or(s.home) == *source
+                    && (main || s.popup.is_some())
+            })
         {
             s.term.selection = None;
             s.send(text.as_bytes().to_owned());
@@ -81,7 +87,7 @@ impl EntityInputHandler for Ime {
         self.unmark_text(w, cx);
         // Commands, control characters and multiline pastes have separate handlers.
         if !text.is_empty() && text.len() <= 65536 && !text.chars().any(char::is_control) {
-            cx.emit(Commit(text.to_owned()))
+            cx.emit(Commit(text.to_owned(), w.window_handle()))
         }
     }
     fn replace_and_mark_text_in_range(

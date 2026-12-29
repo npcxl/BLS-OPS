@@ -8,7 +8,7 @@ impl DesktopApp {
         if self.stopping_reply() {
             return None;
         }
-        let key = self.chat.current_session.zip(self.selected_server)?;
+        let key = self.review_target()?;
         let l = self.lang();
         let p = self.palette();
         let inbox = &self.workspace.native.approvals;
@@ -82,6 +82,11 @@ impl DesktopApp {
             .find(|s| s.id == r.server)
             .map(|s| format!("{} · {}@{}:{}", s.name, s.username, s.host, s.port))?;
         let is_plan = matches!(r.review, Review::Plan(_));
+        let name = if is_plan && self.cluster().is_some() {
+            self.cluster_title()
+        } else {
+            name
+        };
         let is_files = matches!(r.review, Review::Files(_));
         let accent_border = if is_plan || is_files {
             p.accent.opacity(0.34)

@@ -377,7 +377,7 @@ pub fn build_commands(
         (AuxTab::Changes, "diff changes 文件变更 修改记录"),
         (
             AuxTab::Monitor,
-            "monitor status cpu memory 服务监控 资源 内存",
+            "monitor status cpu memory 实时监控 服务监控 资源 内存",
         ),
         (AuxTab::Docker, "docker containers 容器"),
         (
@@ -583,6 +583,8 @@ mod tests {
         for (term, action) in [
             ("上传文件", CommandAction::ShowAux(AuxTab::Attachments)),
             ("monitor", CommandAction::ShowAux(AuxTab::Monitor)),
+            ("实时监控", CommandAction::ShowAux(AuxTab::Monitor)),
+            ("服务监控", CommandAction::ShowAux(AuxTab::Monitor)),
             ("browser", CommandAction::ShowAux(AuxTab::Browser)),
             (
                 "自动化",

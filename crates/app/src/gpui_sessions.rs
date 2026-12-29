@@ -55,6 +55,14 @@ impl DesktopApp {
         self.workspace.native.page = None;
         self.config.ui.tasks_collapsed = false;
         self.workspace.folded_groups.remove(&group);
+        let cluster = if let TaskGroup::Cluster(folder) = group {
+            let Some(group) = self.cluster_folder(folder) else {
+                return;
+            };
+            Some(group.fork())
+        } else {
+            None
+        };
         self.workspace.expanded = false;
         let Some(workspace_id) = self.chat.workspace_id else {
             self.notify_error("没有活动工作区");
@@ -82,6 +90,12 @@ impl DesktopApp {
                     }
                     app.chat.apply_sessions(sessions);
                     let panel = match group {
+                        TaskGroup::Cluster(_) => {
+                            if let Some(cluster) = cluster {
+                                app.config.ui.clusters.insert(id, cluster);
+                            }
+                            None
+                        }
                         TaskGroup::Server(key) if app.servers.iter().any(|s| s.id == key) => {
                             app.config.ui.targets.insert(id, key);
                             Some(crate::gpui_app::AuxTab::Server)
@@ -186,6 +200,7 @@ impl DesktopApp {
         self.config.ui.pinned.remove(&id);
         self.config.ui.targets.remove(&id);
         self.config.ui.access.forget_chat(id);
+        self.config.ui.clusters.remove(&id);
         self.config.ui.database_targets.remove(&id);
         self.config.ui.chat_models.remove(&id);
         self.config.ui.single_turn.remove(&id);
@@ -283,7 +298,8 @@ impl DesktopApp {
         }
         let composer = self.composer.read(cx);
         let mut content = composer.text();
-        if composer.materials().is_empty() {
+        let message_file = rust_ops_ai::message_file::over_limit(&content);
+        if !message_file && composer.materials().is_empty() {
             content = content.trim().to_owned();
         }
         if content.trim().is_empty() && !self.has_files() {
@@ -304,15 +320,22 @@ impl DesktopApp {
             self.queue_chat(false, window, cx);
             return;
         }
-        let original = content.clone();
-        let plan = crate::workflow::requests_plan(&original);
+        let plan = crate::workflow::requests_plan(&content);
+        let original = (!message_file).then(|| content.clone());
+        // In-memory only: never put this file in the switchable upload list.
+        if message_file {
+            content = rust_ops_ai::message_file::pack(content);
+        }
         if !self.collect_attachments(&mut content, cx)
             || (!plan
+                && self.cluster().is_none()
                 && self.composer.read(cx).materials().is_empty()
                 && !self.has_model_input()
-                && !original.is_empty()
-                && (self.local_command(&original, window, cx)
-                    || self.schedule_from_chat(&original, window, cx)))
+                && original.as_deref().is_some_and(|text| {
+                    !text.is_empty()
+                        && (self.local_command(text, window, cx)
+                            || self.schedule_from_chat(text, window, cx))
+                }))
         {
             return;
         }
@@ -428,7 +451,22 @@ impl DesktopApp {
             Some(_) => {}
         }
         // Inspecting an attachment does not require reconnecting an offline SSH target.
-        let chat_only = regenerate || (!from_card && self.offline_chat_draft());
+        let chat_only = regenerate
+            || (!from_card
+                && self.offline_chat_draft(rust_ops_ai::message_file::unpack(&content).is_some()));
+        let pinned = if !regenerate && self.cluster().is_some() {
+            let Some(nodes) = self.pin_cluster() else {
+                self.notify_error(lang.pick(
+                    "集群连接未就绪或身份已变化，本条未发送。请核对成员。",
+                    "Cluster unavailable or identity changed. Review members. Nothing sent.",
+                ));
+                self.open_cluster(true, window, cx);
+                return;
+            };
+            Some(nodes)
+        } else {
+            None
+        };
         let request_server = self.selected_server.filter(|_| !chat_only);
         if !from_card && !chat_only && self.connect_before_send(cx) {
             return;
@@ -482,7 +520,11 @@ impl DesktopApp {
         };
         // Recovery can require fresh evidence, but it never rewrites the
         // identity-bound access shown in the composer and saved on this turn.
-        let request_access = request_server.map(|server| self.access_for(Some(server)));
+        let request_access = if pinned.is_some() {
+            Some(self.access())
+        } else {
+            request_server.map(|server| self.access_for(Some(server)))
+        };
         if let Some(last) = self
             .chat
             .messages
@@ -586,31 +628,45 @@ impl DesktopApp {
             session_id,
             assistant_message_id: message_id,
             turns,
-            server: request_server.map(|server_id| chat_task::ServerBinding {
-                planning,
-                verify_first,
-                rules: self.effective_rules(),
-                inspectors: if from_card {
-                    Default::default()
-                } else {
-                    self.inspection_targets(server_id, cx)
-                },
-                recovery_enabled: !self.config.ui.disable_recovery_memory,
-                mailbox: mailbox.clone(),
-                access: request_access.unwrap_or(rust_ops_agent::PermissionMode::ReadOnly),
-                gate: self
-                    .workspace
-                    .native
-                    .approvals
-                    .gate(session_id, server_id, message_id)
-                    .with_browser(if from_card {
-                        None
-                    } else {
-                        self.browser_access(message_id, window, cx)
-                    }),
-                service: self.server_service.clone(),
-                server_id,
-            }),
+            server: pinned
+                .map(|nodes| {
+                    self.cluster_binding(
+                        nodes,
+                        session_id,
+                        message_id,
+                        planning,
+                        verify_first,
+                        mailbox.clone(),
+                    )
+                })
+                .or_else(|| {
+                    request_server.map(|server_id| chat_task::ServerBinding {
+                        cluster: false,
+                        planning,
+                        verify_first,
+                        rules: self.effective_rules(),
+                        inspectors: if from_card {
+                            Default::default()
+                        } else {
+                            self.inspection_targets(server_id, cx)
+                        },
+                        recovery_enabled: !self.config.ui.disable_recovery_memory,
+                        mailbox: mailbox.clone(),
+                        access: request_access.unwrap_or(rust_ops_agent::PermissionMode::ReadOnly),
+                        gate: self
+                            .workspace
+                            .native
+                            .approvals
+                            .gate(session_id, server_id, message_id)
+                            .with_browser(if from_card {
+                                None
+                            } else {
+                                self.browser_access(message_id, window, cx)
+                            }),
+                        service: self.server_service.clone(),
+                        server_id,
+                    })
+                }),
         };
         match chat_task::spawn_saved_chat(
             self.runtime.scheduler(),
@@ -626,7 +682,7 @@ impl DesktopApp {
             wait,
         ) {
             Ok(task_id) => {
-                if request_server.is_some() {
+                if request_access.is_some() {
                     self.workspace
                         .steering
                         .insert(message_id, (mailbox, self.send_scope()));

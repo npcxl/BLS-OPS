@@ -11,6 +11,7 @@ use std::collections::HashMap;
 #[derive(Default)]
 struct Tabs {
     // Keep buttons stationary while still returning to the most recent panel on close.
+    node: Option<rust_ops_common::ids::ServerId>,
     order: Vec<AuxTab>,
     recent: Vec<AuxTab>,
 }
@@ -19,6 +20,12 @@ struct Tabs {
 pub(crate) struct OpenPanels(HashMap<SessionId, Tabs>);
 
 impl OpenPanels {
+    pub(crate) fn node(&self, session: SessionId) -> Option<rust_ops_common::ids::ServerId> {
+        self.0.get(&session)?.node
+    }
+    pub(crate) fn set_node(&mut self, session: SessionId, node: rust_ops_common::ids::ServerId) {
+        self.0.entry(session).or_default().node = Some(node);
+    }
     pub fn show(&mut self, id: SessionId, tab: AuxTab) {
         let tabs = self.0.entry(id).or_default();
         if tab != AuxTab::Launcher {
@@ -70,6 +77,7 @@ impl OpenPanels {
         active: AuxTab,
         width: f32,
         scale: f32,
+        cluster: bool,
     ) -> TabLayout {
         let order = session
             .and_then(|id| self.0.get(&id))
@@ -78,7 +86,11 @@ impl OpenPanels {
         let count = order.len() + usize::from(!order.contains(&active));
         // Reserve room for new tab, expand and close. Never hide the active panel.
         let available = (width - 98.).max(0.);
-        let cell = 115. * scale;
+        // Cluster tabs include the server as well as the tool name.
+        let named = cluster
+            && (DesktopApp::server_tab(active) || order.iter().any(|t| DesktopApp::server_tab(*t)));
+        let (cell, cap) = if named { (168., 216.) } else { (115., 130.) };
+        let cell = cell * scale;
         let overflow = if count > (available / cell).max(1.) as usize {
             48.
         } else {
@@ -91,7 +103,7 @@ impl OpenPanels {
             .copied()
             .filter(|t| !visible.contains(t))
             .collect();
-        let tab_width = (space / visible.len() as f32).min(130. * scale);
+        let tab_width = (space / visible.len() as f32).min(cap * scale);
         TabLayout {
             visible,
             hidden,
@@ -132,10 +144,13 @@ impl DesktopApp {
             visible,
             hidden,
             tab_width,
-        } = self
-            .workspace
-            .panels
-            .layout(session, self.aux_tab, width, p.scale);
+        } = self.workspace.panels.layout(
+            session,
+            self.aux_tab,
+            width,
+            p.scale,
+            self.cluster().is_some(),
+        );
         let mut bar = div()
             .flex()
             .flex_1()
@@ -145,6 +160,14 @@ impl DesktopApp {
         for &tab in &visible {
             let selected = tab == self.aux_tab;
             let (icon, label) = self.inspector_label(tab);
+            let label = if self.cluster().is_some() && Self::server_tab(tab) {
+                self.servers
+                    .iter()
+                    .find(|s| Some(s.id) == self.panel_server())
+                    .map_or_else(|| label.to_owned(), |s| format!("{} · {label}", s.name))
+            } else {
+                label.to_owned()
+            };
             bar = bar.child(
                 div()
                     .id(format!("panel-tab-{tab:?}"))
@@ -175,7 +198,7 @@ impl DesktopApp {
                         )
                     })
                     .hover(move |b| b.bg(p.hover))
-                    .tooltip(crate::gpui_chrome::hint(&p, label))
+                    .tooltip(crate::gpui_chrome::hint(&p, &label))
                     .map(|b| {
                         if tab == AuxTab::Sql {
                             b.child(self.sql_tab_icon(&p))
@@ -292,16 +315,37 @@ mod tests {
         }
         panels.show(b, Sql);
         for scale in [0.85, 1., 1.35] {
-            let small = panels.layout(Some(a), Logs, 300., scale);
+            let small = panels.layout(Some(a), Logs, 300., scale, false);
             assert_eq!(small.visible, [Logs]);
             assert_eq!(small.hidden, [Files, Terminal, Browser, Monitor]);
-            assert!(panels.layout(Some(a), Logs, 1200., scale).hidden.is_empty());
-            assert!(panels.layout(Some(b), Sql, 300., scale).hidden.is_empty());
+            assert!(panels
+                .layout(Some(a), Logs, 1200., scale, false)
+                .hidden
+                .is_empty());
+            assert!(panels
+                .layout(Some(b), Sql, 300., scale, false)
+                .hidden
+                .is_empty());
         }
         panels.show(a, Browser);
-        let tabs = panels.layout(Some(a), Browser, 420., 1.);
+        let tabs = panels.layout(Some(a), Browser, 420., 1., false);
         assert_eq!(tabs.visible, [Browser, Logs]);
         assert_eq!(tabs.hidden, [Files, Terminal, Monitor]);
+    }
+
+    #[test]
+    fn cluster_tools_have_room_for_server_names_and_preserve_the_active_tab() {
+        let id = SessionId::new();
+        let mut panels = OpenPanels::default();
+        panels.show(id, Files);
+        let normal = panels.layout(Some(id), Files, 380., 1., false);
+        let cluster = panels.layout(Some(id), Files, 380., 1., true);
+        assert!(cluster.tab_width > normal.tab_width);
+        panels.show(id, Terminal);
+        let narrow = panels.layout(Some(id), Terminal, 240., 1.35, true);
+        assert_eq!(narrow.visible, [Terminal]);
+        assert_eq!(narrow.hidden, [Files]);
+        assert!(narrow.tab_width <= 240. - 98. - 48.);
     }
 
     #[test]
@@ -326,11 +370,25 @@ mod tests {
     }
 }
 
-const COMMON: [AuxTab; 8] = [
+pub(crate) const WORKSPACE_TOOLS: [AuxTab; 9] = [
+    AuxTab::Overview,
+    AuxTab::Terminal,
+    AuxTab::Files,
+    AuxTab::Monitor,
+    AuxTab::Services,
+    AuxTab::Docker,
+    AuxTab::Sql,
+    AuxTab::Logs,
+    AuxTab::Browser,
+];
+
+const COMMON: [AuxTab; 10] = [
     AuxTab::Terminal,
     AuxTab::Files,
     AuxTab::Browser,
     AuxTab::Logs,
+    AuxTab::Monitor,
+    AuxTab::Services,
     AuxTab::Docker,
     AuxTab::Sql,
     AuxTab::Attachments,
@@ -593,11 +651,25 @@ fn gpui_launcher_replaces_only_the_start_page() {
 }
 
 #[test]
-fn gpui_launcher_attachment_and_access_return_to_previous_tab() {
+fn monitor_and_logs_are_distinct_in_both_tool_lists() {
+    for tools in [COMMON.as_slice(), WORKSPACE_TOOLS.as_slice()] {
+        for tab in [AuxTab::Monitor, AuxTab::Logs] {
+            assert_eq!(tools.iter().filter(|&&item| item == tab).count(), 1);
+        }
+    }
+}
+
+#[test]
+fn gpui_launcher_tools_return_to_previous_tab() {
     let mut panels = OpenPanels::default();
     let id = SessionId::new();
     panels.show(id, AuxTab::Files);
-    for tab in [AuxTab::Attachments, AuxTab::Access] {
+    for tab in [
+        AuxTab::Attachments,
+        AuxTab::Access,
+        AuxTab::Monitor,
+        AuxTab::Services,
+    ] {
         assert!(COMMON.contains(&tab));
         panels.show(id, AuxTab::Launcher);
         panels.show(id, tab);

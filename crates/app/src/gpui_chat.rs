@@ -310,23 +310,53 @@ impl DesktopApp {
     ) -> AnyElement {
         let p = self.palette();
         let lang = self.lang();
-        if self.workspace.loading.is_some() && self.chat.messages.is_empty() {
+        let has_messages = !self.chat.messages.is_empty();
+        let loading = self.workspace.loading.is_some() && !has_messages;
+        let header = div()
+            .h(px(42.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_end()
+            .pl(px(12.))
+            .pr(px(10.))
+            .gap(px(4.))
+            .when(has_messages || loading, |bar| {
+                bar.border_b_1()
+                    .border_color(p.hairline)
+                    .child(bound_server_pill(self, &p, &lang, cx))
+            })
+            .when(has_messages, |bar| {
+                let label = lang.pick("任务总览", "Task overview");
+                bar.when_some(self.change_shortcut(&p, lang, cx), |bar, action| {
+                    bar.child(action)
+                })
+                .child(
+                    icon_button(&p)
+                        .id("overview")
+                        .flex_none()
+                        .size(px(28.))
+                        .px(px(0.))
+                        .justify_center()
+                        .rounded(px(6.))
+                        .aria_label(label)
+                        .tooltip(crate::gpui_chrome::hint(&p, label))
+                        .motion_icon(Icon::Tasks, 16., p.icon())
+                        .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                            a.show_inspector(crate::gpui_app::AuxTab::Overview, cx)
+                        })),
+                )
+            })
+            .child(self.chat_tools(cx));
+        if loading {
             return div()
                 .flex_1()
+                .min_w(px(0.))
                 .h_full()
                 .flex()
                 .flex_col()
                 .justify_between()
-                .child(
-                    div()
-                        .h(px(42.))
-                        .border_b_1()
-                        .border_color(p.hairline)
-                        .flex()
-                        .items_center()
-                        .pl(px(14.))
-                        .child(bound_server_pill(self, &p, &lang, cx)),
-                )
+                .child(header)
                 .child(self.render_composer(&p, &lang, false, width, window, cx))
                 .into_any_element();
         }
@@ -412,43 +442,7 @@ impl DesktopApp {
             .flex_col()
             .relative()
             .overflow_hidden()
-            .when(!self.chat.messages.is_empty(), |el| {
-                el.child(
-                    div()
-                        .h(px(42.))
-                        .border_b_1()
-                        .border_color(p.hairline)
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .pl(px(12.))
-                        .pr(px(10.))
-                        .gap(px(8.))
-                        .child(bound_server_pill(self, &p, &lang, cx))
-                        .when_some(self.change_shortcut(&p, lang, cx), |bar, action| {
-                            bar.child(action)
-                        })
-                        .child(
-                            icon_button(&p)
-                                .id("overview")
-                                .size(px(28.))
-                                .px(px(0.))
-                                .justify_center()
-                                .rounded(px(6.))
-                                .tooltip(crate::gpui_chrome::hint(
-                                    &p,
-                                    lang.pick("任务总览", "Task overview"),
-                                ))
-                                .motion_icon(Icon::Tasks, 15., p.icon())
-                                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
-                                    a.show_inspector(crate::gpui_app::AuxTab::Overview, cx)
-                                })),
-                        )
-                        .when(self.model.active_count() > 0, |bar| {
-                            bar.child(self.task_tools(cx))
-                        }),
-                )
-            })
+            .child(header)
             .child(body);
 
         if !self.chat.messages.is_empty() {
@@ -492,7 +486,7 @@ pub(crate) fn bound_server_pill(
     let (state, color) = crate::gpui_server_view::connection_status(connection, *lang, p);
     let target_chip = div()
         .id("bound-server")
-        .flex_none()
+        .min_w(px(0.))
         .flex()
         .items_center()
         .gap(px(6.))
@@ -532,13 +526,35 @@ pub(crate) fn bound_server_pill(
                     .child(s.name.clone()),
             )
         })
-        .when(server.is_none() && database.is_none(), |row| {
-            row.child(Icon::Chat.tinted(13.5, p.fg_muted)).child(
+        .when(app.cluster().is_some(), |row| {
+            row.child(Icon::Network.tinted(
+                14.,
+                if app.cluster_ready() {
+                    p.fg_muted
+                } else {
+                    p.warning
+                },
+            ))
+            .tooltip(crate::gpui_chrome::hint(p, &app.cluster_title()))
+            .child(
                 div()
-                    .text_color(p.fg_muted)
-                    .child(lang.pick("普通对话", "Chat")),
+                    .max_w(px(220.))
+                    .min_w_0()
+                    .truncate()
+                    .child(app.cluster_title()),
             )
+            .child(Icon::Down.tinted(11., p.fg_muted))
         })
+        .when(
+            server.is_none() && database.is_none() && app.cluster().is_none(),
+            |row| {
+                row.child(Icon::Chat.tinted(13.5, p.fg_muted)).child(
+                    div()
+                        .text_color(p.fg_muted)
+                        .child(lang.pick("普通对话", "Chat")),
+                )
+            },
+        )
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             if let Some(id) = database_id {
                 if this

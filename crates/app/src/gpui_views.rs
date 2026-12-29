@@ -305,6 +305,7 @@ impl DesktopApp {
             .iter()
             .map(|v| v.group_label())
             .collect();
+        let mut clusters = std::collections::HashMap::new();
         let mut pinned = Vec::new();
         let mut groups = std::collections::HashMap::<_, Vec<&ChatSessionRecord>>::new();
         for s in &self.chat.sessions {
@@ -318,7 +319,15 @@ impl DesktopApp {
                 .get(&s.id)
                 .filter(|id| databases.contains_key(id))
                 .copied();
-            if ui.pinned.contains(&s.id) {
+            if let Some(group) = ui.clusters.get(&s.id) {
+                clusters
+                    .entry(group.folder)
+                    .or_insert_with(|| self.cluster_label(group));
+                groups
+                    .entry(TaskGroup::Cluster(group.folder))
+                    .or_default()
+                    .push(s);
+            } else if ui.pinned.contains(&s.id) {
                 pinned.push(s);
             } else {
                 let key = server
@@ -348,8 +357,12 @@ impl DesktopApp {
             );
         }
         let mut groups = groups.into_iter().collect::<Vec<_>>();
-        if !groups.is_empty() {
-            rows.push(
+        let mut conversations_heading = None;
+        if groups
+            .iter()
+            .any(|(k, _)| !matches!(k, TaskGroup::Cluster(_)))
+        {
+            conversations_heading = Some(
                 div()
                     .flex()
                     .items_center()
@@ -381,24 +394,83 @@ impl DesktopApp {
                     .into_any_element(),
             );
         }
+        rows.push(
+            div()
+                .id("cluster-heading")
+                .flex()
+                .items_center()
+                .justify_between()
+                .h(px(24.))
+                .flex_none()
+                .px(px(10.))
+                .mt(px(if rows.is_empty() { 2. } else { 10. }))
+                .text_size(p.text(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.fg_subtle)
+                .child(l.pick("集群", "Clusters"))
+                .child(
+                    icon_button(&p)
+                        .id("cluster-new")
+                        .size(px(22.))
+                        .px(px(0.))
+                        .justify_center()
+                        .rounded(px(5.))
+                        .tooltip(crate::gpui_chrome::hint(
+                            &p,
+                            l.pick("新增集群", "New cluster"),
+                        ))
+                        .motion_icon(Icon::Plus, 14., p.icon())
+                        .on_click(
+                            cx.listener(|app, _: &ClickEvent, w, cx| {
+                                app.open_cluster(false, w, cx)
+                            }),
+                        ),
+                )
+                .into_any_element(),
+        );
+        if clusters.is_empty() {
+            rows.push(
+                icon_button(&p)
+                    .id("cluster-empty")
+                    .w_full()
+                    .h(px(30.))
+                    .px(px(10.))
+                    .gap(px(7.))
+                    .text_size(p.text(12.))
+                    .text_color(p.fg_muted)
+                    .motion_icon(Icon::Network, 14., p.icon())
+                    .child(l.pick("新增集群", "New cluster"))
+                    .on_click(
+                        cx.listener(|app, _: &ClickEvent, w, cx| app.open_cluster(false, w, cx)),
+                    )
+                    .into_any_element(),
+            );
+        }
         let group_label = |key: TaskGroup| match key {
             TaskGroup::Server(id) => servers[&id].name.as_str(),
             TaskGroup::Database(id) => databases[&id].as_str(),
+            TaskGroup::Cluster(id) => clusters[&id].as_str(),
             TaskGroup::Local => l.pick("未关联服务器", "No server"),
         };
         groups.sort_by_cached_key(|(key, entries)| {
             (
                 match key {
-                    TaskGroup::Server(_) => 0,
-                    TaskGroup::Database(_) => 1,
-                    TaskGroup::Local => 2,
+                    TaskGroup::Cluster(_) => 0,
+                    TaskGroup::Server(_) => 1,
+                    TaskGroup::Database(_) => 2,
+                    TaskGroup::Local => 3,
                 },
                 group_label(*key).to_lowercase(),
                 std::cmp::Reverse(entries[0].updated_at),
                 *key,
             )
         });
-        for (key, entries) in groups {
+        for (key, mut entries) in groups {
+            if matches!(key, TaskGroup::Cluster(_)) {
+                entries.sort_by_key(|s| !ui.pinned.contains(&s.id));
+            } else if let Some(header) = conversations_heading.take() {
+                rows.push(header);
+            }
             let label = group_label(key);
             let folded = self.workspace.folded_groups.contains(&key);
             let lead: AnyElement = match key {
@@ -432,10 +504,25 @@ impl DesktopApp {
                     .find(|v| v.group_label().0 == id)
                     .map(|v| v.badge(&p))
                     .unwrap_or_else(|| Icon::Disk.tinted(13., p.fg_subtle).into_any_element()),
+                TaskGroup::Cluster(_) => if folded {
+                    Icon::Folder
+                } else {
+                    Icon::FolderOpen
+                }
+                .tinted(16., p.fg_muted)
+                .into_any_element(),
                 TaskGroup::Local => Icon::Chat.tinted(12.5, p.fg_subtle).into_any_element(),
             };
             let header = icon_button(&p)
                 .id(format!("task-group-{key:?}"))
+                .map(|row| {
+                    if let TaskGroup::Cluster(_) = key {
+                        let group = &ui.clusters[&entries[0].id];
+                        row.tooltip(crate::gpui_chrome::hint(&p, &self.member_names(group)))
+                    } else {
+                        row
+                    }
+                })
                 .h(px(28.))
                 .px(px(8.))
                 .rounded(px(7.))
@@ -486,6 +573,33 @@ impl DesktopApp {
                 .h(px(28.))
                 .group("server-header")
                 .child(header)
+                .map(|row| {
+                    if let TaskGroup::Cluster(folder) = key {
+                        row.child(
+                            icon_button(&p)
+                                .id(format!("rename-cluster-{folder}"))
+                                .size(px(22.))
+                                .px(px(0.))
+                                .justify_center()
+                                .invisible()
+                                .group_hover("server-header", |s| s.visible())
+                                .tooltip(crate::gpui_chrome::hint(
+                                    &p,
+                                    l.pick("重命名集群", "Rename cluster"),
+                                ))
+                                .motion_icon(Icon::Pencil, 12., p.icon())
+                                .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                                    a.open_picker(
+                                        crate::gpui_picker::Picker::RenameCluster(folder),
+                                        w,
+                                        cx,
+                                    )
+                                })),
+                        )
+                    } else {
+                        row
+                    }
+                })
                 .child(
                     icon_button(&p)
                         .id(format!("group-new-{key:?}"))

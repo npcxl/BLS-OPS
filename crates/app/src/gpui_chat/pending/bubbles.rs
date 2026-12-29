@@ -13,6 +13,13 @@ fn queue_height(available: f32) -> f32 {
 }
 
 fn bubble_text(item: &Pending, l: Language) -> String {
+    if item.message_file {
+        return format!(
+            "message.txt · {} · {}",
+            l.pick("仅模型", "Model only"),
+            item.preview
+        );
+    }
     let trimmed = item.preview.trim();
     if !trimmed.is_empty() {
         trimmed.to_owned()
@@ -300,12 +307,8 @@ impl DesktopApp {
                 && matches!(item.state, State::Expired)
                 && self.hold(session, item).is_none()
                 && composer_empty;
-            let show_steer = can_steer
-                && !item.requests_plan
-                && !offered
-                && item.files.is_none()
-                && active == Some(item.after)
-                && item.scope == scope;
+            let show_steer =
+                can_steer && item.can_append() && active == Some(item.after) && item.scope == scope;
 
             let mut actions = div().flex_none().flex().items_center().gap(px(2.)).when(
                 !needs_attention && !offered && !editing,

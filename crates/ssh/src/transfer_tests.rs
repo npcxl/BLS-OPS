@@ -507,7 +507,10 @@ async fn rename_is_scoped_to_original_listing_and_never_replaces_an_entry() -> R
 async fn text_creation_is_exclusive_and_cancel_safe() -> Result<()> {
     let (_session, folder, files) = setup().await?;
     let cancel = tokio_util::sync::CancellationToken::new();
-    folder.create_text("page.html", "界面\n", &cancel).await?;
+    let file = folder.create_text("page.html", "界面\n", &cancel).await?;
+    assert_eq!(file.path, "/projects/page.html");
+    assert_eq!(file.content.as_deref(), Some("界面\n"));
+    assert!(!file.version.sha256.is_empty());
     assert!(folder
         .create_text("page.html", "overwrite", &cancel)
         .await

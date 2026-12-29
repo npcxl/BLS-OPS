@@ -26,9 +26,13 @@ enum ReadMode {
     Preview,
     Edit,
     Locate,
+    LocateEdit,
 }
 
 impl ReadMode {
+    fn locates(self) -> bool {
+        matches!(self, Self::Locate | Self::LocateEdit)
+    }
     fn reads_file(self) -> bool {
         matches!(self, Self::Preview | Self::Edit)
     }
@@ -117,8 +121,18 @@ enum FileView {
         rust_ops_ssh::TransferFolder,
         Vec<RemoteFileEntry>,
         Option<usize>,
+        Option<RemoteFileContent>,
     ),
     File(RemoteFileContent),
+}
+
+fn located_file<'a>(
+    entries: &'a [RemoteFileEntry],
+    index: Option<usize>,
+    path: &str,
+) -> Option<&'a str> {
+    let entry = entries.get(index?)?;
+    (entry.kind == KIND_FILE && entry.path == path).then_some(entry.name.as_str())
 }
 
 fn entry_details(entry: &RemoteFileEntry) -> String {
@@ -199,7 +213,10 @@ impl DesktopApp {
     }
 
     pub(crate) fn file_target(&self) -> Option<(SessionId, ServerId)> {
-        let server = self.selected_server?;
+        let server = self.panel_server()?;
+        if self.panel_identity_changed(server) {
+            return None;
+        }
         if !matches!(
             self.server_states.get(&server),
             Some(ServerConnectionState::Connected { .. })
@@ -226,6 +243,14 @@ impl DesktopApp {
     }
 
     pub(crate) fn reveal_reply_path(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.locate_remote_path(path, ReadMode::Locate, cx)
+    }
+
+    pub(crate) fn reopen_change(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.locate_remote_path(path, ReadMode::LocateEdit, cx)
+    }
+
+    fn locate_remote_path(&mut self, path: &str, mode: ReadMode, cx: &mut Context<Self>) {
         if self.workspace.files.upload.is_some() {
             self.notify_error(self.lang().pick(
                 "请先完成或取消当前上传",
@@ -235,7 +260,7 @@ impl DesktopApp {
         }
         if self.file_target().is_some() {
             // Set the target before showing Files so it won't start a second home lookup.
-            self.read_remote(Some(path.to_owned()), ReadMode::Locate, cx);
+            self.read_remote(Some(path.to_owned()), mode, cx);
         } else {
             self.notify_error(self.lang().pick(
                 "请连接当前服务器后再定位文件",
@@ -299,6 +324,10 @@ impl DesktopApp {
             "读取超时，请检查连接后重试",
             "Read timed out. Check the connection and retry.",
         );
+        let changed = self.lang().pick(
+            "文件路径或类型已变化，请重新定位",
+            "File path or type changed. Locate it again.",
+        );
         let task = handle.spawn(async move {
             tokio::time::timeout(std::time::Duration::from_secs(20), async move {
                 if file {
@@ -306,21 +335,39 @@ impl DesktopApp {
                         .read_file(target.1, path.as_deref().unwrap_or_default(), limit)
                         .await
                         .map(FileView::File)
-                } else if mode == ReadMode::Locate {
-                    service
+                } else if mode.locates() {
+                    let requested = path.unwrap_or_default();
+                    let (dir, entries, index) = service
                         .sessions
                         .locate_path(
                             &crate::server_service::server_session_key(target.1),
-                            path.unwrap_or_default(),
+                            requested.clone(),
                         )
                         .await
-                        .map(|(dir, entries, index)| FileView::Directory(dir, entries, index))
+                        .map_err(|e| e.to_string())?;
+                    // The changes panel can point outside the visible directory. Keep
+                    // lookup and read on one folder handle, cancellation and generation.
+                    let opened = if mode == ReadMode::LocateEdit {
+                        let name = located_file(&entries, index, &requested)
+                            .ok_or_else(|| changed.to_owned())?;
+                        if dir.child_path(name).ok().as_deref() != Some(requested.as_str()) {
+                            return Err(changed.to_owned());
+                        }
+                        let data = dir.read_edit(name).await.map_err(|e| e.to_string())?;
+                        if data.path != requested {
+                            return Err(changed.to_owned());
+                        }
+                        Some(data)
+                    } else {
+                        None
+                    };
+                    Ok(FileView::Directory(dir, entries, index, opened))
                 } else {
                     service
                         .sessions
                         .browse_folder(&crate::server_service::server_session_key(target.1), path)
                         .await
-                        .map(|(path, entries)| FileView::Directory(path, entries, None))
+                        .map(|(path, entries)| FileView::Directory(path, entries, None, None))
                 }
                 .map_err(|e| e.to_string())
             })
@@ -354,14 +401,14 @@ impl DesktopApp {
                     files.request = None;
                 }
                 match result {
-                    Ok(FileView::Directory(dir, entries, index)) => {
+                    Ok(FileView::Directory(dir, entries, index, opened)) => {
                         let reveal = files.reveal_renamed.take();
                         let index = index.or_else(|| {
                             reveal
                                 .as_ref()
                                 .and_then(|dest| entries.iter().position(|e| e.path == *dest))
                         });
-                        if mode == ReadMode::Locate
+                        if mode.locates()
                             || reveal.is_some()
                             || files.folder.as_ref().map(|f| f.path()) != Some(dir.path())
                         {
@@ -373,7 +420,8 @@ impl DesktopApp {
                         files.folder = Some(dir);
                         files.entries = entries;
                         files.select_location(None);
-                        files.preview = None;
+                        files.edit_on_open = opened.is_some();
+                        files.preview = opened.map(FilePreview::Loaded);
                         if index.is_some() {
                             // Clearing the search emits Changed, which resets pagination.
                             // Reveal only after that event and only for the same read.
@@ -422,7 +470,7 @@ impl DesktopApp {
             .flex_col()
             .gap(px(9.))
             .text_size(p.text(13.));
-        if let Some(target) = self.chat.current_session.zip(self.selected_server) {
+        if let Some(target) = self.chat.current_session.zip(self.panel_server()) {
             if let Some(bar) = self.editor_tabs(target, width, cx) {
                 panel = panel.child(bar);
             }
@@ -830,6 +878,37 @@ mod tests {
         assert_eq!(files.selected.as_deref(), Some("/srv/f164"));
         files.select_location(None);
         assert!(files.selected.is_none() && files.preview.is_none());
+    }
+
+    #[test]
+    fn reopening_a_change_requires_the_selected_regular_file_at_the_exact_path() {
+        let mut entries = [super::RemoteFileEntry {
+            name: "site.conf".into(),
+            path: "/b/site.conf".into(),
+            kind: super::KIND_FILE.into(),
+            size: 12,
+            modified_at: None,
+            permissions: None,
+            hidden: false,
+        }];
+        assert_eq!(
+            super::located_file(&entries, Some(0), "/b/site.conf"),
+            Some("site.conf")
+        );
+        assert!(super::located_file(&entries, Some(0), "/a/site.conf").is_none());
+        assert!(super::located_file(&entries, None, "/b/site.conf").is_none());
+        assert!(super::located_file(&entries, Some(2), "/b/site.conf").is_none());
+        entries[0].kind = super::KIND_DIRECTORY.into();
+        assert!(super::located_file(&entries, Some(0), "/b/site.conf").is_none());
+        let mut state = super::FilesState {
+            pending: true,
+            request: Some((Some("/b/site.conf".into()), super::ReadMode::LocateEdit)),
+            ..Default::default()
+        };
+        let generation = state.generation;
+        state.cancel_file_open();
+        assert_ne!(generation, state.generation);
+        assert!(!state.pending && state.request.is_none());
     }
 
     #[test]

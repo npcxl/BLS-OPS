@@ -697,7 +697,7 @@ impl DesktopApp {
         docker_only: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.selected_server != Some(server) {
+        if self.panel_server() != Some(server) {
             return;
         }
         self.reset_service_filters(cx);
@@ -711,7 +711,7 @@ impl DesktopApp {
         previous: &str,
         cx: &mut Context<Self>,
     ) {
-        if self.selected_server != Some(target.0) {
+        if self.panel_server() != Some(target.0) {
             return;
         }
         if self.file_target().map(|t| t.1) != Some(target.0) {

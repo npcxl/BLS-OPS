@@ -61,9 +61,10 @@ fn request(
     model: &str,
     turns: &[ChatTurn],
     tools: Option<&Value>,
+    current_file: Option<usize>,
 ) -> Result<Value, AiError> {
     let mut input = vec![];
-    for turn in turns {
+    for (index, turn) in turns.iter().enumerate() {
         if let Some(replay) = turn
             .replay
             .as_ref()
@@ -80,7 +81,7 @@ fn request(
             continue;
         }
         if !turn.content.is_empty() || !turn.media.is_empty() {
-            input.push(json!({"role":turn.role,"content":turn.wire_content(true)}));
+            input.push(json!({"role":turn.role,"content":turn.wire_content(true, current_file == Some(index))}));
         }
         for call in turn.tool_calls.iter().flatten() {
             input.push(json!({"type":"function_call","call_id":call.id,"name":call.name,"arguments":call.arguments}));
@@ -291,7 +292,7 @@ impl OpenAiClient {
     ) -> Result<ChatReply, AiError> {
         let base = root(&self.base_url);
         let model = self.model();
-        let body = request(base, model, turns, tools)?;
+        let body = request(base, model, turns, tools, self.message_file_index(turns))?;
         let response = self
             .post_configured(format!("{base}/responses"), &body, cancel, retry, true)
             .await?;

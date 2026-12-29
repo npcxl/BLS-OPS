@@ -61,7 +61,7 @@ impl DesktopApp {
         if self.aux_tab != AuxTab::Files || !self.config.ui.right_panel_visible {
             return None;
         }
-        let target = (session, self.selected_server?);
+        let target = (session, self.panel_server()?);
         let book = &self.workspace.editors;
         if let Some(id) = book.active.get(&target) {
             if let Some(t) = book.tabs.iter().find(|t| t.id == *id && t.target == target) {

@@ -19,6 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
+mod desktop;
 mod destination;
 pub(crate) use destination::Destination;
 #[derive(Default)]
@@ -36,7 +38,10 @@ pub(crate) struct NoticeUi {
     expanded: bool,
     hovering: bool,
     serial: usize,
+    #[cfg(not(windows))]
     last_desktop: Option<(Instant, NoticeLevel)>,
+    #[cfg(windows)]
+    desktop: desktop::Slot,
     pub(crate) hidden: bool,
     last_seen: Option<Instant>,
     delivery_error: bool,
@@ -110,7 +115,9 @@ impl DesktopApp {
         }
         self.workspace.notices.hidden = hidden;
         if hidden {
-            self.workspace.notices.clear_banner()
+            self.workspace.notices.clear_banner();
+            #[cfg(windows)]
+            self.remind_pending_reviews(cx);
         } else {
             if self.settings_open && self.settings_tab == SettingsTab::Notifications {
                 self.workspace.notices.mark_read()
@@ -131,6 +138,8 @@ impl DesktopApp {
             let _ = weak.update(cx, |_, cx| cx.notify());
         })
         .detach();
+        #[cfg(windows)]
+        self.watch_desktop_notices(window, cx);
         self.workspace.notices.hidden = !window.visibility().is_visible();
         self.workspace.notices.inactive = !window.is_window_active();
         cx.observe_window_activation(window, |app, w, _| {
@@ -143,42 +152,24 @@ impl DesktopApp {
         .detach();
     }
 
+    #[cfg(not(windows))]
     fn desktop_alert(
         &mut self,
-        body: &'static str,
-        sound: bool,
+        level: NoticeLevel,
         test: bool,
         target: Destination,
         cx: &mut Context<Self>,
     ) {
-        #[cfg(windows)]
-        let activate = self.tray.as_ref().map(|t| t.notification_callback(target));
-        #[cfg(not(windows))]
-        let _ = target;
+        let sound = test || !self.config.ui.mute_notifications;
+        let body = if test {
+            self.lang()
+                .pick("这是一条提示音测试通知。", "Notification sound test.")
+        } else {
+            target.toast(self.lang(), level)
+        };
         crate::gpui_app::run_background(
             cx,
-            async move {
-                #[cfg(windows)]
-                {
-                    use tauri_winrt_notification::{Sound, Toast};
-                    // Same unpackaged identity as notify-rust. Send only generic text,
-                    // with a local click callback, never a protocol or shell command.
-                    Toast::new(Toast::POWERSHELL_APP_ID)
-                        .title("Airlock")
-                        .text1(body)
-                        .sound(sound.then_some(Sound::Default))
-                        .on_activated(move |_| {
-                            if let Some(callback) = &activate {
-                                callback()
-                            }
-                            Ok(())
-                        })
-                        .show()
-                        .is_ok()
-                }
-                #[cfg(not(windows))]
-                native_alert(body, sound)
-            },
+            async move { native_alert(body, sound) },
             move |app, ok, cx| {
                 if test {
                     app.workspace.notices.test_sent = ok;
@@ -340,19 +331,23 @@ impl DesktopApp {
             state.expanded = false;
             state.hovering = false;
         }
-        // Keep chat text, server names and file paths out of the OS notification center.
+        // Only the typed destination and severity may leave the main window.
         if ui.desktop_notifications
             && (state.hidden || (target.decision() && state.inactive))
             && level != NoticeLevel::Info
-            && (target.decision()
+        {
+            #[cfg(windows)]
+            self.desktop_alert(level, false, target, cx);
+            #[cfg(not(windows))]
+            if target.decision()
                 || state.last_desktop.is_none_or(|(when, last)| {
                     when.elapsed() >= Duration::from_secs(2)
                         || (level == NoticeLevel::Error && last != level)
-                }))
-        {
-            state.last_desktop = Some((Instant::now(), level));
-            let sound = !ui.mute_notifications;
-            self.desktop_alert(target.toast(l, level), sound, false, target, cx);
+                })
+            {
+                state.last_desktop = Some((Instant::now(), level));
+                self.desktop_alert(level, false, target, cx);
+            }
         }
         if show_banner {
             self.dismiss_after(
@@ -672,13 +667,19 @@ impl DesktopApp {
                 !ui.mute_notifications,
                 l.pick("通知提示音", "Notification sound"),
                 l.pick(
-                    "随桌面通知播放，音量和免打扰由系统控制。",
-                    "Plays with desktop alerts. System sound and focus settings apply."
+                    "显示桌面通知时播放提示音。",
+                    "Play a sound with desktop notifications."
                 )
             ))
+            .map(|page| {
+                #[cfg(windows)]
+                let page = page.child(self.desktop_notice_options(cx));
+                page
+            })
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap(px(8.))
                     .items_center()
                     .py(px(6.))
@@ -686,18 +687,12 @@ impl DesktopApp {
                         button(&p, ButtonKind::Secondary)
                             .id("test-sound")
                             .child(Icon::Bell.tinted(15., p.fg_muted))
-                            .child(l.pick("试听提示音", "Test sound"))
-                            .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
-                                a.desktop_alert(
-                                    l.pick("这是一条提示音测试通知。", "Notification sound test."),
-                                    true,
-                                    true,
-                                    Destination::Inbox,
-                                    cx,
-                                )
+                            .child(if cfg!(windows) { l.pick("预览桌面通知", "Preview desktop alert") } else { l.pick("试听提示音", "Test sound") })
+                            .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                                a.desktop_alert(NoticeLevel::Success, true, Destination::Inbox, cx)
                             })),
                     )
-                    .when(state.test_sent && !state.delivery_error, |row| {
+                    .when(!cfg!(windows) && state.test_sent && !state.delivery_error, |row| {
                         row.child(note(
                             &p,
                             l.pick("测试通知已提交给系统。", "Test sent to the system."),
@@ -706,10 +701,12 @@ impl DesktopApp {
                     .when(state.delivery_error, |row| {
                         row.child(note(
                             &p,
-                            l.pick(
+                            if cfg!(windows) {
+                                l.pick("通知窗口未能打开，可在下方查看最近通知。", "Could not open the alert. See recent notifications below.")
+                            } else { l.pick(
                                 "系统未接受通知，请检查通知权限。",
                                 "Check system notification permissions.",
-                            ),
+                            ) },
                         ))
                     }),
             )

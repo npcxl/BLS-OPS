@@ -90,7 +90,7 @@ impl DesktopApp {
             return column.into_any_element();
         }
         let Some(server) = self
-            .selected_server
+            .panel_server()
             .and_then(|id| self.servers.iter().find(|item| item.id == id))
         else {
             column = column.child(empty_hint(
@@ -323,6 +323,129 @@ impl DesktopApp {
         )
     }
 
+    pub(crate) fn server_identity_section(
+        &self,
+        mut column: gpui::Div,
+        p: &OpsPalette,
+        lang: &Language,
+        server: &rust_ops_storage::ServerRecord,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let server_id = server.id;
+        let state = self.server_states.get(&server_id).cloned();
+        match &state {
+            Some(ServerConnectionState::Connected {
+                fingerprint,
+                key_type,
+            }) => {
+                column = column.child(server_field(
+                    p,
+                    lang.pick("已信任主机指纹", "Trusted host fingerprint"),
+                    format!("{fingerprint} ({key_type})"),
+                    true,
+                ));
+            }
+            Some(ServerConnectionState::Failed { message }) => {
+                column = column.child(message_box(p, message, p.danger));
+            }
+            Some(ServerConnectionState::HostKeyUnknown {
+                fingerprint,
+                key_type,
+                challenge_host,
+                challenge_port,
+            }) => {
+                column = column.child(message_box(
+                    p,
+                    &format!(
+                        "{} {}:{}，指纹 {} ({key_type})。确认后才会发送凭据。",
+                        lang.pick("首次连接需要确认主机指纹：", "Confirm unknown host key for"),
+                        challenge_host,
+                        challenge_port,
+                        fingerprint
+                    ),
+                    p.warning,
+                ));
+            }
+            Some(ServerConnectionState::HostKeyChanged {
+                fingerprint,
+                key_type,
+                known_fingerprint,
+                challenge_host,
+                challenge_port,
+            }) => {
+                column = column.child(message_box(
+                    p,
+                    &format!(
+                        "{} {}:{}！原指纹 {}，当前指纹 {} ({key_type})。",
+                        lang.pick("警告：主机指纹发生变化", "Warning: host key changed for"),
+                        challenge_host,
+                        challenge_port,
+                        known_fingerprint,
+                        fingerprint
+                    ),
+                    p.danger,
+                ));
+            }
+            _ => {}
+        }
+
+        if let Some(ServerConnectionState::HostKeyUnknown {
+            fingerprint,
+            key_type,
+            challenge_host,
+            challenge_port,
+        })
+        | Some(ServerConnectionState::HostKeyChanged {
+            fingerprint,
+            key_type,
+            challenge_host,
+            challenge_port,
+            ..
+        }) = state.clone()
+        {
+            let expected = state.clone();
+            let host = challenge_host.clone();
+            let port = challenge_port;
+            let fp = fingerprint.clone();
+            let key_type_for_click = key_type.clone();
+            column = column.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(6.))
+                    .child(
+                        button(p, ButtonKind::Danger)
+                            .id("trust-host-key")
+                            .child(lang.pick("信任并重连", "Trust and reconnect"))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                if this.server_states.get(&server_id) != expected.as_ref() {
+                                    return;
+                                }
+                                this.trust_host_key_and_reconnect(
+                                    server_id,
+                                    host.clone(),
+                                    port,
+                                    fp.clone(),
+                                    key_type_for_click.clone(),
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        button(p, ButtonKind::Secondary)
+                            .id("cancel-challenge")
+                            .child(lang.pick("取消", "Cancel"))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.server_states.remove(&server_id);
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+
+        column
+    }
+
     fn render_server_details(
         &self,
         p: &OpsPalette,
@@ -419,112 +542,7 @@ impl DesktopApp {
                         .child(status_label),
                 ),
         );
-        match &state {
-            Some(ServerConnectionState::Connected {
-                fingerprint,
-                key_type,
-            }) => {
-                column = column.child(server_field(
-                    p,
-                    lang.pick("已信任主机指纹", "Trusted host fingerprint"),
-                    format!("{fingerprint} ({key_type})"),
-                    true,
-                ));
-            }
-            Some(ServerConnectionState::Failed { message }) => {
-                column = column.child(message_box(p, message, p.danger));
-            }
-            Some(ServerConnectionState::HostKeyUnknown {
-                fingerprint,
-                key_type,
-                challenge_host,
-                challenge_port,
-            }) => {
-                column = column.child(message_box(
-                    p,
-                    &format!(
-                        "{} {}:{}，指纹 {} ({key_type})。确认后才会发送凭据。",
-                        lang.pick("首次连接需要确认主机指纹：", "Confirm unknown host key for"),
-                        challenge_host,
-                        challenge_port,
-                        fingerprint
-                    ),
-                    p.warning,
-                ));
-            }
-            Some(ServerConnectionState::HostKeyChanged {
-                fingerprint,
-                key_type,
-                known_fingerprint,
-                challenge_host,
-                challenge_port,
-            }) => {
-                column = column.child(message_box(
-                    p,
-                    &format!(
-                        "{} {}:{}！原指纹 {}，当前指纹 {} ({key_type})。",
-                        lang.pick("警告：主机指纹发生变化", "Warning: host key changed for"),
-                        challenge_host,
-                        challenge_port,
-                        known_fingerprint,
-                        fingerprint
-                    ),
-                    p.danger,
-                ));
-            }
-            _ => {}
-        }
-
-        if let Some(ServerConnectionState::HostKeyUnknown {
-            fingerprint,
-            key_type,
-            challenge_host,
-            challenge_port,
-        })
-        | Some(ServerConnectionState::HostKeyChanged {
-            fingerprint,
-            key_type,
-            challenge_host,
-            challenge_port,
-            ..
-        }) = state.clone()
-        {
-            let server_id = server.id;
-            let host = challenge_host.clone();
-            let port = challenge_port;
-            let fp = fingerprint.clone();
-            let key_type_for_click = key_type.clone();
-            column = column.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(6.))
-                    .child(
-                        button(p, ButtonKind::Danger)
-                            .id("trust-host-key")
-                            .child(lang.pick("信任并重连", "Trust and reconnect"))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                this.trust_host_key_and_reconnect(
-                                    server_id,
-                                    host.clone(),
-                                    port,
-                                    fp.clone(),
-                                    key_type_for_click.clone(),
-                                    cx,
-                                );
-                            })),
-                    )
-                    .child(
-                        button(p, ButtonKind::Secondary)
-                            .id("cancel-challenge")
-                            .child(lang.pick("取消", "Cancel"))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                this.server_states.remove(&server_id);
-                                cx.notify();
-                            })),
-                    ),
-            );
-        }
+        column = self.server_identity_section(column, p, lang, server, cx);
 
         let mut actions = div().flex().flex_row().flex_wrap().gap(px(6.)).w_full();
         if connected {

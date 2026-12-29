@@ -52,7 +52,7 @@ impl Icon {
         match self {
             Globe | Journal | Output | Refresh | Terminal | Bell | Settings | History => 620,
             Chat | More | Network | Tasks | Server | Memory | Pulse => 540,
-            Close | Next | Down | Up | Plus | Send => 320,
+            Close | Next | Down | Up | Plus | Send | ArrowUp => 320,
             _ => 440,
         }
     }
@@ -147,7 +147,7 @@ impl Icon {
             (Tune, 1) => slide(2. * lift, 0.),
             (Next, _) => slide(2. * lift, 0.),
             (Quote, _) => slide(-1.5 * lift, 0.),
-            (SortAscending, 0) | (Up, _) => slide(0., -2. * lift),
+            (SortAscending, 0) | (Up | ArrowUp, _) => slide(0., -2. * lift),
             (SortDescending, 0) => slide(0., 2. * lift),
             (Down | ArrowDown, _) => slide(0., 2. * lift),
             _ => STILL,

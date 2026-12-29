@@ -146,7 +146,7 @@ impl DesktopApp {
         lang: Language,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let count = self.changed_file_count();
+        let count = self.changed_paths().len();
         if count == 0 {
             return None;
         }
@@ -154,13 +154,15 @@ impl DesktopApp {
         Some(
             icon_button(p)
                 .id("chat-changes")
-                .size(px(28.))
-                .px(px(0.))
+                .flex_none()
+                .h(px(28.))
+                .px(px(6.))
                 .justify_center()
                 .rounded(px(6.))
                 .tooltip(crate::gpui_chrome::hint(p, &label))
                 .aria_label(label)
                 .motion_icon(Icon::Diff, 15., p.icon())
+                .child(div().text_size(p.text(12.)).child(count.to_string()))
                 .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
                     a.show_inspector(crate::gpui_app::AuxTab::Changes, cx)
                 }))

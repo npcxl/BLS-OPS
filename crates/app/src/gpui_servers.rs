@@ -473,6 +473,9 @@ impl DesktopApp {
                         }
                         app.config.ui.targets.retain(|_, target| *target != id);
                         app.config.ui.access.forget_server(id);
+                        for group in app.config.ui.clusters.values_mut() {
+                            group.invalidate(id);
+                        }
                         app.persist_config();
                         app.workspace.logs.remove_server(id);
                         app.workspace.editors.forget_server(id);

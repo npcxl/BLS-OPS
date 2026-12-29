@@ -50,7 +50,7 @@ pub(crate) struct Options {
 #[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub(crate) struct Override {
-    always_review: bool,
+    pub(crate) always_review: bool,
     depth: u8,
     pub(crate) policy: Policy,
     budget: usize,
@@ -106,15 +106,40 @@ impl State {
         }
     }
 }
-const LEVELS_ZH: [&str; 5] = ["默认", "低", "中", "高", "极高"];
-const LEVELS_EN: [&str; 5] = ["Auto", "Low", "Med", "High", "Max"];
-pub(crate) fn depth_label(depth: u8, l: rust_ops_ui::theme::Language) -> &'static str {
-    let i = depth.min(4) as usize;
-    match l {
-        rust_ops_ui::theme::Language::En => LEVELS_EN[i],
-        rust_ops_ui::theme::Language::Zh => LEVELS_ZH[i],
+impl Override {
+    fn model_options(self, model_budget: Option<usize>) -> rust_ops_ai::run_options::Options {
+        let budget = history_budget(self.budget, model_budget);
+        let percent = if self.threshold == 0 {
+            100
+        } else {
+            self.threshold.clamp(50, 100)
+        };
+        // Keep legacy depth settings round-trippable, but let each model choose its own effort.
+        rust_ops_ai::run_options::Options {
+            inspector: self.inspector,
+            history_bytes: budget * 1024 * percent / 100,
+            ..Default::default()
+        }
     }
 }
+
+#[test]
+fn legacy_depth_does_not_override_model_defaults() {
+    for depth in 0..=4 {
+        let work = Override {
+            depth,
+            budget: 64,
+            threshold: 75,
+            inspector: "inspector".to_owned(),
+            ..Default::default()
+        };
+        let options = work.model_options(Some(32));
+        assert_eq!(options.effort, 0);
+        assert_eq!(options.history_bytes, 24 * 1024);
+        assert_eq!(options.inspector, "inspector");
+    }
+}
+
 impl DesktopApp {
     fn active_model_key(&self) -> Option<String> {
         self.chat_provider()
@@ -156,26 +181,6 @@ impl DesktopApp {
     pub(crate) fn requires_review(&self) -> bool {
         self.config.ui.work.always_review || self.active_work().always_review
     }
-    pub(crate) fn thinking_depth(&self) -> u8 {
-        self.active_work().depth.min(4)
-    }
-
-    pub(crate) fn choose_depth(&mut self, depth: u8, cx: &mut Context<Self>) {
-        if depth > 4 || self.thinking_depth() == depth {
-            return;
-        }
-        if let Some(work) = self
-            .work_id()
-            .and_then(|id| self.config.ui.work.by_server.get_mut(&id))
-        {
-            work.depth = depth;
-        } else {
-            self.config.ui.work.depth = depth;
-        }
-        self.persist_config();
-        cx.notify();
-    }
-
     pub(crate) fn run_options(&self, id: MessageId) -> rust_ops_ai::run_options::Options {
         let v = self.active_work();
         let shared = self.workspace.work.report.clone();
@@ -184,23 +189,10 @@ impl DesktopApp {
             .chat_provider()
             .map(|p| p.name.clone())
             .unwrap_or_default();
-        let model = self.active_model_key();
-        let budget = history_budget(
-            v.budget,
-            model
-                .as_ref()
-                .and_then(|m| self.config.ui.work.model_budgets.get(m))
-                .copied(),
-        );
-        let percent = if v.threshold == 0 {
-            100
-        } else {
-            v.threshold.clamp(50, 100)
-        };
+        let model_budget = self
+            .active_model_key()
+            .and_then(|key| self.config.ui.work.model_budgets.get(&key).copied());
         rust_ops_ai::run_options::Options {
-            effort: v.depth,
-            inspector: v.inspector,
-            history_bytes: budget * 1024 * percent / 100,
             on_thinking: Some(Arc::new(move |s| {
                 if let Ok(mut r) = shared.lock() {
                     if r.notes.len() > 100 && !r.notes.contains_key(&id) {
@@ -227,6 +219,7 @@ impl DesktopApp {
                     ))
                 }
             })),
+            ..v.model_options(model_budget)
         }
     }
     pub(crate) fn flush_usage(&mut self) {

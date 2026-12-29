@@ -1,6 +1,8 @@
 //! Shared cursor menus. Mouse and keyboard commands run through the same handlers.
-mod depth;
+mod cascade;
+use cascade::{Action, Branch};
 mod dropdown;
+mod model;
 pub(crate) use dropdown::Dropdown;
 mod popup;
 mod transcript;
@@ -32,20 +34,21 @@ enum Hint {
 
 struct Item {
     icon: Icon,
-    label: &'static str,
+    label: gpui::SharedString,
     hint: Hint,
     enabled: bool,
     divider_after: bool,
-    handler: Handler,
+    action: Action,
 }
 pub(crate) struct Menu {
     point: Point<Pixels>,
     items: Vec<Item>,
+    child: Option<(usize, Box<Menu>)>,
+    load: Option<gpui::Task<()>>,
     selected: Option<usize>,
     scroll: gpui::ScrollHandle,
     keyboard_at: Option<Point<Pixels>>,
     trigger: Option<Dropdown>,
-    depth: Option<depth::DepthPicker>,
     notifications: bool,
     message: bool,
     pub(crate) session: Option<SessionId>,
@@ -55,11 +58,12 @@ impl Menu {
         Self {
             point,
             items: vec![],
+            child: None,
+            load: None,
             selected: None,
             scroll: gpui::ScrollHandle::new(),
             keyboard_at: None,
             trigger: None,
-            depth: None,
             notifications: false,
             message: false,
             session: None,
@@ -68,18 +72,18 @@ impl Menu {
     fn add(
         &mut self,
         icon: Icon,
-        label: &'static str,
+        label: impl Into<gpui::SharedString>,
         hint: Hint,
         enabled: bool,
         handler: impl Fn(&mut DesktopApp, &mut Window, &mut Context<DesktopApp>) + 'static,
     ) {
         self.items.push(Item {
             icon,
-            label,
+            label: label.into(),
             hint,
             divider_after: false,
             enabled,
-            handler: Rc::new(handler),
+            action: Action::Run(Rc::new(handler)),
         });
     }
     // Group boundaries are decorations, never focusable commands.
@@ -96,9 +100,6 @@ impl Menu {
     // WebView2 paints above GPUI. Keep the popup inside the chat column.
     fn position(&self, width: Pixels, browser_left: Option<Pixels>) -> Point<Pixels> {
         let mut point = self.point;
-        if self.trigger.is_some_and(Dropdown::align_right) {
-            point.x -= width;
-        }
         if let Some(left) = browser_left {
             let right = (left - px(8.)).max(width + px(6.));
             point.x = point.x.min(if self.notifications {
@@ -385,50 +386,6 @@ impl DesktopApp {
         self.show_menu(menu, cx);
     }
 
-    pub(crate) fn appearance_menu(
-        &mut self,
-        language: bool,
-        point: Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) {
-        use rust_ops_ui::theme::{Language, ThemeMode};
-        let l = self.lang();
-        let mut menu = Menu::at(gpui::point(
-            point.x - px(14.),
-            px(crate::gpui_chrome::TITLE_HEIGHT - 2.),
-        ));
-        if language {
-            for (value, label) in [(Language::Zh, "简体中文"), (Language::En, "English")] {
-                menu.add(
-                    Icon::Languages,
-                    label,
-                    Hint::Choice(l == value),
-                    true,
-                    move |a, w, cx| a.execute_command(CommandAction::SetLanguage(value), w, cx),
-                );
-            }
-        } else {
-            for (value, icon, label) in [
-                (
-                    ThemeMode::System,
-                    Icon::Display,
-                    l.pick("跟随系统", "System"),
-                ),
-                (ThemeMode::Light, Icon::Sun, l.pick("浅色", "Light")),
-                (ThemeMode::Dark, Icon::Moon, l.pick("深色", "Dark")),
-            ] {
-                menu.add(
-                    icon,
-                    label,
-                    Hint::Choice(self.config.ui.theme == value),
-                    true,
-                    move |a, w, cx| a.execute_command(CommandAction::SetTheme(value), w, cx),
-                );
-            }
-        }
-        self.show_menu(menu, cx);
-    }
-
     pub(crate) fn context_menu_at(
         &mut self,
         id: SessionId,
@@ -531,6 +488,13 @@ impl DesktopApp {
             Hint::None,
             true,
             move |a, w, cx| a.open_picker(Picker::Rename(id), w, cx),
+        );
+        menu.add(
+            Icon::Git,
+            l.pick("Fork 对话", "Fork chat"),
+            Hint::None,
+            self.can_fork_session(id),
+            move |a, w, cx| a.fork_session(id, w, cx),
         );
         menu.add(
             Icon::Copy,
@@ -761,12 +725,10 @@ impl DesktopApp {
     pub(crate) fn workspace_menu_at(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
         let l = self.lang();
         let mut menu = Menu::at(point);
-        menu.add(
+        menu.branch(
             Icon::Folder,
             l.pick("切换和管理工作区", "Manage workspaces"),
-            Hint::Next,
-            true,
-            |a, w, cx| a.open_picker(Picker::Spaces, w, cx),
+            Branch::Spaces,
         );
         menu.add(
             Icon::History,
@@ -776,16 +738,7 @@ impl DesktopApp {
             |a, w, cx| a.execute_command(CommandAction::TaskHistory, w, cx),
         );
         menu.separate();
-        for tab in [
-            AuxTab::Overview,
-            AuxTab::Terminal,
-            AuxTab::Files,
-            AuxTab::Services,
-            AuxTab::Docker,
-            AuxTab::Sql,
-            AuxTab::Logs,
-            AuxTab::Browser,
-        ] {
+        for tab in crate::inspector_tabs::WORKSPACE_TOOLS {
             let (icon, label) = tab.presentation(l);
             menu.add(
                 icon,
@@ -801,19 +754,11 @@ impl DesktopApp {
             rust_ops_ui::theme::ThemeMode::Light => Icon::Sun,
             rust_ops_ui::theme::ThemeMode::Dark => Icon::Moon,
         };
-        menu.add(
-            theme_icon,
-            l.pick("外观主题", "Theme"),
-            Hint::Next,
-            true,
-            move |a, _, cx| a.appearance_menu(false, point, cx),
-        );
-        menu.add(
+        menu.branch(theme_icon, l.pick("外观主题", "Theme"), Branch::Theme);
+        menu.branch(
             Icon::Languages,
             l.pick("界面语言", "Language"),
-            Hint::Next,
-            true,
-            move |a, _, cx| a.appearance_menu(true, point, cx),
+            Branch::Language,
         );
         #[cfg(windows)]
         menu.add(
@@ -849,22 +794,10 @@ impl DesktopApp {
         self.show_menu(menu, cx);
     }
 
-    fn menu_select(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(menu) = self.workspace.menu.take() else {
-            return;
-        };
-        if let Some(item) = menu.items.get(index).filter(|item| item.enabled) {
-            (item.handler)(self, w, cx);
-        }
-        cx.notify();
-    }
     fn menu_key(&mut self, event: &KeystrokeEvent, w: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.workspace.menu.as_mut() else {
             return;
         };
-        if menu.depth.is_some() {
-            return self.depth_key(event, w, cx);
-        }
         if menu.message
             && matches!(
                 event.keystroke.key.as_str(),
@@ -880,22 +813,29 @@ impl DesktopApp {
             && !modifiers.alt
             && !modifiers.shift
         {
-            self.menu_select(0, w, cx);
+            self.menu_select(0, false, true, w, cx);
             cx.stop_propagation();
             return;
         }
+        let nested = menu.child.is_some();
+        let Some(current) = menu.target_mut(nested) else {
+            return;
+        };
         match event.keystroke.key.as_str() {
             key @ ("up" | "down" | "home" | "end") => {
-                menu.keyboard_at = Some(w.mouse_position());
+                current.keyboard_at = Some(w.mouse_position());
                 if matches!(key, "home" | "end") {
-                    menu.selected = None;
+                    current.selected = None;
                 }
-                menu.navigate(matches!(key, "down" | "home"));
+                current.navigate(matches!(key, "down" | "home"));
             }
+            "escape" | "left" if nested => menu.close_child(w.mouse_position()),
             "escape" => self.workspace.menu = None,
-            "enter" => {
-                if let Some(index) = menu.selected {
-                    self.menu_select(index, w, cx);
+            key @ ("right" | "enter") => {
+                if let Some(index) = current.selected {
+                    if key == "enter" || matches!(current.items[index].action, Action::Branch(_)) {
+                        self.menu_select(index, nested, true, w, cx);
+                    }
                 }
             }
             _ => {

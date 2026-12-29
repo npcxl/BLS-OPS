@@ -20,7 +20,8 @@ impl DesktopApp {
             folder,
             file,
             backup,
-            previous,
+            run,
+            diff,
         } = applied;
         if !self.chat.sessions.iter().any(|s| s.id == target.0)
             || !self.servers.iter().any(|s| s.id == target.1)
@@ -35,10 +36,8 @@ impl DesktopApp {
         }
         let p = self.palette();
         let book = &mut self.workspace.editors;
-        let backup = Some(Backup {
-            path: backup,
-            hash: previous,
-        });
+        book.journal
+            .record(target, Origin::Agent(run), &file, backup.clone(), diff);
         let content = file.content.as_deref().unwrap_or_default();
         if let Some(tab) = book
             .tabs
@@ -55,7 +54,9 @@ impl DesktopApp {
                 tab.backup = backup;
                 tab.revision = tab.revision.wrapping_add(1);
             }
-        } else {
+        } else if backup.is_some() {
+            // A creation has no version to restore. Don't open an invisible editor
+            // that would block renaming the new file in the remote file panel.
             book.serial += 1;
             let id = book.serial;
             book.tabs.push(Tab {
@@ -79,24 +80,26 @@ impl DesktopApp {
         cx.notify();
     }
     fn changed_tabs(&self) -> impl Iterator<Item = &Tab> {
-        let owner = self.chat.current_session.zip(self.selected_server);
+        let owner = self.chat.current_session.zip(self.panel_server());
         self.workspace.editors.tabs.iter().filter(move |t| {
             Some(t.target) == owner
                 && (t.dirty || t.conflict.is_some() || t.backup.is_some() || t.review.is_some())
         })
     }
 
-    pub(crate) fn changed_paths(&self) -> Vec<String> {
-        self.changed_tabs()
-            .map(|tab| tab.base.path.clone())
-            .collect()
-    }
-    pub(crate) fn changed_file_count(&self) -> usize {
-        self.changed_tabs().count() + self.reviewing_files()
+    pub(crate) fn changed_paths(&self) -> Vec<&str> {
+        let Some(target) = self.chat.current_session.zip(self.panel_server()) else {
+            return Vec::new();
+        };
+        self.workspace.editors.journal.paths(
+            target,
+            self.reviewing_paths()
+                .chain(self.changed_tabs().map(|tab| tab.base.path.as_str())),
+        )
     }
 
     pub(crate) fn open_rewind(&mut self, cx: &mut Context<Self>) {
-        let Some(target) = self.chat.current_session.zip(self.selected_server) else {
+        let Some(target) = self.chat.current_session.zip(self.panel_server()) else {
             self.notify_error(
                 self.lang()
                     .pick("请先选择服务器对话", "Select a server chat first"),
@@ -109,7 +112,7 @@ impl DesktopApp {
 
     pub(crate) fn rewind_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let target = self.workspace.editors.rewind?;
-        if Some(target) != self.chat.current_session.zip(self.selected_server) {
+        if Some(target) != self.chat.current_session.zip(self.panel_server()) {
             return None;
         }
         let p = self.palette();
@@ -200,12 +203,31 @@ impl DesktopApp {
         let p = self.palette();
         let l = self.lang();
         let mut column = div().w_full().flex().flex_col().gap(px(10.));
-        let mut count = self.reviewing_files();
+        let count = self.changed_paths().len();
         if let Some(review) = self.reviewing_file_panel(cx) {
-            column = column.child(review);
+            column = column
+                .child(
+                    div()
+                        .text_size(p.text(12.))
+                        .text_color(p.warning)
+                        .child(l.pick("待审批 · 尚未写入", "Pending approval · not written")),
+                )
+                .child(review);
         }
         for tab in self.changed_tabs() {
-            count += 1;
+            if !tab.dirty
+                && !tab.busy
+                && tab.conflict.is_none()
+                && tab.review.is_none()
+                && self
+                    .workspace
+                    .editors
+                    .journal
+                    .latest(tab.target, &tab.base.path)
+                    .is_some_and(|w| w.hash == tab.base.version.sha256)
+            {
+                continue; // The verified row below owns this clean editor's actions.
+            }
             let id = tab.id;
             let target = tab.target;
             let (status, color) = if tab.conflict.is_some() {
@@ -250,23 +272,7 @@ impl DesktopApp {
                             .text_color(p.fg_subtle)
                             .child(tab.base.path.clone()),
                     )
-                    .when_some(tab.review.as_ref(), |b, r| {
-                        b.child(
-                            div()
-                                .flex()
-                                .gap(px(8.))
-                                .child(
-                                    div()
-                                        .text_color(p.success)
-                                        .child(format!("+{}", r.additions)),
-                                )
-                                .child(
-                                    div()
-                                        .text_color(p.danger)
-                                        .child(format!("−{}", r.deletions)),
-                                ),
-                        )
-                    })
+                    .when_some(tab.review.as_ref(), |b, r| b.child(r.line_summary(&p, l)))
                     .child(
                         div()
                             .flex()
@@ -282,7 +288,7 @@ impl DesktopApp {
                                         l.pick("打开文件", "Open file")
                                     })
                                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        if this.chat.current_session.zip(this.selected_server)
+                                        if this.chat.current_session.zip(this.panel_server())
                                             != Some(target)
                                         {
                                             return;
@@ -309,6 +315,11 @@ impl DesktopApp {
                     ),
             );
         }
+        if let Some(target) = self.chat.current_session.zip(self.panel_server()) {
+            if let Some(history) = self.write_history(target, cx) {
+                column = column.child(history);
+            }
+        }
         let header = div()
             .flex()
             .items_center()
@@ -332,8 +343,10 @@ impl DesktopApp {
                         .gap(px(12.))
                         .child(Icon::Diff.tinted(32., p.fg_subtle))
                         .child(div().text_color(p.fg_muted).text_center().child(
-                            l.pick("当前会话没有打开的文件变更", "No open edits for this chat"),
+                            l.pick("此对话暂无文件变更", "No file changes in this chat"),
                         ))
+                        .child(div().text_color(p.fg_subtle).text_size(p.text(12.)).text_center().child(
+                            l.pick("这里显示草稿、待审批和已验证的文本写入。\n不含终端命令、上传和重启前的记录。","Shows drafts, approvals and verified text writes.\nExcludes commands, uploads and earlier launches.")))
                         .child(
                             button(&p, ButtonKind::Secondary)
                                 .id("changes-open-files")

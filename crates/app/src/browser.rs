@@ -1,6 +1,10 @@
 //! External pages only. Snapshots are bound to the foreground chat and its current page.
 mod access;
+#[cfg(windows)]
+mod creation;
 mod evidence;
+#[cfg(all(test, windows))]
+mod windows_smoke;
 use crate::gpui_app::{AuxTab, DesktopApp, SubmitInput};
 pub(crate) use access::Access;
 use gpui::{
@@ -34,6 +38,9 @@ pub(crate) fn http_url(text: &str) -> Option<String> {
 }
 
 use rust_ops_common::ids::SessionId;
+use std::rc::Rc;
+#[cfg(windows)]
+type StagingWindow = Rc<dyn gpui::PlatformWindow>;
 /// GPUI focus only routes events once the top-level HWND receives them.
 /// WebView2 owns a separate keyboard focus after a click in the document.
 /// Only reclaim it on a pointer press delivered to our own GPUI surface.
@@ -75,38 +82,57 @@ impl gpui::Global for BrowserHost {}
 impl BrowserHost {
     // WebView2 waits for its controller by dispatching Win32 messages. Both
     // input and frame callbacks may run here, so borrow neither App nor Window.
-    // Use a tiny hidden parent only until the real window is available again.
+    // Use one hidden parent for construction only. Creating another GPUI
+    // window also allocates a renderer, even when it is never shown.
     fn prepare(
         &self,
         handle: gpui::AnyWindowHandle,
-    ) -> anyhow::Result<(Box<dyn gpui::PlatformWindow>, wry::WebView)> {
-        let host = self.0.open_window(
-            handle,
-            gpui::WindowParams {
-                bounds: Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(32.), px(32.))),
-                kind: gpui::WindowKind::Normal,
-                titlebar: None,
-                is_movable: false,
-                app_owns_titlebar_drag: false,
-                is_resizable: false,
-                is_minimizable: false,
-                focus: false,
-                show: false,
-                icon: None,
-                display_id: None,
-                app_id: None,
-                window_min_size: None,
-            },
-        )?;
-        let view = wry::WebViewBuilder::new()
+        staging: Option<StagingWindow>,
+        builder: wry::WebViewBuilder<'static>,
+    ) -> anyhow::Result<(StagingWindow, wry::WebView)> {
+        let host = match staging {
+            Some(host) => host,
+            None => Rc::from(self.0.open_window(
+                handle,
+                gpui::WindowParams {
+                    bounds: Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(32.), px(32.))),
+                    kind: gpui::WindowKind::Normal,
+                    titlebar: None,
+                    is_movable: false,
+                    app_owns_titlebar_drag: false,
+                    is_resizable: false,
+                    is_minimizable: false,
+                    focus: false,
+                    show: false,
+                    icon: None,
+                    display_id: None,
+                    app_id: None,
+                    window_min_size: None,
+                },
+            )?),
+        };
+        let view = builder.build_as_child(&host)?;
+        Ok((host, view))
+    }
+}
+
+#[cfg(windows)]
+impl WebPages {
+    fn builder(&self) -> wry::WebViewBuilder<'static> {
+        use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
+        let builder = wry::WebViewBuilder::new()
             .with_incognito(true)
             .with_visible(false)
             .with_focused(false)
             .with_navigation_handler(|s| s.starts_with("https://") || s.starts_with("http://"))
             .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
-            .with_download_started_handler(|_, _| false)
-            .build_as_child(&host)?;
-        Ok((host, view))
+            .with_download_started_handler(|_, _| false);
+        // Share the environment only with a live page in this conversation.
+        // Each tab still gets its own controller, page ID and navigation.
+        match self.views.get(self.active) {
+            Some(view) => builder.with_environment(view.environment()),
+            None => builder,
+        }
     }
 }
 #[cfg(windows)]
@@ -176,7 +202,9 @@ impl Placement {
 pub struct Browser {
     #[cfg(windows)]
     snapshot_turn: Option<rust_ops_common::ids::MessageId>,
-    pending: Option<std::rc::Rc<()>>,
+    pending: Option<Rc<str>>,
+    #[cfg(windows)]
+    creation: Rc<tokio::sync::Mutex<()>>,
     placement: Placement,
     pub(crate) address: Entity<TextInput>,
     error: Option<String>,
@@ -188,6 +216,8 @@ pub struct Browser {
     #[cfg(windows)]
     sessions: std::collections::HashMap<SessionId, WebPages>,
     owner: Option<SessionId>,
+    #[cfg(windows)]
+    staging: Option<StagingWindow>,
 }
 impl Browser {
     pub fn new(p: &OpsPalette, cx: &mut Context<DesktopApp>) -> Self {
@@ -206,6 +236,10 @@ impl Browser {
             #[cfg(windows)]
             snapshot_turn: None,
             pending: None,
+            #[cfg(windows)]
+            creation: Default::default(),
+            #[cfg(windows)]
+            staging: None,
             placement: Default::default(),
             address,
             error: None,
@@ -234,6 +268,15 @@ impl Browser {
             self.error = None;
             self.bounds = None;
         }
+        #[cfg(windows)]
+        self.release_idle_host();
+    }
+    #[cfg(windows)]
+    fn release_idle_host(&mut self) {
+        if self.pages.views.is_empty() && self.sessions.values().all(|pages| pages.views.is_empty())
+        {
+            self.staging = None;
+        }
     }
     fn switch_session(
         &mut self,
@@ -260,6 +303,7 @@ impl Browser {
             self.pages = session
                 .and_then(|id| self.sessions.remove(&id))
                 .unwrap_or_default();
+            self.release_idle_host();
             let address = std::mem::take(&mut self.pages.address);
             self.address
                 .update(cx, |input, cx| input.set_text(address, w, cx));
@@ -336,6 +380,7 @@ impl DesktopApp {
             .workspace
             .menu
             .as_ref()
+            .filter(|_| visible)
             .map(|menu| menu.width(w, self.palette()));
         let b = &mut self.workspace.native.browser;
         b.menu_width = menu_width;
@@ -391,6 +436,7 @@ impl DesktopApp {
         b.placement = Placement::default();
         if close {
             b.pages.views.remove(index);
+            b.release_idle_host();
             b.pages.active = index.min(b.pages.views.len().saturating_sub(1));
         } else {
             b.pages.active = index;
@@ -406,59 +452,67 @@ impl DesktopApp {
         cx.notify();
     }
     pub(crate) fn browse(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.navigate_browser(false, w, cx)
+        if self.config.ui.right_panel_visible && self.aux_tab == AuxTab::Browser {
+            self.navigate_browser(false, w, cx)
+        }
     }
     fn navigate_browser(&mut self, new_page: bool, w: &mut Window, cx: &mut Context<Self>) {
         let b = &mut self.workspace.native.browser;
-        b.pending = None;
         #[cfg(windows)]
         {
             b.snapshot_turn = None;
         }
         let Some(url) = http_url(&b.address.read(cx).text()) else {
+            b.pending = None;
             b.error = Some("请输入不含登录凭据的 HTTP 或 HTTPS 地址".into());
             cx.notify();
             return;
         };
         #[cfg(windows)]
         {
+            if b.pending.as_deref() == Some(url.as_str()) {
+                return;
+            }
             if let Some(view) = b.pages.views.get(b.pages.active).filter(|_| !new_page) {
+                b.pending = None;
                 b.error = view
                     .load_url(&url)
                     .err()
                     .map(|e| format!("网页加载失败 · {e}"));
             } else {
-                let ticket = std::rc::Rc::new(());
+                let ticket: Rc<str> = url.into();
+                let creation = b.creation.clone();
                 b.pending = Some(ticket.clone());
                 b.error = None;
                 let weak = cx.weak_entity();
                 let host = BrowserHost(cx.global::<BrowserHost>().0.clone());
                 let handle = w.window_handle();
                 w.spawn(cx, async move |cx| {
-                    // Closing a page, switching sessions or submitting another
-                    // address invalidates the ticket, including during creation.
-                    let current = |b: &Browser| {
-                        b.pending
-                            .as_ref()
-                            .is_some_and(|t| std::rc::Rc::ptr_eq(t, &ticket))
-                    };
-                    if !cx
-                        .update(|_, cx| {
-                            weak.upgrade()
-                                .is_some_and(|a| current(&a.read(cx).workspace.native.browser))
-                        })
-                        .unwrap_or(false)
-                    {
+                    // Wry pumps window messages while creating a controller. A second
+                    // submit must wait asynchronously, not nest another message pump.
+                    let _guard = creation.lock().await;
+                    let current =
+                        |b: &Browser| b.pending.as_ref().is_some_and(|t| Rc::ptr_eq(t, &ticket));
+                    let Ok(Some((staging, builder))) = cx.update(|_, cx| {
+                        let app = weak.upgrade()?;
+                        let b = &app.read(cx).workspace.native.browser;
+                        current(b).then(|| (b.staging.clone(), b.pages.builder()))
+                    }) else {
                         return;
-                    }
-                    let prepared = host.prepare(handle);
+                    };
+                    let prepared =
+                        creation::schedule(move || host.prepare(handle, staging, builder)).await;
                     let _ = cx.update(|w, cx| {
                         let _ = weak.update(cx, |app, cx| {
                             let b = &mut app.workspace.native.browser;
                             if !current(b) {
                                 return;
                             }
-                            let result = prepared.and_then(|(_host, view)| attach(view, w, &url));
+                            let result = prepared.and_then(|(host, view)| {
+                                let view = attach(view, w, &ticket)?;
+                                b.staging = Some(host);
+                                Ok(view)
+                            });
                             b.pending = None;
                             match result {
                                 Ok(view) => {
@@ -616,13 +670,20 @@ impl DesktopApp {
                         button(&p, ButtonKind::Secondary)
                             .id("go-url")
                             .h(px(28.))
-                            .px(px(10.))
+                            .w(p.text(44.) + px(8.))
+                            .flex_none()
+                            .justify_center()
+                            .px(px(0.))
                             .py(px(0.))
                             .rounded(px(6.))
-                            .child(if browser.pending.is_some() {
-                                l.pick("打开中…", "Opening…")
-                            } else {
-                                l.pick("打开", "Open")
+                            .map(|button| {
+                                if browser.pending.is_some() {
+                                    button
+                                        .aria_label(l.pick("正在打开网页", "Opening page"))
+                                        .child(crate::gpui_chat::activity(&p, cx.reduce_motion()))
+                                } else {
+                                    button.child(l.pick("打开", "Open"))
+                                }
                             })
                             .on_click(cx.listener(|a, _: &ClickEvent, w, cx| a.browse(w, cx))),
                     )

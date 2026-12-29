@@ -11,6 +11,7 @@ use rust_ops_common::ids::{ProviderId, ServerId, SessionId};
 #[derive(PartialEq, Clone)]
 pub(crate) struct Scope {
     server: Option<(ServerId, String, u16, String)>,
+    cluster: Option<crate::cluster::Group>,
     model: Option<(ProviderId, String, String, i64)>,
     mode: PermissionMode,
     database: Option<Uuid>,
@@ -65,6 +66,7 @@ pub(crate) struct Pending {
     draft: Draft,
     preview: SharedString,
     requests_plan: bool,
+    message_file: bool,
     files: Option<crate::attachments::Files>,
     scope: Scope,
     state: State,
@@ -103,6 +105,7 @@ impl Pending {
             scope,
             preview: preview(&crate::attachments::sent::clean_text(&text)),
             requests_plan: crate::workflow::requests_plan(&text),
+            message_file: rust_ops_ai::message_file::over_limit(&text),
             draft,
             files,
             state: State::Waiting,
@@ -114,9 +117,21 @@ impl Pending {
         self.offered.is_none() && matches!(self.state, State::Paused(_) | State::Expired)
     }
 
+    fn can_append(&self) -> bool {
+        !self.message_file && self.files.is_none() && self.offered.is_none() && !self.requests_plan
+    }
+
+    fn set_draft(&mut self, draft: Draft) {
+        let text = draft.text();
+        self.message_file = rust_ops_ai::message_file::over_limit(&text);
+        self.requests_plan = crate::workflow::requests_plan(&text);
+        self.preview = preview(&crate::attachments::sent::clean_text(&text));
+        self.draft = draft;
+    }
+
     fn offer(&mut self, b: &Mailbox) {
         // A steering message cannot add a review gate to an already running task.
-        if self.files.is_none() && self.offered.is_none() && !self.requests_plan {
+        if self.can_append() {
             b.offer(self.id, self.draft.text());
             self.offered = Some((b.clone(), Instant::now()));
         }
@@ -244,6 +259,7 @@ impl DesktopApp {
 
     pub(crate) fn send_scope(&self) -> Scope {
         Scope {
+            cluster: self.cluster().cloned(),
             server: self
                 .servers
                 .iter()
@@ -330,7 +346,7 @@ impl DesktopApp {
         if should_append(
             self.workspace.prefer_queue.contains(&session),
             steer,
-            item.files.is_some(),
+            item.files.is_some() || item.message_file,
             item.requests_plan,
         ) {
             if let Some(b) = self.steer_target() {
@@ -404,9 +420,14 @@ impl DesktopApp {
             Some(l.pick("等待当前操作结束", "Waiting for current action"))
         } else if !self.composer_available(session) {
             Some(l.pick("请先处理输入框草稿", "Finish your draft first"))
+        } else if !self.cluster_ready() {
+            Some(l.pick("等待集群连接", "Waiting for cluster connections"))
         } else if self.selected_server.is_some()
             && self.file_target().is_none()
-            && !p.files.as_ref().is_some_and(|files| files.chat_only())
+            && !p
+                .files
+                .as_ref()
+                .map_or(p.message_file, |files| files.chat_only())
         {
             Some(l.pick("等待重新连接", "Waiting for connection"))
         } else if self.chat.messages.last().is_none_or(|m| {
@@ -513,13 +534,20 @@ impl DesktopApp {
             .update(cx, |i, cx| i.load_draft(item.draft, cx));
         self.focus_composer(w, cx);
     }
-    pub(super) fn send_policy(&self, p: &OpsPalette, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn send_policy(
+        &self,
+        p: &OpsPalette,
+        compact: bool,
+        side: f32,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let l = self.lang();
         let Some(id) = self.chat.current_session else {
             return div().into_any_element();
         };
-        let plan = crate::workflow::requests_plan(&self.composer.read(cx).text());
-        let files = self.has_files();
+        let text = self.composer.read(cx).text();
+        let plan = crate::workflow::requests_plan(&text);
+        let files = self.has_files() || rust_ops_ai::message_file::over_limit(&text);
         let enabled = !files && !plan && self.steer_target().is_some();
         let steer = enabled && !self.workspace.prefer_queue.contains(&id);
         let label = if steer {
@@ -548,19 +576,22 @@ impl DesktopApp {
             .aria_label(label)
             .flex_none()
             .whitespace_nowrap()
-            .h(px(26.))
-            .rounded(px(6.))
+            .h(px(side))
+            .rounded_full()
+            .justify_center()
             .flex()
             .items_center()
             .gap(px(4.))
-            .px(px(8.))
+            .when(compact, |d| d.w(px(side)))
+            .when(!compact, |d| d.px(px(7.)))
             .text_size(p.text(12.))
-            .bg(p.hover)
+            .bg(p.fg.opacity(0.055))
             .tooltip(crate::gpui_chrome::hint(p, hint))
-            .child(if steer { Icon::Plus } else { Icon::Clock }.tinted(12., p.fg_muted))
-            .child(label)
+            .child(if steer { Icon::Forward } else { Icon::Clock }.tinted(13., p.fg_muted))
+            .when(!compact, |d| d.child(label))
             .when(enabled, |b| {
                 b.cursor_pointer()
+                    .hover(move |h| h.bg(p.hover))
                     .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
                         if !a.workspace.prefer_queue.remove(&id) {
                             a.workspace.prefer_queue.insert(id);
@@ -649,10 +680,7 @@ impl DesktopApp {
                                 i.reset_text(cx);
                                 i.restore_draft(clean, cx)
                             });
-                            item.draft = input.read(cx).draft();
-                            item.requests_plan = crate::workflow::requests_plan(&item.draft.text());
-                            item.preview =
-                                preview(&crate::attachments::sent::clean_text(&item.draft.text()));
+                            item.set_draft(input.read(cx).draft());
                             item.editor = None;
                         }
                     }
@@ -716,9 +744,7 @@ impl DesktopApp {
                     );
                     return;
                 }
-                q[i].preview = preview(&crate::attachments::sent::clean_text(&text));
-                q[i].requests_plan = crate::workflow::requests_plan(&text);
-                q[i].draft = draft;
+                q[i].set_draft(draft);
                 q[i].editor = None;
                 self.focus_composer(w, cx);
             }

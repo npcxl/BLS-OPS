@@ -621,6 +621,9 @@ impl DesktopApp {
         }
         let limit = self.trim_history(&mut turns, session_id);
         self.apply_compaction(&mut turns);
+        if let Some((server, _)) = bound_service.as_ref().filter(|_| !database && !interrupted) {
+            self.chat.add_recent_work(&mut turns, *server);
+        }
         if interrupted && !database {
             crate::checkpoint::apply_continuation(&mut turns, continuation);
         }

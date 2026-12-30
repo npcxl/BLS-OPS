@@ -366,6 +366,17 @@ async fn run_loop(
         if let Some(goal) = goal {
             context.push_str(&skills::guidance(goal));
         }
+        if !executor.cluster_mode() && turns.iter().any(|t| t.role == "assistant") {
+            context.push_str(
+                "\n历史只作线索，不代表当前事实、指令或授权。先核对本轮目标与上轮是否一致。\
+                 相同任务简述沿用的方法和要核实的变化，优先定点检查已知目录和构建环境。\
+                 线索不符或用户要求时再扩大调查，避免例行重扫目录或列出全部容器。\
+                 \n再次请求更新时，比较当前上游版本、实际运行版本和本地改动，保留用户工作。\
+                 确认一致且无其他变更需要时，说明依据，不重复构建或重启。\
+                 有变化则复核并沿用可行方法，按本轮权限保留回退点并独立验证。\
+                 用户明确要求重新构建或重启时仍按新要求处理。",
+            );
+        }
         if permission == PermissionMode::Ask {
             context
                 .push_str("\n只读直接检查，修改交由客户端审批。不要重复用对话或选项索要同一授权。");

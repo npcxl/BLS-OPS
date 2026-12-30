@@ -72,6 +72,8 @@ pub mod server_service;
 mod spaces;
 mod terminal;
 mod terminal_options;
+#[cfg(test)]
+mod test_model;
 #[cfg(windows)]
 mod windows_tray;
 mod work_git;

@@ -135,6 +135,16 @@ fn compact_to(m: &mut Vec<ChatTurn>, budget: usize, original: Option<&str>) {
             keep = i;
         }
     }
+    // A previous answer often holds the only record of the working method,
+    // deployed revision and outstanding checks. Keep it as assistant data,
+    // outside the rolling excerpts of this run's tool outputs. Index 1 can
+    // already be our own recap and must not be pinned on the next pass.
+    let previous = original.and_then(|_| {
+        (2..goal)
+            .rev()
+            .find(|&i| m[i].role == "assistant" && m[i].tool_calls.is_none())
+    });
+    let mut recap_budget = 6000usize;
     let mut history = Vec::new();
     let mut tail = Vec::new();
     for (i, turn) in m.drain(..).enumerate() {
@@ -144,6 +154,25 @@ fn compact_to(m: &mut Vec<ChatTurn>, budget: usize, original: Option<&str>) {
         }
         if i >= keep || i == user || i == goal {
             tail.push(turn);
+            continue;
+        }
+        if Some(i) == previous {
+            let mut reply = turn;
+            let limit = 4096.min(budget / 4);
+            if reply.content.len() > limit {
+                let text = &reply.content;
+                let mut head = limit / 6;
+                while !text.is_char_boundary(head) {
+                    head -= 1;
+                }
+                let mut last = text.len() - limit + head + '…'.len_utf8();
+                while !text.is_char_boundary(last) {
+                    last += 1;
+                }
+                reply.content = format!("{}…{}", &text[..head], &text[last..]);
+            }
+            recap_budget = recap_budget.min(budget / 3).saturating_sub(size(&reply));
+            tail.push(reply);
             continue;
         }
         let mut msg = String::new();
@@ -173,7 +202,7 @@ fn compact_to(m: &mut Vec<ChatTurn>, budget: usize, original: Option<&str>) {
         let mut total = 0;
         for line in history.into_iter().rev() {
             total += line.len();
-            if total > 6000 {
+            if total > recap_budget {
                 break;
             }
             recap.push(line)
@@ -261,6 +290,41 @@ mod tests {
         }
         assert_eq!(m.last().unwrap().tool_call_id.as_deref(), Some("27"));
     }
+    #[test]
+    fn repeated_goals_keep_recent_method_across_long_tool_loops_and_new_instructions() {
+        let mut m = vec![
+            ChatTurn::new("system", "rules"),
+            ChatTurn::new("user", "update site"),
+            ChatTurn::new(
+                "assistant",
+                format!("{}\n上轮使用容器构建，仍需核实域名。", "记录".repeat(12000)),
+            ),
+            ChatTurn::new("user", "update site"),
+        ];
+        for i in 1..=40 {
+            if i == 14 {
+                m.push(ChatTurn::new("user", "only compare versions now"));
+            }
+            m.extend(round(i));
+            prepare_run_input(&mut m, None, Some("update site"));
+            let prior: Vec<_> = m
+                .iter()
+                .filter(|t| t.content.contains("上轮使用容器构建"))
+                .collect();
+            assert_eq!(prior.len(), 1);
+            assert_eq!(prior[0].role, "assistant");
+            assert!(prior[0].content.len() <= 4096);
+            assert!(m.iter().map(size).sum::<usize>() < HISTORY_BYTES);
+        }
+        assert_eq!(
+            m.iter()
+                .filter(|t| t.role == "user")
+                .map(|t| t.content.as_str())
+                .collect::<Vec<_>>(),
+            ["update site", "only compare versions now"]
+        );
+    }
+
     #[test]
     fn repeated_reads_keep_all_call_ids_and_latest_data() {
         let mut a = round(1);

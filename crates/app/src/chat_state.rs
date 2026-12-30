@@ -15,6 +15,8 @@ use rust_ops_storage::{ChatMessageRecord, ChatSessionRecord, Store};
 
 use crate::scheduler::TaskSnapshot;
 
+mod recent_work;
+
 /// Maximum number of previous messages sent to the model in this slice.
 pub const MAX_PROMPT_MESSAGES: usize = 24;
 

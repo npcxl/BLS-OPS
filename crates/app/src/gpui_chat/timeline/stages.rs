@@ -24,17 +24,19 @@ pub(super) fn boundary(previous: &AgentToolStep, next: &AgentToolStep) -> bool {
         (Some(_), None) | (None, Some(_)) => return true,
         _ => {}
     }
-    let separates = |s: &AgentToolStep| {
-        matches!(
-            s.tool.as_str(),
-            "service_snapshot" | "inspect_database" | "ask_user" | "parallel_inspections"
-        )
-    };
-    separates(previous) || separates(next)
+    standalone(previous) || standalone(next)
 }
-// One visible objective can contain several bounded sections. Only an
-// explicit common objective may join them. Keep decisions and result cards
-// in place and preserve the original ranges for expansion and output links.
+
+fn standalone(s: &AgentToolStep) -> bool {
+    matches!(
+        s.tool.as_str(),
+        "service_snapshot" | "inspect_database" | "ask_user" | "parallel_inspections"
+    )
+}
+
+// Read/write, deployment stage and skill split the details, not the goal row.
+// Only join adjacent sections with the same explicit phase (id and title)
+// on the same server. Never fold a pending approval or a result card into it.
 pub(in crate::gpui_chat) fn objective(
     parts: &[Part],
     steps: &[AgentToolStep],
@@ -51,24 +53,16 @@ pub(in crate::gpui_chat) fn objective(
         return (combined, sections);
     };
     let separate = |s: &AgentToolStep| {
-        matches!(
-            s.tool.as_str(),
-            "service_snapshot" | "inspect_database" | "ask_user" | "parallel_inspections"
-        ) || waiting(s)
+        standalone(s)
+            || s.context
+                .as_ref()
+                .is_none_or(|c| c.server != goal.server || c.phase != goal.phase)
+            || waiting(s)
     };
     if !steps[first.clone()].iter().any(&separate) {
         for part in parts {
             let Part::Activity(next) = part else { break };
-            let Some(other) = steps[next.start].context.as_ref() else {
-                break;
-            };
-            if next.start != combined.end
-                || other.server != goal.server
-                || other.phase != goal.phase
-                || other.read_only != goal.read_only
-                || other.deployment != goal.deployment
-                || steps[next.clone()].iter().any(&separate)
-            {
+            if next.start != combined.end || steps[next.clone()].iter().any(&separate) {
                 break;
             }
             combined.end = next.end;
@@ -78,16 +72,29 @@ pub(in crate::gpui_chat) fn objective(
     (combined, sections)
 }
 
+fn deployment_label(stage: DeploymentStage, l: Language) -> &'static str {
+    match stage {
+        DeploymentStage::Build => l.pick("准备发布文件", "Prepare build"),
+        DeploymentStage::Publish => l.pick("发布变更", "Publish changes"),
+        DeploymentStage::Verify => l.pick("核验上线结果", "Verify deployment"),
+        DeploymentStage::Rollback => l.pick("回滚变更", "Roll back"),
+    }
+}
+
 pub(super) fn section_title(steps: &[AgentToolStep], live: bool, l: Language) -> String {
     let counts = describe(steps, live, false, l, false);
     let first = &steps[0];
     let context = first.context.as_ref();
-    let label = match context.and_then(|c| c.read_only) {
-        Some(true) => read_topic(first, l)
+    let label = match (
+        context.and_then(|c| c.deployment),
+        context.and_then(|c| c.read_only),
+    ) {
+        (Some(stage), _) => deployment_label(stage, l),
+        (_, Some(true)) => read_topic(first, l)
             .filter(|title| steps[1..].iter().all(|s| read_topic(s, l) == Some(*title)))
             .unwrap_or_else(|| l.pick("只读检查", "Read-only checks")),
-        Some(false) => l.pick("变更操作", "Change operations"),
-        None => return counts,
+        (_, Some(false)) => l.pick("变更操作", "Change operations"),
+        _ => return counts,
     };
     format!("{label} · {counts}")
 }
@@ -130,13 +137,21 @@ pub(super) fn step_label(s: &AgentToolStep, waiting: bool, l: Language) -> Strin
     s.summary.clone()
 }
 
-pub(super) fn heading(steps: &[AgentToolStep], live: bool, pending: bool, l: Language) -> String {
-    let counts = if super::progress::quiet_checks(steps) {
+pub(super) fn heading(
+    steps: &[AgentToolStep],
+    live: bool,
+    pending: bool,
+    l: Language,
+    quiet: bool,
+) -> String {
+    let counts = if quiet && super::progress::quiet_checks(steps) {
         if l == Language::En {
             format!("{} checks", steps.len())
         } else {
             format!("{} 项检查", steps.len())
         }
+    } else if quiet {
+        super::action_count(steps.len(), l)
     } else {
         describe(
             steps,
@@ -157,12 +172,7 @@ pub(super) fn heading(steps: &[AgentToolStep], live: bool, pending: bool, l: Lan
     let purpose = if let Some((_, title)) = &context.phase {
         title.as_str()
     } else if let Some(stage) = context.deployment {
-        match stage {
-            DeploymentStage::Build => l.pick("准备发布文件", "Prepare build"),
-            DeploymentStage::Publish => l.pick("发布变更", "Publish changes"),
-            DeploymentStage::Verify => l.pick("核验上线结果", "Verify deployment"),
-            DeploymentStage::Rollback => l.pick("回滚变更", "Roll back"),
-        }
+        deployment_label(stage, l)
     } else if let Some((_, name)) = skill_tag(first, live, pending, l) {
         name
     } else if context.read_only == Some(true) && first.tool == "run_command" {
@@ -247,7 +257,7 @@ mod tests {
         steps[1].tool = "read_file".into();
         steps[2].status = AgentToolStatus::Failed;
         assert_eq!(
-            heading(&steps[..17], false, false, Language::Zh),
+            heading(&steps[..17], false, false, Language::Zh, true),
             "Goal 0 · 17 项检查"
         );
         let sections = parts("", &steps);
@@ -265,8 +275,16 @@ mod tests {
         assert_eq!(grouped(0, Some(12)), (0..8, 1));
         assert_eq!(grouped(1, Some(12)), (8..16, 1));
         steps[8].context.as_mut().unwrap().read_only = Some(false);
+        let mixed = parts("", &steps);
+        assert_eq!(ranges(&steps)[..3], [0..8, 8..9, 9..17]);
         assert_eq!(
-            objective(&sections[1..], &steps, &(0..8), |_| false),
+            objective(&mixed[1..], &steps, &(0..8), |_| false),
+            (0..17, 3)
+        );
+        // A new plan item with the same title is a separate goal.
+        steps[8].context.as_mut().unwrap().phase = Some((3, "Goal 0".into()));
+        assert_eq!(
+            objective(&mixed[1..], &steps, &(0..8), |_| false),
             (0..8, 1)
         );
         steps[8].context = steps[0].context.clone();
@@ -299,6 +317,186 @@ mod tests {
         );
     }
 
+    fn reply(n: usize) -> crate::chat_state::ChatMessageView {
+        use rust_ops_common::ids::SessionId;
+        let mut state = crate::chat_state::ChatState::default();
+        state.current_session = Some(SessionId::new());
+        state.begin_assistant_message("fixture".into()).unwrap();
+        let mut msg = state.messages.pop().unwrap();
+        msg.steps = calls(n);
+        msg.streaming = false;
+        msg
+    }
+
+    #[test]
+    fn mixed_goals_keep_one_row_each_during_streaming_and_replay() {
+        use crate::gpui_chat::{build_render_message, virtual_rows::ChatRowIndex};
+        let mut msg = reply(33);
+        msg.streaming = true;
+        msg.content = "已确认部署方式，准备更新。".into();
+        for (i, step) in msg.steps.iter_mut().enumerate() {
+            let ctx = step.context.as_mut().unwrap();
+            ctx.phase = Some(if i < 22 {
+                (0, "确认 ops 仓库与部署方式".into())
+            } else {
+                step.content_offset = msg.content.len();
+                (1, "备份并更新 ops 服务".into())
+            });
+            ctx.read_only = Some(!matches!(i, 17 | 22 | 26 | 28 | 31..=32));
+            ctx.deployment = match i {
+                26 => Some(DeploymentStage::Build),
+                28 => Some(DeploymentStage::Publish),
+                29..=30 => Some(DeploymentStage::Verify),
+                31..=32 => Some(DeploymentStage::Rollback),
+                _ => None,
+            };
+        }
+        msg.steps[31].status = AgentToolStatus::Failed;
+        msg.steps[32].status = AgentToolStatus::Running;
+        let mut rows = ChatRowIndex::default();
+        let live = build_render_message(&msg);
+        rows.rebuild(std::slice::from_ref(&live), &|_| false);
+        // Head, first goal, narration, second goal, tail.
+        assert_eq!(rows.len(), 5);
+        assert_eq!(
+            heading(&live.steps[..22], true, false, Language::Zh, false),
+            "确认 ops 仓库与部署方式 · 22 项操作"
+        );
+        assert_eq!(
+            heading(&live.steps[22..], true, false, Language::Zh, false),
+            "备份并更新 ops 服务 · 11 项操作 · 1 项失败 · 1 项进行中"
+        );
+        assert!(section_title(&live.steps[29..31], true, Language::Zh).starts_with("核验上线结果"));
+        assert!(section_title(&live.steps[31..], true, Language::En).starts_with("Roll back"));
+        for (i, step) in msg.steps.iter().enumerate() {
+            assert_eq!(
+                rows.activity_row_for_step(0, &live.steps, step.step_id),
+                Some(if i < 22 { 1 } else { 3 })
+            );
+        }
+        msg.streaming = false;
+        msg.steps[32].status = AgentToolStatus::Succeeded;
+        let done = build_render_message(&msg);
+        rows.replace_message(0, &done, false, &|_| false);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(
+            heading(&done.steps[22..], false, false, Language::Zh, false),
+            "备份并更新 ops 服务 · 11 项操作 · 1 项失败"
+        );
+        rows.rebuild(std::slice::from_ref(&done), &|_| false);
+        assert_eq!(rows.len(), 5);
+    }
+
+    #[test]
+    fn earlier_failures_are_only_muted_in_finished_goal_headers() {
+        use crate::gpui_chat::build_render_message;
+        let mut msg = reply(44);
+        msg.content = "继续核对。".into();
+        for (i, step) in msg.steps.iter_mut().enumerate() {
+            let c = step.context.as_mut().unwrap();
+            c.phase = Some(if i < 22 {
+                (0, "确认部署方式".into())
+            } else {
+                (1, "备份并更新服务".into())
+            });
+            c.read_only = Some(!matches!(i, 17 | 26 | 36));
+            if i >= 38 {
+                step.content_offset = msg.content.len();
+            }
+        }
+        for i in [2, 5, 9, 26] {
+            msg.steps[i].status = AgentToolStatus::Failed;
+        }
+        let done = build_render_message(&msg);
+        let first = &done.steps[..22];
+        let second = &done.steps[22..38];
+        assert!(done.quiet_row(first));
+        assert!(done.quiet_row(second));
+        assert_eq!(
+            heading(first, false, false, Language::Zh, done.quiet_row(first)),
+            "确认部署方式 · 22 项操作"
+        );
+        assert_eq!(
+            heading(second, false, false, Language::En, done.quiet_row(second)),
+            "备份并更新服务 · 16 actions"
+        );
+        assert_eq!(msg.steps, *done.steps);
+        assert!(section_title(&second[4..5], false, Language::Zh).contains("1 项失败"));
+        assert_eq!(done.finish, crate::gpui_chat::progress::Finish::Review);
+        for status in [
+            AgentToolStatus::Failed,
+            AgentToolStatus::Running,
+            AgentToolStatus::Unapproved,
+            AgentToolStatus::Blocked,
+        ] {
+            msg.steps[43].status = status;
+            let unresolved = build_render_message(&msg);
+            assert!(!unresolved.quiet_row(&unresolved.steps[22..38]));
+        }
+        msg.steps[43].status = AgentToolStatus::Succeeded;
+        for (streaming, cancelled, error) in [
+            (true, false, None),
+            (false, true, None),
+            (false, false, Some("offline".into())),
+        ] {
+            msg.streaming = streaming;
+            msg.cancelled = cancelled;
+            msg.error = error;
+            let interrupted = build_render_message(&msg);
+            assert!(!interrupted.quiet_row(&interrupted.steps[..22]));
+        }
+    }
+
+    #[test]
+    fn unrelated_success_cannot_quiet_a_change_or_unverified_release() {
+        use crate::gpui_chat::build_render_message;
+        let mut msg = reply(2);
+        let quiet = |m: &crate::chat_state::ChatMessageView| {
+            let view = build_render_message(m);
+            view.quiet_row(&view.steps[..1])
+        };
+        for s in &mut msg.steps {
+            let ctx = s.context.as_mut().unwrap();
+            ctx.phase = Some((0, "更新".into()));
+            ctx.read_only = Some(false);
+        }
+        msg.steps[0].status = AgentToolStatus::Failed;
+        assert!(!quiet(&msg)); // sibling in the same batch
+        let original = msg.steps[0].context.clone().unwrap();
+        let next = msg.steps[1].context.as_mut().unwrap();
+        next.batch = 1;
+        next.read_only = Some(true);
+        assert!(!quiet(&msg)); // read after a failed write
+        let next = msg.steps[1].context.as_mut().unwrap();
+        next.read_only = Some(false);
+        next.server = ServerId::new();
+        assert!(!quiet(&msg));
+        let next = msg.steps[1].context.as_mut().unwrap();
+        next.server = original.server;
+        next.phase = Some((1, "更新".into()));
+        assert!(!quiet(&msg));
+        msg.steps[1].context.as_mut().unwrap().phase = original.phase;
+        assert!(quiet(&msg));
+
+        for s in &mut msg.steps {
+            s.context.as_mut().unwrap().deployment = Some(DeploymentStage::Publish);
+        }
+        assert!(!quiet(&msg));
+        let mut verify = msg.steps[1].clone();
+        verify.step_id = ToolCallId::new();
+        let ctx = verify.context.as_mut().unwrap();
+        ctx.deployment = Some(DeploymentStage::Verify);
+        ctx.read_only = Some(true);
+        ctx.batch = 2;
+        msg.steps.push(verify);
+        assert!(quiet(&msg));
+        msg.steps[2].context.as_mut().unwrap().phase = Some((1, "其他目标".into()));
+        assert!(!quiet(&msg));
+        msg.steps[2].context.as_mut().unwrap().phase = Some((0, "更新".into()));
+        msg.steps[2].status = AgentToolStatus::Failed;
+        assert!(!quiet(&msg));
+    }
+
     #[test]
     fn silent_checks_use_only_a_shared_topic_and_never_print_arguments() {
         let mut steps = calls(2);
@@ -309,12 +507,12 @@ mod tests {
         );
         assert_eq!(step_label(&steps[0], true, Language::Zh), "df -h /private");
         steps[1].summary = "du -sh /private".into();
-        let line = heading(&steps, false, false, Language::Zh);
+        let line = heading(&steps, false, false, Language::Zh, false);
         assert!(line.starts_with("检查磁盘空间") && !line.contains("private"));
         steps[1].summary = "du /private | head".into();
-        assert!(heading(&steps, false, false, Language::Zh).starts_with("只读检查"));
+        assert!(heading(&steps, false, false, Language::Zh, false).starts_with("只读检查"));
         steps[1].summary = "ls /private".into();
-        assert!(heading(&steps, false, false, Language::Zh).starts_with("只读检查"));
+        assert!(heading(&steps, false, false, Language::Zh, false).starts_with("只读检查"));
     }
 
     #[test]
@@ -325,12 +523,14 @@ mod tests {
         steps[4].context.as_mut().unwrap().skill_id = Some("logs".into());
         assert_eq!(ranges(&steps), [0..2, 2..3, 3..4, 4..5]);
         steps[1].status = AgentToolStatus::Failed;
-        let line = heading(&steps[..2], false, false, Language::Zh);
-        assert!(line.contains("只读检查") && !line.contains("失败") && !line.contains("hidden"));
+        let line = heading(&steps[..2], false, false, Language::Zh, false);
+        assert!(line.contains("只读检查") && line.contains("1 项失败") && !line.contains("hidden"));
         assert!(section_title(&steps[..2], false, Language::Zh).contains("1 项失败"));
         steps[0].status = AgentToolStatus::Failed;
-        assert!(heading(&steps[..2], false, false, Language::Zh).contains("2 项失败"));
-        assert!(heading(&steps[3..4], false, false, Language::En).contains("Verify deployment"));
-        assert!(heading(&steps[4..], false, false, Language::Zh).contains("日志分析"));
+        assert!(heading(&steps[..2], false, false, Language::Zh, false).contains("2 项失败"));
+        assert!(
+            heading(&steps[3..4], false, false, Language::En, false).contains("Verify deployment")
+        );
+        assert!(heading(&steps[4..], false, false, Language::Zh, false).contains("日志分析"));
     }
 }

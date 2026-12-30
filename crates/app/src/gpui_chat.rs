@@ -83,6 +83,7 @@ pub(crate) struct RenderMessage {
     plan_snapshot: Option<Arc<str>>,
     question: Option<Arc<rust_ops_agent::question::Question>>,
     finish: progress::Finish,
+    intermediate: progress::IntermediateFailures,
     /// Model label.
     pub model: String,
     /// Creation timestamp in milliseconds.
@@ -177,12 +178,14 @@ pub(crate) fn build_render_message_with_request(
                 .collect(),
         )
     };
+    let finish = progress::Finish::assess(&message.steps, plan.as_deref(), question.is_some());
     RenderMessage {
+        intermediate: progress::IntermediateFailures::collect(message, finish, &steps, &parts),
         id: message.id,
         history_layout: message.history_layout.clone(),
         role: message.role.clone(),
         content: Arc::from(message.content.as_str()),
-        finish: progress::Finish::assess(&message.steps, plan.as_deref(), question.is_some()),
+        finish,
         plan,
         question,
         plan_snapshot: plan::snapshot(&message.steps).map(Arc::from),

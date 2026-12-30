@@ -173,6 +173,14 @@ fn skill_tag(
     };
     Some((Icon::Sparkles, name))
 }
+fn action_count(n: usize, l: Language) -> String {
+    if l == Language::En {
+        format!("{n} action{}", if n == 1 { "" } else { "s" })
+    } else {
+        format!("{n} 项操作")
+    }
+}
+
 fn describe(
     steps: &[AgentToolStep],
     live: bool,
@@ -220,12 +228,7 @@ fn describe(
     // The detailed breakdown remains in each section. Keep the goal row
     // short so a mix of tools cannot push failures off the screen.
     if objective {
-        let n = steps.len();
-        items.push(if l == Language::En {
-            format!("{n} action{}", if n == 1 { "" } else { "s" })
-        } else {
-            format!("{n} 项操作")
-        });
+        items.push(action_count(steps.len(), l));
     } else {
         for (i, n) in buckets.into_iter().enumerate() {
             if n == 0 {
@@ -430,7 +433,7 @@ impl Timeline<'_> {
                 .find(|s| m.streaming && s.status == AgentToolStatus::Running)
         });
         let pending = waiting.is_some();
-        let quiet = progress::quiet_checks(steps);
+        let quiet = m.quiet_row(steps);
         let review = !quiet
             && steps
                 .iter()
@@ -479,7 +482,7 @@ impl Timeline<'_> {
                 format!("已检查 {} 项服务 · {actions} 项操作", snapshot.count)
             }
         } else {
-            stages::heading(steps, m.streaming, pending, l)
+            stages::heading(steps, m.streaming, pending, l, quiet)
         };
         let summary = self.app.cluster_step_title(&steps[0], summary);
         let all_ok = running.is_none()
@@ -501,6 +504,9 @@ impl Timeline<'_> {
         let mut header = div()
             .id(format!("steps-{msg}-{key}"))
             .aria_label(summary.clone())
+            .when(sections.len() > 1, |d| {
+                d.tooltip(crate::gpui_chrome::hint(p, &summary))
+            })
             .w_full()
             .flex()
             .gap(px(6.))
@@ -572,7 +578,16 @@ impl Timeline<'_> {
                 .ml(px(6.))
                 .pl(px(10.))
                 .border_color(p.hairline);
-            for (index, section) in sections.iter().enumerate() {
+            // Start at the current or first unresolved step. Explicit toggles win.
+            let focus = running
+                .or_else(|| {
+                    steps
+                        .iter()
+                        .find(|s| evidence::needs_review(s.status, m.streaming))
+                })
+                .unwrap_or(&steps[0])
+                .step_id;
+            for section in sections {
                 let Part::Activity(range) = section else {
                     continue;
                 };
@@ -585,7 +600,7 @@ impl Timeline<'_> {
                         .open_sections
                         .get(&key)
                         .copied()
-                        .unwrap_or(index == 0);
+                        .unwrap_or_else(|| items.iter().any(|s| s.step_id == focus));
                     let owner = self.owner.clone();
                     let warning = items
                         .iter()

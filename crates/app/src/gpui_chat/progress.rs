@@ -2,6 +2,8 @@
 //! is an audit record, never a count of incidents or proof that a goal was met.
 use super::*;
 use rust_ops_agent::plan::{Plan, Status};
+use rust_ops_common::ids::ToolCallId;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Finish {
@@ -105,6 +107,112 @@ pub(super) fn quiet_checks(steps: &[AgentToolStep]) -> bool {
                     AgentToolStatus::Failed | AgentToolStatus::Succeeded
                 )
         })
+}
+
+// Presentation only. Keep Finish and every tool receipt intact for review,
+// notifications and the queue's stricter clean-completion requirement.
+#[derive(Debug, Clone, Default)]
+pub(super) struct IntermediateFailures(Option<Arc<HashSet<ToolCallId>>>);
+
+impl IntermediateFailures {
+    pub(super) fn collect(
+        msg: &ChatMessageView,
+        finish: Finish,
+        steps: &[AgentToolStep],
+        parts: &[timeline::Part],
+    ) -> Self {
+        use rust_ops_common::events::{AgentToolStatus::*, DeploymentStage};
+        if msg.streaming
+            || msg.cancelled
+            || msg.error.is_some()
+            || !matches!(finish, Finish::MixedChecks | Finish::Review)
+            || !steps.iter().any(|s| s.status == Failed)
+        {
+            return Self::default();
+        }
+
+        // A progress sentence splits the timeline but doesn't reset an explicit
+        // objective. Unnamed checks have no identity outside their own section.
+        let mut goals = HashMap::<_, Vec<&AgentToolStep>>::new();
+        let mut muted = HashSet::new();
+        for part in parts {
+            let timeline::Part::Activity(range) = part else {
+                continue;
+            };
+            let section = &steps[range.clone()];
+            let Some(ctx) = &section[0].context else {
+                continue;
+            };
+            if let Some(phase) = &ctx.phase {
+                goals
+                    .entry((ctx.server, phase))
+                    .or_default()
+                    .extend(section);
+            } else if quiet_checks(section) && section.last().is_some_and(|s| s.status == Succeeded)
+            {
+                muted.extend(
+                    section
+                        .iter()
+                        .filter(|s| s.status == Failed)
+                        .map(|s| s.step_id),
+                );
+            }
+        }
+        let verified = delivery::verified(steps);
+        for goal in goals.values() {
+            let mut verified_here = false;
+            let mut last_success = None;
+            let mut last_change = None;
+            // Evaluate the final batches of this goal only. Don't treat an
+            // unrelated read as a successful change or a sibling as a retry.
+            let settled = goal.iter().rev().all(|step| {
+                let Some(ctx) = &step.context else {
+                    return false;
+                };
+                match step.status {
+                    Succeeded => {
+                        last_success.get_or_insert(ctx.batch);
+                        if ctx.deployment == Some(DeploymentStage::Verify)
+                            && step.tool == "run_command"
+                        {
+                            verified_here = verified;
+                        }
+                        if ctx.read_only == Some(false) {
+                            last_change.get_or_insert(ctx.batch);
+                        }
+                        true
+                    }
+                    Failed => match (ctx.deployment, ctx.read_only) {
+                        (Some(DeploymentStage::Rollback), _) => false,
+                        (Some(_), _) => verified_here,
+                        (_, Some(true)) => last_success.is_some_and(|b| b > ctx.batch),
+                        (_, Some(false)) => last_change.is_some_and(|b| b > ctx.batch),
+                        _ => false,
+                    },
+                    Running | Blocked | Unapproved => false,
+                }
+            });
+            if settled {
+                muted.extend(
+                    goal.iter()
+                        .filter(|s| s.status == Failed)
+                        .map(|s| s.step_id),
+                );
+            }
+        }
+        Self((!muted.is_empty()).then(|| Arc::new(muted)))
+    }
+}
+
+impl RenderMessage {
+    pub(super) fn quiet_row(&self, steps: &[AgentToolStep]) -> bool {
+        self.intermediate.0.as_ref().is_some_and(|ids| {
+            steps.iter().any(|s| ids.contains(&s.step_id))
+                && steps
+                    .iter()
+                    .all(|s| s.status == AgentToolStatus::Succeeded || ids.contains(&s.step_id))
+        })
+    }
 }
 
 impl DesktopApp {

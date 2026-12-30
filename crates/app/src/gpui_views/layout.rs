@@ -3,6 +3,8 @@
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PaneLayout {
     pub sidebar: f32,
+    /// Width when open, also used as the reference while collapsing.
+    pub sidebar_extent: f32,
     pub inset: f32,
     pub chat: f32,
     pub inspector: f32,
@@ -18,29 +20,34 @@ impl PaneLayout {
         reading
     }
 
+    pub fn sidebar_reveal(self, animated_width: f32) -> f32 {
+        if self.sidebar_extent <= 1. || animated_width <= 1. {
+            return 0.;
+        }
+        (animated_width / self.sidebar_extent).clamp(0., 1.)
+    }
+
     pub fn new(viewport: f32, ui: &crate::config::UiConfig, expanded: bool) -> Self {
         if expanded && ui.right_panel_visible {
             return Self {
                 sidebar: 0.,
+                sidebar_extent: 0.,
                 inset: 0.,
                 chat: 0.,
                 inspector: viewport,
                 overlay: false,
             };
         }
-        let inset = if ui.sidebar_visible {
-            crate::gpui_workspace::GUTTER
+        let gutter = crate::gpui_workspace::GUTTER;
+        let open_space = viewport - gutter - 1.; // sidebar divider
+        let sidebar_extent = ui
+            .sidebar_width
+            .clamp(190., 440.)
+            .min((open_space - 380.).max(0.));
+        let (inset, sidebar, space) = if ui.sidebar_visible {
+            (gutter, sidebar_extent, open_space)
         } else {
-            0.
-        };
-        let left_border = if ui.sidebar_visible { 1. } else { 0. };
-        let space = viewport - inset - left_border;
-        let sidebar = if ui.sidebar_visible {
-            ui.sidebar_width
-                .clamp(190., 440.)
-                .min((space - 380.).max(0.))
-        } else {
-            0.
+            (0., 0., viewport)
         };
         let available = (space - sidebar).max(0.);
         // Reserve a readable line and room for the composer controls. Below
@@ -64,6 +71,7 @@ impl PaneLayout {
         };
         Self {
             sidebar,
+            sidebar_extent,
             inset,
             chat,
             inspector,
@@ -76,6 +84,29 @@ impl PaneLayout {
 mod tests {
     use super::PaneLayout;
     use crate::config::UiConfig;
+
+    #[test]
+    fn sidebar_and_wordmark_follow_the_same_width_in_both_directions() {
+        for viewport in [1440., 690.] {
+            let mut ui = UiConfig {
+                sidebar_visible: true,
+                sidebar_width: 440.,
+                ..Default::default()
+            };
+            let open = PaneLayout::new(viewport, &ui, false);
+            ui.sidebar_visible = false;
+            let closed = PaneLayout::new(viewport, &ui, false);
+            assert_eq!(closed.sidebar, 0.);
+            assert_eq!(closed.sidebar_extent, open.sidebar);
+            for progress in [0., 0.25, 0.75, 0.5, 1.] {
+                let width = open.sidebar * progress;
+                assert_eq!(open.sidebar_reveal(width), progress);
+                assert_eq!(closed.sidebar_reveal(width), progress);
+            }
+            assert_eq!(open.sidebar_reveal(open.sidebar + 2.), 1.);
+            assert_eq!(closed.sidebar_reveal(1.), 0.);
+        }
+    }
 
     #[test]
     fn narrow_conversation_uses_its_own_margins() {

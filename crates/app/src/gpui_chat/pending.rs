@@ -2,7 +2,7 @@
 //! Nothing is replayed after an interruption, target change, or restart.
 use super::*;
 mod bubbles;
-pub(crate) use bubbles::applied as applied_supplements;
+pub(crate) use bubbles::applied as applied_supplement;
 use gpui::Window;
 use rust_ops_agent::PermissionMode;
 use rust_ops_common::events::ChatOutcome;

@@ -235,16 +235,6 @@ impl DesktopApp {
                         .child(Icon::Close.symbol(12., p.fg_muted))
                         .on_click(cx.listener(|a, _: &ClickEvent, w, cx| a.close_palette(w, cx))),
                 )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(3.))
-                        .right(px(3.))
-                        .bottom(px(-1.))
-                        .rounded_full()
-                        .h(px(2.))
-                        .bg(p.accent),
-                )
                 .into_any_element()
         } else {
             field

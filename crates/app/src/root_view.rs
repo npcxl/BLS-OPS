@@ -243,6 +243,7 @@ impl Render for DesktopApp {
             cx,
         )
         .max(0.);
+        let sidebar_reveal = panes.sidebar_reveal(anim_sidebar);
         let anim_inspector = gpui_kit::base::motion::spring(
             "pane-inspector-width",
             panes.inspector,
@@ -329,24 +330,19 @@ impl Render for DesktopApp {
                 if expanded {
                     return el.child(self.render_right_panel(panes.inspector, cx));
                 }
-                let sidebar_el = if anim_sidebar > 1. {
-                    let render_w = if sidebar_width > 0. {
-                        sidebar_width
-                    } else {
-                        self.config.ui.sidebar_width.clamp(190., 440.)
-                    };
+                let sidebar_el = if sidebar_reveal > 0. {
                     div()
                         .w(px(anim_sidebar))
                         .h_full()
                         .flex_none()
                         .overflow_hidden()
-                        .opacity((anim_sidebar / render_w.max(1.)).clamp(0., 1.))
-                        .child(self.render_sidebar(render_w, cx))
+                        .opacity(sidebar_reveal)
+                        .child(self.render_sidebar(panes.sidebar_extent, cx))
                         .into_any_element()
                 } else {
                     div().into_any_element()
                 };
-                let inset = if anim_sidebar > 1. {
+                let inset = if sidebar_reveal > 0. {
                     panes
                         .inset
                         .max(crate::gpui_workspace::GUTTER * (anim_sidebar / 190.).min(1.))
@@ -363,7 +359,7 @@ impl Render for DesktopApp {
                     .flex()
                     .bg(palette.content)
                     .border_t_1()
-                    .when(anim_sidebar > 1., |s| s.border_l_1().rounded_tl(px(10.)))
+                    .when(sidebar_reveal > 0., |s| s.border_l_1().rounded_tl(px(10.)))
                     .border_color(palette.hairline)
                     .overflow_hidden();
                 if managing {
@@ -448,7 +444,7 @@ impl Render for DesktopApp {
         };
         let root = root
             .child(gpui_kit::base::TextSelectionLayer)
-            .child(self.render_topbar(topbar_sidebar, window, cx));
+            .child(self.render_topbar(topbar_sidebar, sidebar_reveal, window, cx));
         let mut body = body.relative();
         if let Some(mode) = self.workspace.picker.filter(|m| *m != Picker::NewTask) {
             body = body.child(self.render_picker(mode, cx));

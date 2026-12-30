@@ -318,7 +318,6 @@ pub(super) struct Timeline<'a> {
 impl Timeline<'_> {
     pub fn render(&self) -> Div {
         let m = self.message;
-        let l = self.lang;
         let p = self.p;
         let mut body = div().w_full().min_w(px(0.)).flex().flex_col().gap(px(14.));
         if let Some(nodes) = self.app.cluster_progress(&m.steps, m.streaming) {
@@ -333,11 +332,7 @@ impl Timeline<'_> {
             }
             match part {
                 Part::Supplement(text) => {
-                    body = body.child(pending::applied_supplements(
-                        std::slice::from_ref(text),
-                        p,
-                        l,
-                    ));
+                    body = body.child(pending::applied_supplement(text, p));
                 }
                 Part::Archive(index) => {
                     let snapshot = &m.history_layout.cards[*index];

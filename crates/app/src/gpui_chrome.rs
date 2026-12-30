@@ -323,6 +323,7 @@ impl DesktopApp {
     pub(crate) fn render_topbar(
         &self,
         sidebar: f32,
+        sidebar_reveal: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -332,12 +333,7 @@ impl DesktopApp {
         let caption_buttons = cfg!(target_os = "windows") && !window.is_fullscreen();
         let back = self.history_arrow(false, cx);
         let forward = self.history_arrow(true, cx);
-        let menu = brand_motion::menu(
-            &p,
-            sidebar == 0. && self.config.ui.interface_motion,
-            window,
-            cx,
-        );
+        let menu = brand_motion::menu(&p, sidebar_reveal);
         let workspace_menu = self.dropdown_button(
             crate::gpui_menu::Dropdown::Workspace,
             menu.aria_label(format!(

@@ -1,5 +1,6 @@
 //! Native regression with an isolated store, no model requests or SSH.
 use super::*;
+use crate::gpui_chat::chat_bottom_clipped;
 use gpui::{
     point, size, EntityInputHandler, PlatformInput, ScrollDelta, ScrollEvent, WindowBounds,
     WindowOptions,
@@ -129,7 +130,9 @@ fn scroll_draft_and_open_access_menu() {
                     cx.notify();
                 })?;
                 cx.update_window(host.into(), |_, w, cx| w.draw(cx).clear(cx))?;
-                let anchor = host.update(cx, |a, _, _| a.chat_list.logical_scroll_top())?;
+                let list = host.update(cx, |a, _, _| a.chat_list.clone())?;
+                anyhow::ensure!(chat_bottom_clipped(&list), "missing jump from history");
+                let anchor = list.logical_scroll_top();
                 anyhow::ensure!(
                     anchor.item_ix.abs_diff(250) < 3,
                     "history jump failed: {anchor:?}"
@@ -152,6 +155,49 @@ fn scroll_draft_and_open_access_menu() {
                     cx.notify();
                 })?;
                 cx.update_window(host.into(), |_, w, cx| w.draw(cx).clear(cx))?;
+                anyhow::ensure!(
+                    !chat_bottom_clipped(&list),
+                    "jump still visible after following"
+                );
+                // Exercise both title-bar endpoints and reflow the conversation at the tail.
+                for visible in [false, true] {
+                    host.update(cx, |a, w, cx| {
+                        a.config.ui.interface_motion = false;
+                        a.config.ui.sidebar_visible = visible;
+                        if visible {
+                            a.close_palette(w, cx);
+                        } else {
+                            a.open_palette(w, cx);
+                        }
+                        cx.notify();
+                    })?;
+                    cx.update_window(host.into(), |_, w, cx| w.draw(cx).clear(cx))?;
+                    anyhow::ensure!(
+                        !chat_bottom_clipped(&list),
+                        "jump appeared on sidebar resize"
+                    );
+                }
+                // Disclosures pause following without necessarily moving the viewport.
+                list.pause_following_tail();
+                anyhow::ensure!(
+                    !list.is_following_tail() && list.max_offset_for_scrollbar().y > px(2.)
+                );
+                anyhow::ensure!(
+                    !chat_bottom_clipped(&list),
+                    "jump still visible at the paused tail"
+                );
+                list.scroll_by(px(-48.));
+                cx.update_window(host.into(), |_, w, cx| w.draw(cx).clear(cx))?;
+                anyhow::ensure!(
+                    chat_bottom_clipped(&list),
+                    "missing jump after scrolling up"
+                );
+                list.scroll_by(px(48.));
+                cx.update_window(host.into(), |_, w, cx| w.draw(cx).clear(cx))?;
+                anyhow::ensure!(
+                    !chat_bottom_clipped(&list),
+                    "jump remained after scrolling down"
+                );
                 host.update(cx, |a, _, cx| run.finish(a, cx))??;
                 cx.update_window(host.into(), |_, w, cx| w.draw(cx).clear(cx))?;
                 let saved = host.update(cx, DesktopApp::exercise_failed_write)?;

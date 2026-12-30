@@ -465,6 +465,15 @@ async fn run_loop(
     let mut progress = Progress::default();
     let mut outline = outline::Outline::default();
     let mut silent_calls = 0usize;
+    // Apply this only to the next visible response. Some providers emit a
+    // tool-only round first, so don't consume the instruction on a silent call.
+    const STEERING_REPLY: &str = "\n用户在任务中途补充了要求。结合原目标、最新几条补充和实际回执判断意图。\
+        在下一批工具调用前先用一两句自然的正文回应，点明当前具体进展和接下来要做的事。\
+        若是新增事项，说明先完成哪一步、再做哪件事；若是纠正或替换，说明原来哪一步不再继续、改为怎么做，保留不冲突的目标。\
+        用户只问进展就直接回答，要求停止就不再执行相关操作。多条补充合并回应，冲突时以最新要求为准。\
+        只根据实际结果说明，区分尚未执行、进行中和已完成，不重复执行，不声称已撤销实际发生的操作。\
+        不要只说收到、已追加或复述原话，不展示内部推理，仍遵守原权限和审批。";
+    let mut explain_update = false;
     let mut evidence = EvidenceRequests::default();
     loop {
         round += 1;
@@ -475,13 +484,17 @@ async fn run_loop(
                 progress = Progress::default();
                 outline = outline::Outline::default();
                 silent_calls = 0;
-                messages.push(ChatTurn::new("user", format!("用户在执行中追加了以下要求。先简要说明将如何处理，再按最新要求继续；与旧目标冲突时以此次补充为准，已完成的步骤不要重复。\n{text}")));
+                explain_update = true;
+                messages.push(ChatTurn::new("user", text));
             }
         }
-        // Use the next normal request only. A reminder is not a user message
-        // and must never survive into subsequent history or start a new call.
-        let remind = silent_calls >= 6;
-        if remind {
+        // Only the actual user text belongs in conversation history. Keep
+        // guidance separate from it and use the existing model request.
+        let system_len = messages[0].content.len();
+        if explain_update {
+            messages[0].content.push_str(STEERING_REPLY);
+        }
+        if silent_calls >= 6 {
             messages[0].content.push_str(outline::REVIEW);
             silent_calls = 0;
         }
@@ -492,10 +505,7 @@ async fn run_loop(
             return Err(AgentError::Ai(AiError::Cancelled));
         }
         let request = messages.clone();
-        if remind {
-            let len = messages[0].content.len() - outline::REVIEW.len();
-            messages[0].content.truncate(len);
-        }
+        messages[0].content.truncate(system_len);
         let round_start = accumulated.len();
         let reply = client
             .chat_stream_with_tools(request, Some(schema.clone()), cancel, |delta| {
@@ -565,6 +575,7 @@ async fn run_loop(
         }
         if !accumulated[round_start..].trim().is_empty() {
             silent_calls = 0;
+            explain_update = false;
         }
         let start = messages.len();
         messages.push(reply.assistant_turn());

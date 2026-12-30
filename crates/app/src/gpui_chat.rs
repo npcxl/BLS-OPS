@@ -425,15 +425,15 @@ impl DesktopApp {
 
             let top = self.chat_list.logical_scroll_top();
             let clipped_top = top.item_ix > 0 || top.offset_in_item > px(1.);
-            let at_end = self.chat_list.is_scrolled_to_end().unwrap_or_else(|| {
-                self.chat_list.max_offset_for_scrollbar().y
-                    + self.chat_list.scroll_px_offset_for_scrollbar().y
-                    <= px(2.)
-            });
-            let max_scroll: f32 = self.chat_list.max_offset_for_scrollbar().y.into();
-            let clipped_bottom =
-                !at_end || (max_scroll > 2. && !self.chat_list.is_following_tail());
+            let clipped_bottom = chat_bottom_clipped(&self.chat_list);
+            let measured_list = self.chat_list.clone();
             let mut container = div()
+                .on_children_prepainted(move |_, window, _| {
+                    // Remeasurement can change the bottom edge without another scroll event.
+                    if chat_bottom_clipped(&measured_list) != clipped_bottom {
+                        window.request_animation_frame();
+                    }
+                })
                 .id("chat-scroll-wrap")
                 .relative()
                 .flex_1()
@@ -496,6 +496,23 @@ impl DesktopApp {
         }
         column.into_any_element()
     }
+}
+
+pub(crate) fn chat_bottom_clipped(list: &gpui::ListState) -> bool {
+    // Following pins the next layout to the tail, but pausing it doesn't
+    // necessarily move the viewport. Measure what is still below the fold.
+    if list.is_following_tail() || list.item_count() == 0 {
+        return false;
+    }
+    let viewport = list.viewport_bounds();
+    if viewport.size.height <= px(0.) {
+        return false;
+    }
+    let remaining = match list.bounds_for_item(list.item_count() - 1) {
+        Some(last) => last.bottom() - viewport.bottom(),
+        None => list.max_offset_for_scrollbar().y + list.scroll_px_offset_for_scrollbar().y,
+    };
+    remaining > px(2.)
 }
 
 // Match the paper under the timeline. The fades have no hitbox and leave

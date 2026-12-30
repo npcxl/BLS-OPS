@@ -329,10 +329,19 @@ async fn resume_verifies_before_writing_and_keeps_current_access() {
 struct SteerOnResponse {
     seen: bool,
     delivered: bool,
+    updates: Vec<String>,
+    visible: String,
+    before_first_step: Option<String>,
 }
 impl AgentObserver for SteerOnResponse {
-    fn on_delta(&mut self, _: &str) {}
-    fn on_step(&mut self, _: &AgentToolStep) {}
+    fn on_delta(&mut self, delta: &str) {
+        self.visible.push_str(delta);
+    }
+    fn on_step(&mut self, _: &AgentToolStep) {
+        if self.before_first_step.is_none() {
+            self.before_first_step = Some(self.visible.clone());
+        }
+    }
     fn on_context(&mut self, _: usize, _: bool) {
         self.seen = true;
     }
@@ -344,7 +353,7 @@ impl AgentObserver for SteerOnResponse {
             return vec![];
         }
         self.delivered = true;
-        vec!["只检查仓库状态".into()]
+        std::mem::take(&mut self.updates)
     }
 }
 
@@ -372,7 +381,10 @@ async fn steering_during_model_response_retires_unstarted_calls_and_updates_once
             calls: Mutex::new(vec![]),
             replies: Mutex::new(vec![]),
         };
-        let mut observer = SteerOnResponse::default();
+        let mut observer = SteerOnResponse {
+            updates: vec!["只检查仓库状态".into()],
+            ..Default::default()
+        };
         run_work_agent(
             &client,
             &executor,
@@ -393,6 +405,78 @@ async fn steering_during_model_response_retires_unstarted_calls_and_updates_once
         // Check UTF-8 user content is present exactly once, even after tools.
         for message in &msgs[1..] {
             assert_eq!(message.matches("只检查仓库状态").count(), 1);
+            // Tool calls alone don't count as a visible answer.
+            assert!(message.contains("若是纠正或替换"));
         }
+    }
+}
+
+#[tokio::test]
+async fn steering_explains_the_next_step_once_before_tools_without_replaying_the_update() {
+    for (updates, explanation) in [
+        (vec!["之后也检查磁盘"], "我会先核对仓库状态，接着检查磁盘。"),
+        (
+            vec!["之后也检查磁盘", "改成只查仓库状态"],
+            "我会跳过磁盘检查，只核对仓库状态。",
+        ),
+    ] {
+        let requests = Arc::new(Mutex::new(vec![]));
+        let text = serde_json::json!({"choices":[{"delta":{"content":explanation}}]});
+        let replies = vec![
+            tool("run_command", r#"{"command":"git log"}"#),
+            sse_response(&[
+                &text.to_string(),
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"fresh","function":{"name":"run_command","arguments":"{\"command\":\"git status\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+            ]),
+            sse_response(&[
+                r#"{"choices":[{"delta":{"content":"检查完成"},"finish_reason":"stop"}]}"#,
+            ]),
+        ];
+        let client = OpenAiClient::new(AiClientConfig {
+            base_url: spawn_model_server(replies, requests.clone()).await,
+            model: "stub".into(),
+            api_key: "test-key".into(),
+            allow_insecure_http: true,
+            timeout_seconds: 4,
+        })
+        .unwrap();
+        let executor = MockExecutor {
+            calls: Mutex::new(vec![]),
+            replies: Mutex::new(vec![]),
+        };
+        let mut observer = SteerOnResponse {
+            updates: updates.iter().map(|u| (*u).to_owned()).collect(),
+            ..Default::default()
+        };
+        let reply = run_work_agent(
+            &client,
+            &executor,
+            PermissionMode::Full,
+            vec![ChatTurn::new("user", "核对仓库状态")],
+            &CancellationToken::new(),
+            &mut observer,
+        )
+        .await
+        .unwrap();
+        assert_eq!(observer.before_first_step.unwrap().trim(), explanation);
+        assert_eq!(reply.content.matches(explanation).count(), 1);
+        assert!(matches!(executor.calls.lock().unwrap().as_slice(),
+            [ToolInvocation::RunCommand{command,..}] if command == "git status"));
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 3);
+        assert!(!sent[0].contains("若是新增事项"));
+        assert!(sent[1].contains("若是新增事项"));
+        assert!(!sent[2].contains("若是新增事项"));
+        let request: serde_json::Value =
+            serde_json::from_str(sent[1].split_once("\r\n\r\n").unwrap().1).unwrap();
+        let users = request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .map(|m| m["content"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(users[0], "核对仓库状态");
+        assert_eq!(&users[1..], updates.as_slice());
     }
 }

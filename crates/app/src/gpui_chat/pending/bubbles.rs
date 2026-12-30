@@ -1,6 +1,6 @@
 use super::{Action, Pending, State};
 use crate::gpui_app::DesktopApp;
-use crate::gpui_chat::bubble;
+use crate::gpui_chat::{bubble, timeline};
 use gpui::{div, prelude::*, px, relative, AnyElement, ClickEvent, Context, Div, SharedString};
 use rust_ops_ui::{
     icons::{Icon, MotionIcon},
@@ -41,50 +41,22 @@ fn bubble_text(item: &Pending, l: Language) -> String {
     }
 }
 
-pub(crate) fn applied(texts: &[String], p: &OpsPalette, l: Language) -> Div {
-    let mut stack = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .items_start()
-        .gap(px(8.))
-        .pt(px(4.));
-    for text in texts {
-        stack = stack.child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .items_end()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .max_w(relative(bubble::MAX_FRACTION))
-                        .min_w(px(0.))
-                        .px(px(14.))
-                        .py(px(9.))
-                        .rounded(px(11.))
-                        .bg(p.surface2)
-                        .border_1()
-                        .border_color(p.hairline)
-                        .text_size(p.text(13.5))
-                        .line_height(relative(1.6))
-                        .text_color(p.fg)
-                        .child(text.clone()),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .text_size(p.text(11.5))
-                        .text_color(p.fg_subtle)
-                        .child(Icon::Check.tinted(12., p.success))
-                        .child(l.pick("本轮已接收", "Received in this turn")),
-                ),
-        );
-    }
-    stack
+pub(crate) fn applied(text: &str, p: &OpsPalette) -> Div {
+    div().w_full().flex().justify_end().pt(px(4.)).child(
+        div()
+            .max_w(relative(bubble::MAX_FRACTION))
+            .min_w(px(0.))
+            .px(px(14.))
+            .py(px(9.))
+            .rounded(px(11.))
+            .bg(p.surface2)
+            .border_1()
+            .border_color(p.hairline)
+            .text_size(p.text(13.5))
+            .line_height(relative(1.6))
+            .text_color(p.fg)
+            .child(text.to_owned()),
+    )
 }
 
 impl DesktopApp {
@@ -253,10 +225,41 @@ impl DesktopApp {
                 };
 
             let (status_color, status_text): (gpui::Rgba, SharedString) = if offered {
-                (
-                    p.ai,
-                    SharedString::from(l.pick("追加中 · 等待本轮接收", "Steering · pending")),
-                )
+                let messages = self.render_messages.borrow();
+                let running = messages
+                    .last()
+                    .filter(|m| m.streaming && active == Some(m.id) && item.after == m.id)
+                    .and_then(|m| {
+                        m.steps.iter().rev().find(|step| {
+                            step.status == rust_ops_common::events::AgentToolStatus::Running
+                        })
+                    });
+                let status = if waiting_approval {
+                    l.pick(
+                        "等待审批 · 补充尚未送达",
+                        "Awaiting approval · Update pending",
+                    )
+                    .into()
+                } else if let Some(step) = running {
+                    let task = step
+                        .context
+                        .as_ref()
+                        .and_then(|ctx| ctx.phase.as_ref())
+                        .map(|(_, title)| title.as_str())
+                        .unwrap_or_else(|| timeline::kind(&step.tool, l).1);
+                    format!(
+                        "{} · {task}",
+                        l.pick("等待当前步骤结束", "Waiting for current step")
+                    )
+                    .into()
+                } else {
+                    l.pick(
+                        "等待模型读取补充",
+                        "Waiting for the model to read your update",
+                    )
+                    .into()
+                };
+                (p.ai, status)
             } else if item.state == State::Expired {
                 (
                     p.warning,

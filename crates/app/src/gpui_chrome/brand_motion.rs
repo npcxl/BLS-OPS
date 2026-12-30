@@ -1,91 +1,17 @@
-//! Title bar lettering. Keep the entire app-menu hit target stable while the
-//! dot of the i becomes the pivot of the A. No animation timer when idle.
+//! The sidebar spring drives both directions. Keep the menu hit target and
+//! sidebar toggle stationary while the lettering folds into the A.
 mod shapes;
-use gpui::{
-    div, prelude::*, px, size, svg, App, Context, Div, Rgba, Stateful, Transformation, Window,
-};
-use rust_ops_ui::{
-    icons::{app_wordmark, Icon},
-    theme::OpsPalette,
-    widgets::icon_button,
-};
-use std::time::{Duration, Instant};
+use gpui::{div, prelude::*, px, size, svg, Div, Rgba, Stateful, Transformation};
+use rust_ops_ui::{icons::Icon, theme::OpsPalette, widgets::icon_button};
 
 const UNIT: f32 = 0.22; // 346 × 100 Airlock wordmark
-const HOLD: Duration = Duration::from_millis(1150);
 
-struct Motion {
-    intro: bool,
-    hovered: bool,
-    from: f32,
-    started: Instant,
-}
-
-impl Motion {
-    fn new(now: Instant) -> Self {
-        Self {
-            intro: true,
-            hovered: false,
-            from: 0.,
-            started: now,
-        }
-    }
-
-    fn sample(&self, now: Instant) -> (f32, bool) {
-        let seconds = now.saturating_duration_since(self.started).as_secs_f32();
-        if self.intro || self.hovered {
-            let t = (self.from - seconds / 0.24).max(0.);
-            (t, t > 0.)
-        } else {
-            let t = (self.from + seconds / 0.36).min(1.);
-            (t, t < 1.)
-        }
-    }
-
-    fn retarget(&mut self, intro: bool, hovered: bool, now: Instant) {
-        self.from = self.sample(now).0;
-        self.intro = intro;
-        self.hovered = hovered;
-        self.started = now;
-    }
-}
-
-pub(super) fn menu(
-    p: &OpsPalette,
-    compact: bool,
-    window: &mut Window,
-    cx: &mut App,
-) -> Stateful<Div> {
-    let button = icon_button(p).id("app-menu").px(px(1.)).flex_none();
-    if !compact || cx.reduce_motion() {
-        return button
-            .child(app_wordmark(p, 22.))
-            .child(Icon::Down.symbol(10., p.fg_muted));
-    }
-    let state = window.use_state(cx, |_, cx: &mut Context<Motion>| {
-        let delay = cx.background_executor().timer(HOLD);
-        cx.spawn(async move |owner, cx| {
-            delay.await;
-            let _ = owner.update(cx, |motion, cx| {
-                motion.retarget(false, motion.hovered, Instant::now());
-                cx.notify();
-            });
-        })
-        .detach();
-        Motion::new(Instant::now())
-    });
-    let (t, active) = state.read(cx).sample(Instant::now());
-    if active {
-        window.request_animation_frame();
-    }
-    button
-        .on_hover(move |hover, _, cx| {
-            state.update(cx, |motion, cx| {
-                motion.retarget(motion.intro, *hover, Instant::now());
-                cx.notify();
-            });
-        })
-        .child(draw(p, t))
+pub(super) fn menu(p: &OpsPalette, sidebar_reveal: f32) -> Stateful<Div> {
+    icon_button(p)
+        .id("app-menu")
+        .px(px(1.))
+        .flex_none()
+        .child(draw(p, 1. - sidebar_reveal))
 }
 
 fn ease(t: f32, start: f32, end: f32) -> f32 {
@@ -170,38 +96,4 @@ fn draw(p: &OpsPalette, t: f32) -> Div {
             .justify_center()
             .child(Icon::Down.symbol(10., p.fg_muted)),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn holds_then_closes_and_stops_requesting_frames() {
-        let start = Instant::now();
-        let mut state = Motion::new(start);
-        assert_eq!(state.sample(start + HOLD), (0., false));
-        state.retarget(false, false, start + HOLD);
-        assert_eq!(
-            state.sample(start + HOLD + Duration::from_secs(1)),
-            (1., false)
-        );
-    }
-
-    #[test]
-    fn hover_reverses_in_place_even_during_intro() {
-        let start = Instant::now();
-        let mut state = Motion::new(start);
-        state.retarget(true, true, start);
-        state.retarget(false, true, start + HOLD);
-        let now = start + HOLD + Duration::from_secs(1);
-        assert_eq!(state.sample(now), (0., false));
-        state.retarget(false, false, now);
-        let mid = now + Duration::from_millis(330);
-        let progress = state.sample(mid);
-        assert!(progress.1 && progress.0 > 0.);
-        state.retarget(false, true, mid);
-        assert_eq!(state.sample(mid), progress);
-        assert_eq!(state.sample(mid + Duration::from_secs(1)), (0., false));
-    }
 }

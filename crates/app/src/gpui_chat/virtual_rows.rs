@@ -447,9 +447,7 @@ pub(super) fn render_split_row(
         }
         ChatRowKind::Supplement { part_ix, gap_above } => {
             let content = match message.parts.get(*part_ix) {
-                Some(Part::Supplement(text)) => {
-                    pending::applied_supplements(std::slice::from_ref(text), p, lang)
-                }
+                Some(Part::Supplement(text)) => pending::applied_supplement(text, p),
                 _ => div(),
             };
             (

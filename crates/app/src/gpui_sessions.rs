@@ -1,5 +1,7 @@
 //! Chat session and message actions running database work off the UI thread.
 
+mod persist;
+
 use gpui::{Context, Window};
 
 use crate::gpui_picker::Picker;
@@ -140,7 +142,9 @@ impl DesktopApp {
             return;
         }
         self.workspace.expanded = false;
-        if self.chat.current_session != Some(id) {
+        if self.chat.current_session != Some(id)
+            || (self.chat.load_error.is_some() && self.workspace.loading.is_none())
+        {
             self.switch_task(id, cx);
             let loading = Some((id, uuid::Uuid::new_v4()));
             self.workspace.loading = loading;
@@ -150,25 +154,48 @@ impl DesktopApp {
             let store = self.store.clone();
             run_background(
                 cx,
-                async move { chat_state::load_session_messages(&store, id) },
-                move |app, result, cx| {
+                async move {
+                    let messages = chat_state::load_session_messages(&store, id);
+                    let prepared = match &messages {
+                        Ok(list) => list
+                            .iter()
+                            .enumerate()
+                            .map(|(i, m)| {
+                                let prev = i
+                                    .checked_sub(1)
+                                    .and_then(|p| list.get(p))
+                                    .filter(|msg| {
+                                        matches!(msg.role.as_str(), "user" | "work_request")
+                                    })
+                                    .map_or("", |msg| msg.content.as_str());
+                                crate::gpui_chat::build_render_message_with_request(m, prev)
+                            })
+                            .collect(),
+                        Err(_) => Vec::new(),
+                    };
+                    (messages, prepared)
+                },
+                move |app, (result, prepared), cx| {
                     if app.chat.current_session == Some(id) && app.workspace.loading == loading {
                         app.workspace.loading = None;
                         app.chat.apply_loaded_messages(id, result);
-                        app.reset_chat_snapshot();
+                        app.install_chat_snapshot(prepared);
                         if app.finish_message_jump(cx) {
                             return;
                         }
-                        if let Some((index, offset)) =
-                            app.workspace.anchors.get(&id).and_then(|(id, offset)| {
+                        if let Some((index, row_in_msg, offset)) = app
+                            .workspace
+                            .anchors
+                            .get(&id)
+                            .and_then(|(mid, row_in_msg, offset)| {
                                 app.chat
                                     .messages
                                     .iter()
-                                    .position(|m| m.id == *id)
-                                    .map(|i| (i, *offset))
+                                    .position(|m| m.id == *mid)
+                                    .map(|i| (i, *row_in_msg, *offset))
                             })
                         {
-                            app.jump_to_message(index, offset);
+                            app.jump_to_message_row(index, row_in_msg, offset);
                         } else {
                             app.follow_output();
                         }
@@ -274,9 +301,7 @@ impl DesktopApp {
                         return;
                     }
                     app.chat.apply_sessions(sessions);
-                    if app.chat.current_session.is_none()
-                        || app.chat.current_session == Some(target)
-                    {
+                    if app.chat.current_session.is_none() {
                         app.switch_task(target, cx);
                         app.chat.apply_loaded_messages(target, Ok(messages));
                         app.reset_chat_snapshot();
@@ -290,7 +315,17 @@ impl DesktopApp {
     }
 
     pub(crate) fn send_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat.load_error.is_some() {
+            self.notify_error(self.lang().pick(
+                "请先重新加载对话，草稿已保留。",
+                "Reload this conversation first. Your draft is safe.",
+            ));
+            return;
+        }
         if self.connecting() || self.workspace.loading.is_some() {
+            return;
+        }
+        if self.open_policy_trial(cx) {
             return;
         }
         if self.protect_composer(Some(window.window_handle()), None, cx) {
@@ -471,6 +506,20 @@ impl DesktopApp {
         if !from_card && !chat_only && self.connect_before_send(cx) {
             return;
         }
+        // Capture the selected transport before saving a turn or waiting for
+        // the scheduler. A replacement under the same id is a different login.
+        let bound_service = if let Some(id) = request_server.filter(|_| pinned.is_none()) {
+            let Some(service) = self.pinned_work_service(id) else {
+                self.notify_error(lang.pick(
+                    "无法核实当前服务器连接。本条未发送，请检查连接后重试。",
+                    "Could not verify this connection. Check the server and retry. Nothing sent.",
+                ));
+                return;
+            };
+            Some((id, service))
+        } else {
+            None
+        };
         let single = self
             .chat
             .current_session
@@ -554,49 +603,7 @@ impl DesktopApp {
         {
             message.previews = crate::attachments::sent::snapshot(&previews);
         }
-        let store_for_user = self.store.clone();
-        let workspace_id = self.chat.workspace_id;
-        let persisted_record = user_record.clone();
         let (saved, wait) = tokio::sync::oneshot::channel();
-        run_background(
-            cx,
-            async move {
-                let write = store_for_user
-                    .append_request(
-                        persisted_record.id,
-                        persisted_record.session_id,
-                        &persisted_record.content,
-                        request_access.map(|a| a.as_wire()),
-                    )
-                    .map_err(|error| format!("保存用户消息失败：{error}"));
-                if write.is_ok()
-                    && store_for_user
-                        .save_previews(persisted_record.id, &previews)
-                        .is_err()
-                {
-                    log::warn!("无法保存已发送附件的缩略图");
-                }
-                let _ = saved.send(write.is_ok());
-                write?;
-                let sessions = match workspace_id {
-                    Some(workspace_id) => store_for_user
-                        .list_sessions(workspace_id)
-                        .map_err(|error| format!("刷新会话列表失败：{error}"))?,
-                    None => Vec::new(),
-                };
-                Ok::<Vec<_>, String>(sessions)
-            },
-            move |app, result, _cx| match result {
-                Ok(sessions) => {
-                    if app.chat.workspace_id == workspace_id {
-                        app.chat.apply_sessions(sessions)
-                    }
-                }
-                Err(error) => {
-                    app.runtime.events().notify(NoticeLevel::Error, error);
-                }
-            },
-        );
         let model_label = provider
             .as_ref()
             .map(|provider| provider.model.clone())
@@ -640,7 +647,7 @@ impl DesktopApp {
                     )
                 })
                 .or_else(|| {
-                    request_server.map(|server_id| chat_task::ServerBinding {
+                    bound_service.map(|(server_id, service)| chat_task::ServerBinding {
                         cluster: false,
                         planning,
                         verify_first,
@@ -663,11 +670,14 @@ impl DesktopApp {
                             } else {
                                 self.browser_access(message_id, window, cx)
                             }),
-                        service: self.server_service.clone(),
+                        service,
                         server_id,
                     })
                 }),
         };
+        if let Some(server) = &request.server {
+            self.bind_turn_policy(message_id, server);
+        }
         match chat_task::spawn_saved_chat(
             self.runtime.scheduler(),
             self.store.clone(),
@@ -698,8 +708,23 @@ impl DesktopApp {
                 self.workspace.outgoing_bubble =
                     (!cx.reduce_motion()).then(|| crate::gpui_chat::Entrance::new(user_record.id));
                 self.workspace.replying_to = None;
+                let restore = (!from_card && !regenerate).then(|| persist::Recovery {
+                    scope: self.send_scope(),
+                    draft: self.composer.read(cx).draft(),
+                    files: self.workspace.attachments.remove(&session_id),
+                });
+                self.persist_request(
+                    persist::Request {
+                        user: user_record,
+                        reply: message_id,
+                        access: request_access,
+                        previews,
+                        saved,
+                        restore,
+                    },
+                    cx,
+                );
                 if !from_card {
-                    self.workspace.attachments.remove(&session_id);
                     self.workspace.error = None;
                     self.composer
                         .update(cx, |input, cx| input.clear(window, cx));
@@ -708,7 +733,9 @@ impl DesktopApp {
                 self.follow_output();
             }
             Err(error) => {
+                self.workspace.native.approvals.finish(message_id);
                 self.chat.discard_reply(session_id, message_id);
+                self.chat.discard_reply(session_id, user_record.id);
                 self.notify_error(format!(
                     "{}: {error}",
                     lang.pick("无法启动对话任务", "Failed to start chat task")

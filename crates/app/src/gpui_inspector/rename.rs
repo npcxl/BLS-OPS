@@ -162,6 +162,22 @@ impl DesktopApp {
         let Ok(destination) = folder.child_path(&name) else {
             return;
         };
+        // Both sides matter: moving a protected file out is still a change.
+        let Some(policy) = self.panel_policy(target) else {
+            self.notify_error("无法核实当前服务器的权限，未重命名。");
+            return;
+        };
+        if folder.child_path(&source.name).ok().as_deref() != Some(source.path.as_str()) {
+            self.notify_error("源目录已变化，请刷新后重试。");
+            return;
+        }
+        if let Err(reason) = policy
+            .confirmed_file(&source.path, true)
+            .and_then(|_| policy.confirmed_file(&destination, false))
+        {
+            self.notify_error(reason);
+            return;
+        }
         let l = self.lang();
         let files = &mut self.workspace.files;
         files.error = None;

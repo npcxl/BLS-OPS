@@ -140,7 +140,7 @@ impl timeline::Timeline<'_> {
                 let close = previous.as_ref().is_some_and(|(_, k, _)| *k == key);
                 if let Some((old, _, _)) = previous {
                     if let Some(j) = a.chat.messages.iter().position(|m| m.id == old) {
-                        a.chat_list.remeasure_items(j..j + 1);
+                        a.remeasure_message(j);
                     }
                 }
                 a.workspace
@@ -193,9 +193,18 @@ impl timeline::Timeline<'_> {
         key: String,
         snapshot: &Snapshot,
         history: bool,
-        side_query: Option<&str>,
+        panel: Option<(&str, f32)>,
     ) -> Div {
-        let side = side_query.is_some();
+        let side = panel.is_some();
+        let width = panel.map_or_else(
+            || {
+                self.app
+                    .workspace
+                    .reading
+                    .inner(self.app.workspace.center_width)
+            },
+            |(_, width)| width,
+        );
         let p = self.p;
         let l = self.lang;
         let server = snapshot.server;
@@ -219,7 +228,9 @@ impl timeline::Timeline<'_> {
             .card_search
             .as_ref()
             .filter(|(_, k, _)| *k == key);
-        let query = side_query.unwrap_or_else(|| search.map_or("", |(_, _, q)| q.as_str()));
+        let query = panel
+            .map(|(query, _)| query)
+            .unwrap_or_else(|| search.map_or("", |(_, _, q)| q.as_str()));
         let page = self
             .app
             .workspace
@@ -291,22 +302,24 @@ impl timeline::Timeline<'_> {
             .pb(px(10.))
             .text_size(p.text(12.))
             .text_color(p.fg_muted)
-            .child(Icon::Server.tinted(17., p.ai))
+            .child(Icon::Server.tinted(16., p.ai))
             .child(
                 div()
                     .flex_none()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.fg)
-                    .text_size(p.text(15.))
+                    .text_size(p.text(14.))
                     .line_height(p.text(22.))
                     .child(subtitle),
             )
             .child(
                 div()
-                    .min_w(px(0.))
+                    .id(format!("snapshot-total-{key}"))
+                    .min_w(px(20.))
                     .truncate()
+                    .tooltip(crate::gpui_chrome::hint(p, &total))
                     .text_color(p.fg_subtle)
-                    .text_size(p.text(13.))
+                    .text_size(p.text(12.))
                     .child(total),
             )
             .child(div().flex_1())
@@ -318,10 +331,9 @@ impl timeline::Timeline<'_> {
                         .gap(px(5.))
                         .flex_none()
                         .child(Icon::History.symbol(13., p.fg_subtle))
-                        .when(
-                            !side || self.app.config.ui.right_panel_width >= 380. * p.scale,
-                            |d| d.child(l.pick("历史快照", "Snapshot")),
-                        ),
+                        .when(width >= 380. * p.scale, |d| {
+                            d.child(l.pick("历史快照", "Snapshot"))
+                        }),
                 )
             })
             .child(
@@ -354,7 +366,7 @@ impl timeline::Timeline<'_> {
                     .font_weight(FontWeight::NORMAL)
                     .text_size(p.text(12.))
                     .h(px(24.))
-                    .motion_icon(Icon::RightPanel, 15., p.icon())
+                    .motion_icon(Icon::RightPanel, 14., p.icon())
                     .aria_label(l.pick("在右侧查看", "Open in panel"))
                     .tooltip(crate::gpui_chrome::hint(
                         p,
@@ -387,16 +399,11 @@ impl timeline::Timeline<'_> {
                     }),
             );
         }
-        let mut card = div()
+        let mut card = rust_ops_ui::widgets::card(p)
             .flex()
             .flex_col()
-            .w_full()
-            .min_w(px(0.))
+            .min_w_0()
             .p(px(6.))
-            .rounded(px(8.))
-            .bg(p.surface1)
-            .border_1()
-            .border_color(p.line)
             .child(header.flex_none());
         if let Some(types) = self.service_kinds(&key, snapshot, kind) {
             card = card.child(types);
@@ -446,7 +453,7 @@ impl timeline::Timeline<'_> {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .rounded(px(4.))
+                        .rounded(px(6.))
                         .h(p.text(30.))
                         .px(px(9.))
                         .bg(p.content)
@@ -487,12 +494,7 @@ impl timeline::Timeline<'_> {
                         }),
                 );
             } else {
-                let narrow = self
-                    .app
-                    .workspace
-                    .reading
-                    .inner(self.app.workspace.center_width)
-                    < 475. * p.scale;
+                let narrow = width < 475. * p.scale;
                 let activate = self.toggle_card_search(key.clone());
                 let mut field = div()
                     .id(format!("filter-field-{key}"))
@@ -502,7 +504,7 @@ impl timeline::Timeline<'_> {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .rounded(px(4.))
+                    .rounded(px(6.))
                     .px(px(9.))
                     .h(p.text(30.))
                     .bg(p.content)
@@ -552,7 +554,7 @@ impl timeline::Timeline<'_> {
                         .id(format!("service-tab-{key}-{i}"))
                         .relative()
                         .px(px(if side { 6. } else { 9. }))
-                        .when(side, |b| b.gap(px(4.)).rounded(px(5.)))
+                        .when(side, |b| b.gap(px(4.)).rounded(px(6.)))
                         .h(p.text(if side { 27. } else { 30. }))
                         .py(px(0.))
                         .flex_none()
@@ -605,7 +607,7 @@ impl timeline::Timeline<'_> {
                 strip = strip.child(div().flex_1()).child(
                     button(p, ButtonKind::Ghost)
                         .id(format!("investigate-{key}"))
-                        .motion_icon(Icon::Chat, 13., p.icon())
+                        .motion_icon(Icon::Chat, 14., p.icon())
                         .child(format!(
                             "{} {} {}",
                             l.pick("排查", "Investigate"),
@@ -656,7 +658,7 @@ impl timeline::Timeline<'_> {
                     }),
             );
         }
-        if side {
+        if let Some((_, width)) = panel {
             if count == 0 {
                 return card;
             }
@@ -665,7 +667,7 @@ impl timeline::Timeline<'_> {
                 .filter(|(i, r)| matches(*i, r, filter))
                 .map(|(i, _)| (i, changed.get(&i).cloned()))
                 .collect();
-            return card.child(self.panel_service_rows(key, positions));
+            return card.child(self.panel_service_rows(key, positions, width));
         }
         for (index, item) in rows
             .into_iter()
@@ -673,7 +675,7 @@ impl timeline::Timeline<'_> {
             .take(visible)
         {
             card = card.child(self.service_row(
-                &key,
+                ServiceSurface::Chat(&key),
                 index,
                 item,
                 server,

@@ -8,7 +8,7 @@ impl DesktopApp {
         lang: &Language,
         width: f32,
         height: f32,
-        window: &gpui::Window,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let compact = width < 600. * p.scale;
@@ -16,7 +16,7 @@ impl DesktopApp {
         let suggestions = match &database {
             Some(db) if db.is_redis() => [
                 (
-                    Icon::Disk,
+                    Icon::Database,
                     "键数量",
                     "Key count",
                     "查看当前 Redis 数据库的键数量。",
@@ -39,7 +39,7 @@ impl DesktopApp {
             ],
             Some(_) => [
                 (
-                    Icon::Disk,
+                    Icon::Database,
                     "查看表",
                     "Tables",
                     "列出当前数据库的表和视图，说明清单是否完整。",
@@ -137,11 +137,14 @@ impl DesktopApp {
             )
         };
         let session = self.chat.current_session;
-        let top = if height < 650. {
-            20.
+        // Leave space for the composer and suggestions on shorter displays.
+        let stacked = width < 465. * p.scale;
+        let stack_height = if stacked && !self.config.ui.hide_suggestions {
+            82.
         } else {
-            (height * 0.16).min(150.)
+            0.
         };
+        let top = ((height - 470. * p.scale - stack_height) * 0.42).clamp(10., 176.);
         let target = |id: &'static str| {
             button(p, ButtonKind::Secondary)
                 .id(id)
@@ -149,9 +152,9 @@ impl DesktopApp {
                 .max_w(px(if compact { 210. } else { 320. }))
                 .gap(px(6.))
                 .px(px(12.))
-                .rounded_full()
+                .rounded(px(8.))
                 .bg(p.surface2)
-                .border_color(p.hairline)
+                .border_color(p.surface2)
                 .text_size(p.text(12.5))
         };
         let choices = div()
@@ -167,7 +170,7 @@ impl DesktopApp {
                         .child(db.badge(p))
                         .tooltip(crate::gpui_chrome::hint(p, &db.chat_label().1))
                         .child(div().min_w(px(0.)).truncate().child(db.display_name()))
-                        .child(Icon::Next.symbol(11., p.fg_subtle))
+                        .child(Icon::Next.symbol(12., p.fg_subtle))
                         .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
                             a.show_inspector(AuxTab::Sql, cx)
                         })),
@@ -176,7 +179,7 @@ impl DesktopApp {
             .when_some(server, |el, s| {
                 el.child(
                     target("welcome-server")
-                        .motion_icon(Icon::Server, 15., p.icon())
+                        .motion_icon(Icon::Server, 14., p.icon())
                         .tooltip(crate::gpui_chrome::hint(
                             p,
                             &format!("{}@{}:{}", s.username, s.host, s.port),
@@ -191,7 +194,7 @@ impl DesktopApp {
             .when(self.cluster().is_some(), |el| {
                 el.child(
                     target("cluster-members")
-                        .motion_icon(Icon::Network, 15., p.icon())
+                        .motion_icon(Icon::Cluster, 14., p.icon())
                         .child(div().max_w(px(240.)).truncate().child(self.cluster_title()))
                         .child(Icon::Down.symbol(12., p.fg_muted))
                         .on_click(
@@ -204,7 +207,7 @@ impl DesktopApp {
                 |el| {
                     el.child(
                         target("welcome-new-task")
-                            .motion_icon(Icon::Server, 15., p.icon())
+                            .motion_icon(Icon::Server, 14., p.icon())
                             .child(if self.servers.is_empty() {
                                 lang.pick("添加服务器", "Add server")
                             } else {
@@ -216,7 +219,7 @@ impl DesktopApp {
                     )
                     .child(
                         target("welcome-sql")
-                            .motion_icon(Icon::Disk, 15., p.icon())
+                            .motion_icon(Icon::Database, 14., p.icon())
                             .child(lang.pick("数据库连接", "Database connections"))
                             .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
                                 a.open_database_from_chat(None, w, cx)
@@ -224,16 +227,17 @@ impl DesktopApp {
                     )
                 },
             );
+        let motion = self.motion_enabled(cx);
+        let welcome_key = session
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "none".into());
         let composer = self.render_composer(p, lang, true, width, window, cx);
-        let stacked = width < 465. * p.scale;
-        let cards = suggestions
-            .into_iter()
-            .map(|(icon, zh, en, zh_prompt, en_prompt)| {
+        let cards = suggestions.into_iter().enumerate().map(
+            |(idx, (icon, zh, en, zh_prompt, en_prompt))| {
                 let prompt = lang.pick(zh_prompt, en_prompt);
-                div()
+                let card = div()
                     .id(SharedString::from(format!("suggest-{en}")))
-                    .when(!stacked, |el| el.flex_1().min_w(px(0.)))
-                    .when(stacked, |el| el.w_full())
+                    .w_full()
                     .aria_label(format!(
                         "{} · {}",
                         lang.pick("添加到草稿", "Add to draft"),
@@ -244,21 +248,27 @@ impl DesktopApp {
                         &format!("{}\n{}", lang.pick("添加到草稿", "Add to draft"), prompt),
                     ))
                     .border_1()
-                    .border_color(p.hairline)
-                    .bg(p.surface2)
+                    .border_color(p.line)
+                    .bg(p.content)
                     .flex()
                     .items_center()
                     .gap(px(8.))
                     .px(px(if compact { 10. } else { 13. }))
                     .py(px(if compact { 7. } else { 10. }))
                     .rounded(px(10.))
-                    .text_size(p.text(12.5))
+                    .text_size(p.text(13.))
                     .text_color(p.fg_muted)
                     .cursor_pointer()
-                    .hover(move |s| s.bg(p.hover).border_color(p.line).text_color(p.fg))
-                    .active(|s| s.opacity(0.68))
-                    .motion_icon(icon, 14.5, p.icon())
-                    .child(div().truncate().child(lang.pick(zh, en)))
+                    .hover(move |s| {
+                        s.relative()
+                            .top(px(-1.5))
+                            .bg(p.hover)
+                            .border_color(p.line_strong)
+                            .text_color(p.fg)
+                    })
+                    .active(|s| s.relative().top(px(0.5)).opacity(0.76))
+                    .motion_icon(icon, 14., p.icon())
+                    .child(div().min_w_0().truncate().child(lang.pick(zh, en)))
                     .when(!compact || stacked, |el| {
                         el.child(div().flex_1())
                             .child(Icon::Next.tinted(12., p.fg_subtle))
@@ -267,8 +277,50 @@ impl DesktopApp {
                         if session == a.chat.current_session && a.workspace.loading.is_none() {
                             a.append_suggestion(prompt, w, cx);
                         }
-                    }))
-            });
+                    }));
+                rust_ops_ui::motion::enter_stagger(
+                    SharedString::from(format!("wel-card-{welcome_key}-{idx}")),
+                    6.,
+                    70 + idx as u64 * 35,
+                    170,
+                    motion,
+                    div()
+                        .when(!stacked, |el| el.flex_1().min_w(px(0.)))
+                        .when(stacked, |el| el.w_full())
+                        .child(card),
+                )
+            },
+        );
+        let hero = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(div().mb(px(12.)).child(rust_ops_ui::icons::app_mark(
+                p,
+                if height < 650. { 26. } else { 34. },
+            )))
+            .child(
+                div()
+                    .text_size(p.text(if compact { 21. } else { 24. }))
+                    .line_height(relative(1.35))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_center()
+                    .child(if self.cluster().is_some() {
+                        lang.pick("集群运维", "Cluster operations")
+                    } else {
+                        lang.pick("今天要处理什么？", "What would you like to work on?")
+                    }),
+            )
+            .child(
+                div()
+                    .mt(px(7.))
+                    .text_size(p.text(13.))
+                    .text_color(p.fg_muted)
+                    .text_center()
+                    .child(subtitle),
+            )
+            .child(choices);
         div()
             .id("welcome-scroll")
             .flex_1()
@@ -289,34 +341,23 @@ impl DesktopApp {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .child(
-                        div()
-                            .mb(px(12.))
-                            .child(rust_ops_ui::icons::app_mark(p, 38.)),
-                    )
-                    .child(
-                        div()
-                            .text_size(p.text(if compact { 21. } else { 25. }))
-                            .line_height(relative(1.35))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_center()
-                            .child(if self.cluster().is_some() {
-                                lang.pick("集群运维", "Cluster operations")
-                            } else {
-                                lang.pick("今天要处理什么？", "What would you like to work on?")
-                            }),
-                    )
-                    .child(
-                        div()
-                            .mt(px(7.))
-                            .text_size(p.text(13.))
-                            .text_color(p.fg_muted)
-                            .text_center()
-                            .child(subtitle),
-                    )
-                    .child(choices)
-                    .child(div().h(px((height * 0.038).clamp(19., 36.))))
-                    .child(composer)
+                    .child(rust_ops_ui::motion::enter_stagger(
+                        SharedString::from(format!("wel-hero-{welcome_key}")),
+                        6.,
+                        0,
+                        170,
+                        motion,
+                        hero,
+                    ))
+                    .child(div().h(px((height * 0.032).clamp(16., 30.))))
+                    .child(rust_ops_ui::motion::enter_stagger(
+                        SharedString::from(format!("wel-comp-{welcome_key}")),
+                        6.,
+                        35,
+                        170,
+                        motion,
+                        composer,
+                    ))
                     .when(!self.config.ui.hide_suggestions, |body| {
                         body.child(
                             div()

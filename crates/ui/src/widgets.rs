@@ -67,7 +67,7 @@ pub fn kbd(p: &OpsPalette, label: impl Into<SharedString>) -> Div {
     div()
         .px(px(5.))
         .py(px(1.))
-        .rounded(px(4.))
+        .rounded(px(6.))
         .border_1()
         .border_color(p.line)
         .bg(p.surface2)
@@ -98,7 +98,7 @@ impl Button {
         self.0
             .id(id)
             .role(gpui::Role::Button)
-            .active(|style| style.opacity(0.68))
+            .active(|style| style.relative().top(px(0.5)).opacity(0.84))
     }
 }
 
@@ -108,7 +108,7 @@ pub fn button(p: &OpsPalette, kind: ButtonKind) -> Button {
     let base = div()
         .px(px(10.))
         .py(px(5.))
-        .rounded(px(4.))
+        .rounded(px(6.))
         .text_size(p.text(13.))
         .line_height(p.text(18.))
         .justify_center()
@@ -145,7 +145,7 @@ pub fn icon_button(p: &OpsPalette) -> Button {
         div()
             .px(px(7.))
             .py(px(4.))
-            .rounded(px(4.))
+            .rounded(px(6.))
             .text_size(p.text(13.))
             .line_height(p.text(18.))
             .text_color(p.fg_muted)
@@ -162,7 +162,7 @@ pub fn icon_button(p: &OpsPalette) -> Button {
 pub fn card(p: &OpsPalette) -> Div {
     div()
         .w_full()
-        .rounded_lg()
+        .rounded(px(10.))
         .bg(p.surface1)
         .border_1()
         .border_color(p.line)
@@ -171,7 +171,8 @@ pub fn card(p: &OpsPalette) -> Div {
 /// Small uppercase-feeling section caption.
 pub fn caption(p: &OpsPalette, text: impl Into<SharedString>) -> Div {
     div()
-        .text_size(p.text(11.))
+        .text_size(p.text(12.))
+        .line_height(p.text(18.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(p.fg_subtle)
         .child(text.into())

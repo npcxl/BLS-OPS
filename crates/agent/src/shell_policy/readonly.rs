@@ -1,24 +1,208 @@
 //! Read-only diagnostic and inspection command classifier.
 //! Covers everyday Linux/macOS ops, DNS/TLS/network, service, package, and
 //! local repository inspection commands without weakening mutation guardrails.
-use super::first_positional;
+use super::{critical_path, first_positional, flags_with_value, severe_write, unknown, write};
 use crate::permission::CommandRisk;
 
-pub(super) fn classify(executable: &str, args: &[String]) -> Option<CommandRisk> {
-    if is_version_only(executable, args) {
-        return Some(CommandRisk::ReadOnly);
+/// Some inspection programs accept output destinations, scripts or destructive
+/// switches. Check these before taking the normal read-only path.
+pub(super) fn review_options(exe: &str, args: &[String]) -> Option<CommandRisk> {
+    let options = &args[..args.iter().position(|s| s == "--").unwrap_or(args.len())];
+    let flag = |long: &str| {
+        options
+            .iter()
+            .any(|v| v == long || v.strip_prefix(long).is_some_and(|s| s.starts_with('=')))
+    };
+    let short = |c: char| {
+        options.iter().any(|v| {
+            v.strip_prefix('-')
+                .is_some_and(|s| !s.starts_with('-') && s.contains(c))
+        })
+    };
+    let external = match exe {
+        "fd" | "fdfind" => short('x') || short('X') || flag("--exec") || flag("--exec-batch"),
+        "rg" => flag("--hostname-bin") || flag("--pre") || flag("--pre-glob"),
+        "sort" => flag("--compress-program"),
+        "dpkg" => flag("--pre-invoke") || flag("--post-invoke"),
+        "file" => short('C') || flag("--compile"),
+        "rpm" => {
+            flag("--pipe")
+                || flag("--eval")
+                || flag("--define")
+                || flag("--macros")
+                || flag("--rcfile")
+                || flag("--scripts") && flag("--verify")
+        }
+        "openssl" => args.iter().any(|s| {
+            matches!(
+                s.as_str(),
+                "-provider" | "-provider-path" | "-engine" | "-config"
+            )
+        }),
+        "sed" => options
+            .iter()
+            .any(|s| s == "--file" || s.starts_with("--file=") || s.starts_with("-f")),
+        "awk" | "gawk" | "mawk" => args.iter().any(|s| {
+            let flat: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+            flat.contains("system(")
+                || flat.contains('|')
+                || s.starts_with("--load")
+                || s.starts_with("-l")
+                || s.starts_with("--file")
+                || s.starts_with("-f")
+                || s.starts_with("--include")
+                || s.starts_with("-i")
+                || s.starts_with("-W")
+        }),
+        _ => false,
+    };
+    if external {
+        return Some(unknown(format!(
+            "{exe} 的参数可能加载脚本、执行外部程序或改变运行方式。"
+        )));
     }
+    let mutation = match exe {
+        "dmesg" => {
+            short('C')
+                || short('c')
+                || short('D')
+                || short('E')
+                || short('n')
+                || [
+                    "--clear",
+                    "--read-clear",
+                    "--console-off",
+                    "--console-on",
+                    "--console-level",
+                ]
+                .iter()
+                .any(|v| flag(v))
+        }
+        "lastlog" => short('C') || short('S') || flag("--clear") || flag("--set"),
+        "sensors" => short('s') || flag("--set"),
+        "hostnamectl" => super::verb_and_rest(args, &["-H", "--host", "-M", "--machine"])
+            .is_some_and(|(verb, tail)| {
+                verb == "hostname" && tail.iter().any(|s| !s.starts_with('-'))
+            }),
+        "journalctl" => {
+            flag("--rotate")
+                || flag("--sync")
+                || flag("--flush")
+                || flag("--relinquish-var")
+                || flag("--setup-keys")
+                || flag("--smart-relinquish-var")
+                || flag("--update-catalog")
+        }
+        "sysctl" => flag("--load") || short('p') || short('w'),
+        "systemd-analyze" => {
+            matches!(
+                first_positional(args, &[]),
+                Some("log-level" | "log-target" | "service-watchdogs")
+            ) && args.iter().filter(|a| !a.starts_with('-')).count() > 1
+        }
+        _ => false,
+    };
+    if mutation {
+        return Some(write(format!("{exe} 这些选项会修改系统状态。")));
+    }
+
+    let output = match exe {
+        "tree" => short('o') || flag("--output"),
+        "fd" | "fdfind" => flag("--output"),
+        "base64" => short('o') || flag("--output"),
+        "ss" => short('D') || flag("--diag"),
+        "sort" => sort_output(options),
+        "sar" => short('o'),
+        "dmidecode" => flag("--dump-bin"),
+        "nvidia-smi" => options.iter().any(|a| a.starts_with("-f")) || flag("--filename"),
+        "openssl" => args.iter().any(|v| {
+            matches!(
+                v.as_str(),
+                "-out"
+                    | "-keylogfile"
+                    | "-sess_out"
+                    | "-msgfile"
+                    | "-writerand"
+                    | "-CAcreateserial"
+                    | "-CAserial"
+                    | "-keyout"
+                    | "-signkey"
+                    | "-extfile"
+            ) || v.starts_with("-out=")
+        }),
+        "xxd" => xxd_writes(args),
+        "yq" => short('i') || short('s') || flag("--inplace") || flag("--split-exp"),
+        "xmllint" => flag("--output"),
+        "redis-cli" => flag("--rdb") || flag("--functions-rdb") || flag("--pipe") || flag("--eval"),
+        "dpkg" => flag("--log"),
+        _ => false,
+    };
+    if output {
+        let protected = args.iter().any(|v| {
+            let path = v.split_once('=').map_or(v.as_str(), |(_, path)| path);
+            let path = if v.starts_with('-') {
+                path.find('/').map_or(path, |idx| &path[idx..])
+            } else {
+                path
+            };
+            path.starts_with('/') && critical_path(path)
+        });
+        return Some(if protected {
+            severe_write(format!("{exe} 的写入参数可能影响系统关键路径。"))
+        } else {
+            write(format!("{exe} 的参数可能生成文件或修改数据。"))
+        });
+    }
+    None
+}
+
+fn sort_output(options: &[String]) -> bool {
+    options.iter().any(|arg| {
+        if arg.starts_with("--output") {
+            return true;
+        }
+        let Some(flags) = arg.strip_prefix('-').filter(|v| !v.starts_with('-')) else {
+            return false;
+        };
+        // -k, -t, -S and -T consume the rest of a short-option cluster.
+        flags
+            .chars()
+            .take_while(|c| !"ktST".contains(*c))
+            .any(|c| c == 'o')
+    })
+}
+
+fn xxd_writes(mut args: &[String]) -> bool {
+    while let Some((opt, tail)) = args.split_first() {
+        args = match opt.as_str() {
+            "--" => tail,
+            "-l" | "-s" | "-c" | "-g" | "-o" | "-n" | "-cols" | "-len" | "-seek" | "-groupsize" => {
+                match tail {
+                    [value, more @ ..] if !value.starts_with('-') => more,
+                    _ => return true,
+                }
+            }
+            v if v.starts_with('-') && v != "-" => tail,
+            _ => return !tail.is_empty(),
+        };
+        if opt == "--" {
+            break;
+        }
+    }
+    args.len() > 1
+}
+
+pub(super) fn classify(executable: &str, args: &[String]) -> Option<CommandRisk> {
     match executable {
         // Pure text, filesystem, compression-read, checksum, process, and DNS/network diagnostics.
         "dig" | "nslookup" | "host" | "ping" | "ping6" | "traceroute" | "traceroute6"
-        | "tracepath" | "whois" | "arp" | "lsb_release" | "arch" | "locale" | "lsmod"
-        | "modinfo" | "lsattr" | "getfacl" | "tree" | "fd" | "zcat" | "gzcat" | "bzcat"
-        | "xzcat" | "lzcat" | "zgrep" | "zegrep" | "zfgrep" | "bzgrep" | "xzgrep" | "cksum"
-        | "b2sum" | "xxd" | "rev" | "fold" | "fmt" | "paste" | "join" | "expand" | "unexpand"
-        | "seq" | "cal" | "expr" | "bc" | "sar" | "pidstat" | "sensors" | "dmidecode"
-        | "sestatus" | "aa-status" | "getsebool" | "printenv" | "type" | "readelf" | "objdump"
-        | "nm" | "ldd" | "pkg-config" | "dpkg-query" | "apt-cache" | "lastb" | "ac" | "["
-        | "[[" => Some(CommandRisk::ReadOnly),
+        | "tracepath" | "whois" | "lsb_release" | "arch" | "locale" | "lsmod" | "modinfo"
+        | "lsattr" | "getfacl" | "tree" | "fd" | "zgrep" | "zegrep" | "zfgrep" | "bzgrep"
+        | "xzgrep" | "cksum" | "b2sum" | "xxd" | "rev" | "fold" | "fmt" | "paste" | "join"
+        | "expand" | "unexpand" | "seq" | "cal" | "expr" | "bc" | "sar" | "pidstat" | "sensors"
+        | "dmidecode" | "sestatus" | "aa-status" | "getsebool" | "printenv" | "type"
+        | "readelf" | "objdump" | "nm" | "ldd" | "pkg-config" | "dpkg-query" | "apt-cache"
+        | "lastb" | "ac" | "[" | "[[" => Some(CommandRisk::ReadOnly),
         "top"
             if args
                 .iter()
@@ -33,30 +217,14 @@ pub(super) fn classify(executable: &str, args: &[String]) -> Option<CommandRisk>
         {
             Some(CommandRisk::ReadOnly)
         }
-        "resolvectl" => {
-            let sub = first_positional(args, &[]).unwrap_or("status");
-            matches!(
-                sub,
-                "status"
-                    | "statistics"
-                    | "dns"
-                    | "domain"
-                    | "default-route"
-                    | "llmnr"
-                    | "mdns"
-                    | "dnssec"
-                    | "query"
-                    | "show-cache"
-            )
-            .then_some(CommandRisk::ReadOnly)
-        }
         "hostnamectl" | "localectl" => {
             let sub = first_positional(args, &[]).unwrap_or("status");
             matches!(sub, "status" | "hostname" | "list-locales" | "list-keymaps")
                 .then_some(CommandRisk::ReadOnly)
         }
         "loginctl" => {
-            let sub = first_positional(args, &[]).unwrap_or("list-sessions");
+            let sub =
+                first_positional(args, flags_with_value(executable)).unwrap_or("list-sessions");
             matches!(
                 sub,
                 "list-sessions"
@@ -69,69 +237,6 @@ pub(super) fn classify(executable: &str, args: &[String]) -> Option<CommandRisk>
                     | "seat-status"
             )
             .then_some(CommandRisk::ReadOnly)
-        }
-        "ifconfig" => {
-            let mutating = args.iter().any(|a| {
-                matches!(
-                    a.as_str(),
-                    "up" | "down"
-                        | "add"
-                        | "del"
-                        | "netmask"
-                        | "broadcast"
-                        | "mtu"
-                        | "hw"
-                        | "promisc"
-                        | "-promisc"
-                        | "metric"
-                ) || a.contains('.')
-                    || a.contains(':')
-            });
-            (!mutating && args.len() <= 2).then_some(CommandRisk::ReadOnly)
-        }
-        "route" => {
-            let mutating = args
-                .iter()
-                .any(|a| matches!(a.as_str(), "add" | "del" | "delete" | "flush" | "change"));
-            (!mutating).then_some(CommandRisk::ReadOnly)
-        }
-        "ethtool" => {
-            let mutating = args.iter().any(|a| {
-                matches!(
-                    a.as_str(),
-                    "-s" | "-K"
-                        | "-G"
-                        | "-C"
-                        | "-A"
-                        | "-L"
-                        | "-N"
-                        | "-U"
-                        | "-X"
-                        | "-W"
-                        | "-r"
-                        | "-p"
-                        | "--change"
-                        | "--offload"
-                        | "--reset"
-                )
-            });
-            (!mutating).then_some(CommandRisk::ReadOnly)
-        }
-        "nmcli" => {
-            let sub = first_positional(args, &["-t", "-f", "-m", "-c"]).unwrap_or("");
-            let second = args
-                .iter()
-                .filter(|a| !a.starts_with('-'))
-                .nth(1)
-                .map(String::as_str);
-            let safe = matches!(sub, "general" | "g" | "networking" | "n" | "radio" | "r")
-                && matches!(
-                    second,
-                    None | Some("status" | "hostname" | "permissions" | "all")
-                )
-                || (matches!(sub, "device" | "d" | "dev" | "connection" | "c" | "con")
-                    && matches!(second, None | Some("status" | "show" | "llp")));
-            safe.then_some(CommandRisk::ReadOnly)
         }
         "nvidia-smi" => {
             let mutating = args.iter().any(|a| {
@@ -283,7 +388,7 @@ pub(super) fn classify(executable: &str, args: &[String]) -> Option<CommandRisk>
             .then_some(CommandRisk::ReadOnly)
         }
         "pm2" => {
-            let sub = first_positional(args, &[]).unwrap_or("");
+            let sub = first_positional(args, flags_with_value(executable)).unwrap_or("");
             let safe = matches!(
                 sub,
                 "list"
@@ -303,7 +408,7 @@ pub(super) fn classify(executable: &str, args: &[String]) -> Option<CommandRisk>
             safe.then_some(CommandRisk::ReadOnly)
         }
         "supervisorctl" => {
-            let sub = first_positional(args, &["-c", "--configuration"]).unwrap_or("");
+            let sub = first_positional(args, flags_with_value(executable)).unwrap_or("");
             matches!(sub, "status" | "pid" | "avail" | "version" | "tail")
                 .then_some(CommandRisk::ReadOnly)
         }
@@ -338,14 +443,9 @@ pub(super) fn classify(executable: &str, args: &[String]) -> Option<CommandRisk>
             .then_some(CommandRisk::ReadOnly)
         }
         "redis-cli" => {
-            let sub = first_positional(
-                args,
-                &[
-                    "-h", "-p", "-n", "-a", "--user", "--pass", "-u", "-s", "--cacert",
-                ],
-            )
-            .unwrap_or("")
-            .to_ascii_lowercase();
+            let sub = first_positional(args, flags_with_value(executable))
+                .unwrap_or("")
+                .to_ascii_lowercase();
             matches!(
                 sub.as_str(),
                 "ping"
@@ -371,15 +471,47 @@ pub(super) fn classify(executable: &str, args: &[String]) -> Option<CommandRisk>
             )
             .then_some(CommandRisk::ReadOnly)
         }
-        "ssh-keygen" => {
-            let inspect = args
-                .iter()
-                .any(|a| matches!(a.as_str(), "-l" | "-F" | "-y"));
-            let mutate = args
-                .iter()
-                .any(|a| matches!(a.as_str(), "-t" | "-R" | "-p" | "-N" | "-f") && !inspect);
-            (inspect && !mutate).then_some(CommandRisk::ReadOnly)
-        }
+        "namei" => args
+            .iter()
+            .all(|v| {
+                !v.starts_with('-')
+                    || matches!(
+                        v.as_str(),
+                        "--help"
+                            | "--version"
+                            | "--long"
+                            | "--owners"
+                            | "--modes"
+                            | "--mountpoints"
+                            | "--nosymlinks"
+                            | "--"
+                    )
+                    || v[1..].chars().all(|c| "lomnxvZ".contains(c))
+            })
+            .then_some(CommandRisk::ReadOnly),
+        "systemd-detect-virt" => args
+            .iter()
+            .all(|v| {
+                matches!(
+                    v.as_str(),
+                    "--quiet"
+                        | "-q"
+                        | "--vm"
+                        | "-v"
+                        | "--container"
+                        | "-c"
+                        | "--chroot"
+                        | "-r"
+                        | "--private-users"
+                        | "--cvm"
+                        | "--list"
+                        | "--list-cvm"
+                        | "--version"
+                        | "--help"
+                )
+            })
+            .then_some(CommandRisk::ReadOnly),
+        "ssh-keygen" => key_inspection(args).then_some(CommandRisk::ReadOnly),
         "awk" | "gawk" | "mawk" => is_readonly_awk(args).then_some(CommandRisk::ReadOnly),
         "sed" => is_readonly_sed(args).then_some(CommandRisk::ReadOnly),
         "yq" | "xmllint" => {
@@ -396,12 +528,174 @@ pub(super) fn classify(executable: &str, args: &[String]) -> Option<CommandRisk>
     }
 }
 
-fn is_version_only(executable: &str, args: &[String]) -> bool {
+// -f selects input for -l/-F, but is a write destination in generation mode.
+fn key_inspection(mut args: &[String]) -> bool {
+    let mut query = false;
+    let mut file = false;
+    while let Some((arg, tail)) = args.split_first() {
+        args = tail;
+        match arg.as_str() {
+            "-E" => {
+                let Some((algo, rest)) = args.split_first() else {
+                    return false;
+                };
+                if !matches!(algo.to_ascii_lowercase().as_str(), "sha256" | "md5") {
+                    return false;
+                }
+                args = rest;
+            }
+            "-F" => {
+                let Some((host, rest)) = args.split_first() else {
+                    return false;
+                };
+                if host.starts_with('-') {
+                    return false;
+                }
+                args = rest;
+                query = true;
+            }
+            option if option.starts_with('-') => {
+                let mut flags = option[1..].chars().peekable();
+                while let Some(c) = flags.next() {
+                    match c {
+                        'l' | 'L' => query = true,
+                        'v' | 'q' => (),
+                        'f' if !file && flags.peek().is_none() => {
+                            let Some((path, rest)) = args.split_first() else {
+                                return false;
+                            };
+                            if path.is_empty() || path.starts_with('-') && path != "-" {
+                                return false;
+                            }
+                            args = rest;
+                            file = true;
+                        }
+                        _ => return false,
+                    }
+                }
+            }
+            _ => return false,
+        }
+    }
+    query
+}
+
+// With no verb systemctl defaults to list-units. Consume only documented
+// listing options, so --type's operand cannot be mistaken for the verb.
+pub(super) fn systemctl_listing(mut args: &[String]) -> bool {
+    while let Some((arg, tail)) = args.split_first() {
+        args = tail;
+        match arg.as_str() {
+            "--failed" | "--all" | "-a" | "--no-pager" | "--no-legend" | "--plain" | "--full"
+            | "-l" | "--version" | "--help" | "--user" | "--system" | "--quiet" | "-q" => (),
+            "--type" | "-t" | "--state" | "--property" | "-p" | "--output" | "-o" | "--lines"
+            | "-n" => {
+                let Some((value, rest)) = args.split_first() else {
+                    return false;
+                };
+                if value.starts_with('-') || value.is_empty() {
+                    return false;
+                }
+                args = rest;
+            }
+            flag if [
+                "--type=",
+                "--state=",
+                "--property=",
+                "--output=",
+                "--lines=",
+            ]
+            .iter()
+            .any(|prefix| flag.strip_prefix(prefix).is_some_and(|v| !v.is_empty())) =>
+            {
+                ()
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+pub(super) fn is_version_only(executable: &str, args: &[String]) -> bool {
+    let [flag] = args else { return false };
+    // Bare "version" can be a script or filename (e.g. node version).
+    match flag.as_str() {
+        "version" => {
+            return matches!(
+                executable,
+                "git"
+                    | "go"
+                    | "docker"
+                    | "docker-compose"
+                    | "podman"
+                    | "podman-compose"
+                    | "kubectl"
+                    | "helm"
+                    | "openssl"
+                    | "caddy"
+                    | "terraform"
+            )
+        }
+        "-version" => return matches!(executable, "java" | "javac" | "terraform"),
+        "-v" => {
+            return matches!(
+                executable,
+                "node"
+                    | "nodejs"
+                    | "npm"
+                    | "pnpm"
+                    | "npx"
+                    | "corepack"
+                    | "yarn"
+                    | "bun"
+                    | "ruby"
+                    | "php"
+                    | "perl"
+                    | "git"
+                    | "docker"
+                    | "docker-compose"
+                    | "podman"
+                    | "podman-compose"
+                    | "nginx"
+                    | "pm2"
+                    | "redis-cli"
+                    | "sqlite3"
+            )
+        }
+        "-V" => {
+            return matches!(
+                executable,
+                "python"
+                    | "python3"
+                    | "rustc"
+                    | "cargo"
+                    | "nginx"
+                    | "mysql"
+                    | "psql"
+                    | "curl"
+                    | "wget"
+                    | "ssh"
+                    | "rsync"
+                    | "pip"
+                    | "pip3"
+                    | "uv"
+                    | "composer"
+            )
+        }
+        "--version" => (),
+        _ => return false,
+    }
+
     matches!(
         executable,
         "python"
             | "python3"
             | "node"
+            | "nodejs"
+            | "npx"
+            | "corepack"
+            | "docker-compose"
+            | "podman-compose"
             | "npm"
             | "pnpm"
             | "yarn"
@@ -441,9 +735,6 @@ fn is_version_only(executable: &str, args: &[String]) -> bool {
             | "uv"
             | "terraform"
             | "ansible"
-    ) && matches!(
-        args,
-        [flag] if matches!(flag.as_str(), "-v" | "-V" | "--version" | "-version" | "version")
     )
 }
 
@@ -504,11 +795,16 @@ fn is_readonly_sed(args: &[String]) -> bool {
     }
     !scripts.is_empty()
         && scripts.iter().all(|s| {
-            !s.contains('w')
-                && !s.contains('W')
-                && !s.contains('e')
-                && !s.contains('r')
-                && !s.contains('R')
+            // A plain /pattern/p address contains no sed program after the
+            // regex. Do not treat the letters in "error" as commands.
+            s.strip_prefix('/')
+                .and_then(|r| r.strip_suffix("/p"))
+                .is_some_and(|pat| !pat.contains(['/', '\\', '\n', '\r', ';']))
+                || !s.contains('w')
+                    && !s.contains('W')
+                    && !s.contains('e')
+                    && !s.contains('r')
+                    && !s.contains('R')
                 || s.strip_suffix('p').is_some_and(|range| {
                     range
                         .bytes()

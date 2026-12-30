@@ -24,7 +24,12 @@ pub(super) struct Receipt {
     pub title: String,
 }
 impl Change {
-    pub fn save(mut self, store: &Store, path: &Path) -> Result<Receipt> {
+    pub fn save(
+        mut self,
+        store: &Store,
+        path: &Path,
+        authorized: Option<(crate::job_store::Authority, i64)>,
+    ) -> Result<Receipt> {
         let mut conn = store.open()?;
         if self.submit {
             drop(crate::job_store::db(path)?);
@@ -71,7 +76,20 @@ impl Change {
         }
         let now = Store::now();
         let job = if self.submit {
-            let job = self.plan.job(now / 1000)?;
+            let mut job = self.plan.job(now / 1000)?;
+            let (approval, approved_at) = authorized.context("缺少已核对的执行目标")?;
+            approval.validate(&self.plan.job(approved_at)?, &approval.identity)?;
+            ensure!(
+                job.publication.is_none() || approval.session == Some(self.session),
+                "发布授权对话不匹配"
+            );
+            // The immutable draft was checked in this transaction. Relative
+            // times become absolute at commit, and bind that exact timestamp.
+            job.authority = Some(crate::job_store::Authority::bind(
+                &job,
+                approval.identity,
+                approval.session,
+            )?);
             tx.execute(
                 "INSERT INTO scheduler.jobs(id,data,claimed) VALUES(?,?,0)",
                 params![id, serde_json::to_string(&job)?],
@@ -143,7 +161,21 @@ mod tests {
                 plan: p.clone(),
                 submit,
             }
-            .save(&store, &db)
+            .save(
+                &store,
+                &db,
+                submit.then(|| {
+                    (
+                        crate::job_store::Authority::bind(
+                            &p.job(1000).unwrap(),
+                            "test".into(),
+                            None,
+                        )
+                        .unwrap(),
+                        1000,
+                    )
+                }),
+            )
         };
         send(s, None, false).unwrap();
         assert!(job_store::list(&db).unwrap().is_empty());

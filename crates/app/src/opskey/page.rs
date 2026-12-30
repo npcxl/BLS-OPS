@@ -68,7 +68,7 @@ impl DesktopApp {
         let state = &self.workspace.native.opskey;
         let keys = &self.config.ui.opskeys;
         let mut ui=div().flex().flex_col().gap(px(12.)).text_size(p.text(13.)).w_full()
-            .child(div().flex().items_center().gap(px(8.)).child(Icon::Lock.tinted(17.,p.accent))
+            .child(div().flex().items_center().gap(px(8.)).child(Icon::Lock.tinted(16.,p.accent))
                 .child(l.pick("仅保存在本机系统凭据库","Stored in the local OS credential vault")))
             .child(note(&p,l.pick("模型只能使用已授权的连接，不能读取凭据。发送时会识别常见密码、令牌和私钥。无标签的密码请在这里添加。","Models can use authorized connections without reading secrets. Common labeled credentials are detected on send. Add unlabeled passwords here.")))
             .child(div().flex().items_center().gap(px(10.))

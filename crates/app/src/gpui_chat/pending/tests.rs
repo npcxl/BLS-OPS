@@ -1,6 +1,7 @@
 use super::*;
 fn queued(after: MessageId, text: &str) -> Pending {
     let scope = Scope {
+        targets: vec![],
         cluster: None,
         server: None,
         database: None,
@@ -210,4 +211,73 @@ fn ordinary_text_appends_by_default_and_queue_is_an_opt_out() {
     assert!(should_append(true, true, false, false));
     assert!(!should_append(false, true, true, false));
     assert!(!should_append(false, true, false, true));
+}
+
+#[test]
+fn a_response_alone_does_not_release_the_next_queued_request() {
+    let mut step = AgentToolStep {
+        context: None,
+        step_id: rust_ops_common::ids::ToolCallId::new(),
+        content_offset: 0,
+        elapsed_ms: None,
+        status: AgentToolStatus::Succeeded,
+        tool: "run_command".into(),
+        summary: "run".into(),
+        output: String::new(),
+    };
+    assert!(!pauses_queue(&[]));
+    assert!(!pauses_queue(std::slice::from_ref(&step)));
+    for state in [
+        AgentToolStatus::Failed,
+        AgentToolStatus::Blocked,
+        AgentToolStatus::Unapproved,
+        AgentToolStatus::Running,
+    ] {
+        step.status = state;
+        assert!(pauses_queue(std::slice::from_ref(&step)));
+    }
+    step.tool = rust_ops_agent::plan::NAME.into();
+    step.status = AgentToolStatus::Succeeded;
+    step.output = r#"{"phases":[{"title":"Review","status":"pending"}]}"#.into();
+    assert!(pauses_queue(&[step]));
+}
+
+#[test]
+fn unrecorded_request_keeps_the_draft_and_is_never_replayed() {
+    let id = MessageId::new();
+    let original = queued(id, "  第一行\n第二行  ");
+    let item = Pending::unsaved(id, original.scope, original.draft, Some(Default::default()));
+    let mut q = VecDeque::from([item, queued(id, "later")]);
+    release(&mut q, id, Some(Pause::Failed));
+    release(&mut q, id, None);
+    assert_eq!(q[0].draft.text(), "  第一行\n第二行  ");
+    assert!(q[0].files.is_some() && q[0].needs_review());
+    assert!(q[1].needs_review());
+    q[0].files = None;
+    assert!(!q[0].can_append() && !q[0].requeue_supplement());
+}
+
+impl DesktopApp {
+    pub(crate) fn check_failed_write(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let session = self.chat.current_session.unwrap();
+        anyhow::ensure!(self.chat.current_active().is_none());
+        anyhow::ensure!(self.chat.messages.is_empty() && self.render_messages.borrow().is_empty());
+        let item = &self.workspace.pending[&session][0];
+        anyhow::ensure!(item.state == State::Paused(Pause::NotSaved));
+        let id = item.id;
+        anyhow::ensure!(self.composer.read(cx).text() == "next draft");
+        self.queue_action(session, id, Action::Restore, w, cx);
+        anyhow::ensure!(self.composer.read(cx).text() == "next draft");
+        self.composer.update(cx, |i, cx| i.clear(w, cx));
+        self.workspace.has_draft = false;
+        self.queue_action(session, id, Action::Restore, w, cx);
+        anyhow::ensure!(self.composer.read(cx).text() == "first draft");
+        anyhow::ensure!(self.workspace.attachments.contains_key(&session));
+        anyhow::ensure!(self.workspace.pending[&session].is_empty());
+        Ok(())
+    }
 }

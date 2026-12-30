@@ -4,6 +4,7 @@ mod editing;
 pub mod icons;
 pub mod markdown;
 pub mod markdown_gpui;
+pub mod motion;
 pub mod syntax;
 pub mod text_area;
 pub mod text_input;

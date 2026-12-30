@@ -414,14 +414,14 @@ impl DesktopApp {
             .gap(px(6.))
             .p(px(8.))
             .bg(p.surface2)
-            .rounded_md()
-            .child(Icon::Search.tinted(15., p.fg_subtle))
+            .rounded(px(6.))
+            .child(Icon::Search.tinted(14., p.fg_subtle))
             .child(div().min_w(px(0.)).flex_1().child(logs.input.clone()))
             .when(!query.is_empty(), |el| {
                 el.child(
                     icon_button(&p)
                         .id("logs-clear")
-                        .motion_icon(Icon::Close, 13., p.icon())
+                        .motion_icon(Icon::Close, 14., p.icon())
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.workspace.logs.clear_filter(cx)
                         })),

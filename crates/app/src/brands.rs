@@ -1,29 +1,42 @@
 //! Reuse the WebView client's checked-in artwork. Never fetch or render
 //! provider-supplied SVGs from an untrusted model catalogue.
 use gpui::{div, prelude::*, px, Div, Image, ImageFormat};
-use rust_ops_ui::icons::Icon;
+use rust_ops_ui::{icons::Icon, theme::OpsPalette};
 use std::sync::{Arc, OnceLock};
 
 macro_rules! asset {
-    ($path:expr) => {{
+    ($path:expr) => {
+        asset!($path, "#171719")
+    };
+    ($path:expr, $ink:expr) => {{
         static IMAGE: OnceLock<Arc<Image>> = OnceLock::new();
         IMAGE
             .get_or_init(|| {
                 let svg = include_str!($path)
                     .replace("width=\"1em\"", "width=\"72\"")
                     .replace("height=\"1em\"", "height=\"72\"")
-                    .replace("currentColor", "#171719");
+                    .replace("currentColor", $ink);
                 Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
             })
             .clone()
     }};
 }
 macro_rules! logo {
-    ($name:literal) => {
-        asset!(concat!("../../../src/assets/ai-logos/", $name, ".svg"))
+    ($name:literal, $dark:expr) => {
+        if $dark {
+            asset!(
+                concat!("../../../src/assets/ai-logos/", $name, ".svg"),
+                "#f1f5f9"
+            )
+        } else {
+            asset!(
+                concat!("../../../src/assets/ai-logos/", $name, ".svg"),
+                "#171719"
+            )
+        }
     };
 }
-fn resolve(base: &str, model: &str) -> Option<Arc<Image>> {
+fn resolve(base: &str, model: &str, dark: bool) -> Option<Arc<Image>> {
     let m = model
         .rsplit('/')
         .next()
@@ -32,7 +45,7 @@ fn resolve(base: &str, model: &str) -> Option<Arc<Image>> {
     let url = base.to_ascii_lowercase();
     macro_rules! choose {
         ($($name:literal => [$($key:literal),+]),+ $(,)?)=>{
-            $(if false $(||m.starts_with($key))+ {return Some(logo!($name))})+
+            $(if false $(||m.starts_with($key))+ {return Some(logo!($name, dark))})+
         }
     }
     choose! {
@@ -46,7 +59,7 @@ fn resolve(base: &str, model: &str) -> Option<Arc<Image>> {
     }
     macro_rules! provider{
         ($($name:literal => [$($key:literal),+]),+ $(,)?)=>{
-            $(if false $(||url.contains($key))+ {return Some(logo!($name))})+
+            $(if false $(||url.contains($key))+ {return Some(logo!($name, dark))})+
         }
     }
     provider! {
@@ -62,23 +75,23 @@ fn resolve(base: &str, model: &str) -> Option<Arc<Image>> {
     None
 }
 
-pub(crate) fn ai(url: &str, model: &str, size: f32) -> Div {
-    let icon = resolve(url, model);
+pub(crate) fn ai(p: &OpsPalette, url: &str, model: &str, size: f32) -> Div {
+    let icon = resolve(url, model, p.dark);
     div()
         .size(px(size))
         .flex_none()
-        .rounded(px(size * 0.28))
-        .bg(gpui::rgb(0xffffff))
+        .rounded(px((size * 0.25).round()))
+        .bg(if p.dark { p.surface2 } else { p.surface1 })
         .border_1()
-        .border_color(gpui::rgba(0x16192214))
+        .border_color(p.hairline)
         .flex()
         .justify_center()
         .items_center()
         .when(icon.is_none(), |d| {
-            d.child(Icon::Model.tinted(size * 0.65, gpui::rgb(0x526079)))
+            d.child(Icon::Model.tinted((size * 0.6).round(), p.fg_muted))
         })
         .when_some(icon, |d, i| {
-            d.child(gpui::img(i).size(px((size * 0.73).round())))
+            d.child(gpui::img(i).size(px((size * 0.72).round())))
         })
 }
 
@@ -104,10 +117,12 @@ pub(crate) fn database(engine: &str, dark: bool) -> gpui::AnyElement {
 
 #[test]
 fn model_family_and_provider_are_distinct() {
-    assert!(resolve("", "vendor/deepseek-chat").is_some());
-    assert!(resolve("https://openrouter.ai/api/v1", "").is_some());
-    assert!(resolve("", "gpt-6.2-sol").is_some());
-    assert!(resolve("", "custom").is_none());
+    for dark in [false, true] {
+        assert!(resolve("", "vendor/deepseek-chat", dark).is_some());
+        assert!(resolve("https://openrouter.ai/api/v1", "", dark).is_some());
+        assert!(resolve("", "gpt-6.2-sol", dark).is_some());
+        assert!(resolve("", "custom", dark).is_none());
+    }
 }
 
 // Same display convention as Work's model-display.ts. The result is never an API ID.

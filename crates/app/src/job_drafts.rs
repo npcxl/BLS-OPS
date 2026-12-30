@@ -98,6 +98,7 @@ impl DesktopApp {
         true
     }
     pub(super) fn review_publication(&mut self, mut job: Job, cx: &mut Context<Self>) {
+        let identity = self.access_identity(job.server);
         let readonly = self.access_for(Some(job.server)) == PermissionMode::ReadOnly;
         let jobs = &mut self.workspace.native.jobs;
         if readonly {
@@ -114,6 +115,12 @@ impl DesktopApp {
             cx.notify();
             return;
         }
+        if jobs
+            .reviewed(cx)
+            .is_some_and(|plan| plan.reviewed_identity != identity)
+        {
+            jobs.review = None;
+        }
         if let Some(plan) = jobs.reviewed(cx).cloned() {
             job.publication = Some(plan);
             job.prompt.clear();
@@ -126,7 +133,15 @@ impl DesktopApp {
         let src = jobs.src.read(cx).text().trim().to_owned();
         let dst = jobs.dst.read(cx).text().trim().to_owned();
         let server = job.server;
-        let ssh = self.server_service.clone();
+        let (ssh, identity) = match self.publication_preview(server, &dst, false, false) {
+            Ok(bound) => bound,
+            Err(e) => {
+                self.workspace.native.jobs.error = Some(e.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        let jobs = &mut self.workspace.native.jobs;
         let task = rt.spawn(async move {
             tokio::time::timeout(
                 Duration::from_secs(30),
@@ -143,7 +158,10 @@ impl DesktopApp {
                 jobs.preparing = false;
                 if jobs.editing.is_some() && jobs.publish && jobs.target == Some(server) {
                     match result {
-                        Ok(plan) => jobs.review = Some((server, plan)),
+                        Ok(mut plan) => {
+                            plan.reviewed_identity = Some(identity);
+                            jobs.review = Some((server, plan));
+                        }
                         Err(e) => jobs.error = Some(e.to_string()),
                     }
                 }

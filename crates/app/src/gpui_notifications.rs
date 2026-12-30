@@ -271,7 +271,17 @@ impl DesktopApp {
                         NoticeLevel::Warning,
                         l.pick("任务等待你的答复", "A task needs your input").into(),
                     ),
-                    TaskOutcome::Succeeded => (NoticeLevel::Success, title),
+                    TaskOutcome::Succeeded => match target {
+                        Destination::Review(_, _, finish) => (
+                            if finish == crate::gpui_chat::progress::Finish::MixedChecks {
+                                NoticeLevel::Info
+                            } else {
+                                NoticeLevel::Warning
+                            },
+                            format!("{title} · {}", finish.label(l)),
+                        ),
+                        _ => (NoticeLevel::Success, title),
+                    },
                     TaskOutcome::Failed { message } => (
                         NoticeLevel::Error,
                         format!("{title} · {}", redact_str(message)),
@@ -363,17 +373,22 @@ impl DesktopApp {
 
     fn copy_notice(&self, id: impl Into<gpui::ElementId>, message: &str) -> AnyElement {
         let p = self.palette();
-        let copy = self.lang().pick("复制完整通知", "Copy full notification");
-        let value = message.to_owned();
-        icon_button(&p)
-            .id(id.into())
-            .motion_icon(Icon::Copy, 14., p.icon())
+        let l = self.lang();
+        let copy = l.pick("复制完整通知", "Copy full notification");
+        let copied = l.pick("已复制", "Copied");
+        div()
+            .id(gpui::ElementId::NamedChild(id.into().into(), "wrap".into()))
             .aria_label(copy)
             .tooltip(crate::gpui_chrome::hint(&p, copy))
-            .on_click(move |_: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(value.clone()));
-            })
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(rust_ops_ui::motion::CopyActionButton::icon_only(
+                gpui::SharedString::from(format!("notice-copy-{}", message.len())),
+                message.to_owned(),
+                copied,
+                14.,
+                &p,
+                self.config.ui.interface_motion,
+            ))
             .into_any_element()
     }
 
@@ -424,110 +439,120 @@ impl DesktopApp {
             .filter(|b| f32::from(b.origin.x) > 280.)
             .map_or(16., |b| (width - f32::from(b.origin.x)).max(0.) + 16.);
         let close = l.pick("关闭通知", "Dismiss notification");
+        let motion = self.motion_enabled(cx);
+        let banner_card = div()
+            .id("notice-banner")
+            .w(px((width - right - 16.).clamp(0., 386.)))
+            .occlude()
+            .px(px(14.))
+            .pt(px(9.))
+            .pb(px(13.))
+            .rounded(px(11.))
+            .shadow_lg()
+            .border_1()
+            .border_color(p.line)
+            .bg(p.surface1)
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .on_hover(cx.listener(|a, over: &bool, _, cx| {
+                a.workspace.notices.hovering = *over;
+                a.dismiss_after(4, cx);
+            }))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .child(Icon::Bell.tinted(16., color))
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color)
+                            .child(label(*level, l)),
+                    )
+                    .child(self.copy_notice("copy-banner", message))
+                    .child(
+                        icon_button(&p)
+                            .id("dismiss-notice")
+                            .motion_icon(Icon::Close, 14., p.icon())
+                            .aria_label(close)
+                            .tooltip(crate::gpui_chrome::hint(&p, close))
+                            .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                                let state = &mut a.workspace.notices;
+                                state.banner = None;
+                                state.timer = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .id(("notice-details", state.serial))
+                    .w_full()
+                    .pl(px(23.))
+                    .max_h(px((height * 0.4).clamp(100., 320.)))
+                    .overflow_y_scroll()
+                    .whitespace_normal()
+                    .text_size(p.text(13.))
+                    .line_height(p.text(21.))
+                    .text_color(p.fg)
+                    .child(body)
+                    .when(!state.expanded && (long || !self.settings_open), |view| {
+                        view.cursor_pointer().on_click(cx.listener(
+                            move |a, event: &ClickEvent, w, cx| {
+                                if long {
+                                    a.workspace.notices.expanded = true;
+                                    a.dismiss_after(5, cx);
+                                    cx.notify();
+                                } else {
+                                    if target == Destination::Inbox {
+                                        a.open_notice_menu(event.position(), cx)
+                                    } else {
+                                        a.open_notice_target(target, w, cx)
+                                    }
+                                }
+                            },
+                        ))
+                    }),
+            )
+            .when(long, |b| {
+                b.child(
+                    div().flex().pl(px(23.)).pt(px(4.)).child(
+                        div()
+                            .id("toggle-notice")
+                            .cursor_pointer()
+                            .text_size(p.text(12.))
+                            .text_color(p.ai)
+                            .child(if state.expanded {
+                                l.pick("收起", "Show less")
+                            } else {
+                                l.pick("展开全文", "Show more")
+                            })
+                            .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                                let n = &mut a.workspace.notices;
+                                n.expanded = !n.expanded;
+                                a.dismiss_after(5, cx);
+                                cx.notify();
+                            })),
+                    ),
+                )
+            });
         Some(
             div()
-                .id("notice-banner")
                 .absolute()
                 .top(px(top))
                 .right(px(right))
-                .w(px((width - right - 16.).clamp(0., 386.)))
-                .occlude()
-                .px(px(14.))
-                .pt(px(9.))
-                .pb(px(13.))
-                .rounded(px(11.))
-                .shadow_lg()
-                .border_1()
-                .border_color(p.line)
-                .bg(p.surface1)
-                .flex()
-                .flex_col()
-                .gap(px(3.))
-                .on_hover(cx.listener(|a, over: &bool, _, cx| {
-                    a.workspace.notices.hovering = *over;
-                    a.dismiss_after(4, cx);
-                }))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .gap(px(7.))
-                        .child(Icon::Bell.tinted(16., color))
-                        .child(
-                            div()
-                                .flex_1()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(color)
-                                .child(label(*level, l)),
-                        )
-                        .child(self.copy_notice("copy-banner", message))
-                        .child(
-                            icon_button(&p)
-                                .id("dismiss-notice")
-                                .motion_icon(Icon::Close, 15., p.icon())
-                                .aria_label(close)
-                                .tooltip(crate::gpui_chrome::hint(&p, close))
-                                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
-                                    let state = &mut a.workspace.notices;
-                                    state.banner = None;
-                                    state.timer = None;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .id(("notice-details", state.serial))
-                        .w_full()
-                        .pl(px(23.))
-                        .max_h(px((height * 0.4).clamp(100., 320.)))
-                        .overflow_y_scroll()
-                        .whitespace_normal()
-                        .text_size(p.text(13.))
-                        .line_height(p.text(21.))
-                        .text_color(p.fg)
-                        .child(body)
-                        .when(!state.expanded && (long || !self.settings_open), |view| {
-                            view.cursor_pointer().on_click(cx.listener(
-                                move |a, event: &ClickEvent, w, cx| {
-                                    if long {
-                                        a.workspace.notices.expanded = true;
-                                        a.dismiss_after(5, cx);
-                                        cx.notify();
-                                    } else {
-                                        if target == Destination::Inbox {
-                                            a.open_notice_menu(event.position(), cx)
-                                        } else {
-                                            a.open_notice_target(target, w, cx)
-                                        }
-                                    }
-                                },
-                            ))
-                        }),
-                )
-                .when(long, |b| {
-                    b.child(
-                        div().flex().pl(px(23.)).pt(px(4.)).child(
-                            div()
-                                .id("toggle-notice")
-                                .cursor_pointer()
-                                .text_size(p.text(12.))
-                                .text_color(p.ai)
-                                .child(if state.expanded {
-                                    l.pick("收起", "Show less")
-                                } else {
-                                    l.pick("展开全文", "Show more")
-                                })
-                                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
-                                    let n = &mut a.workspace.notices;
-                                    n.expanded = !n.expanded;
-                                    a.dismiss_after(5, cx);
-                                    cx.notify();
-                                })),
-                        ),
-                    )
-                })
+                .child(rust_ops_ui::motion::enter_slide(
+                    ("notice-banner-enter", state.serial),
+                    0.,
+                    -10.,
+                    rust_ops_ui::motion::NORMAL,
+                    motion,
+                    div().child(banner_card),
+                ))
                 .into_any_element(),
         )
     }
@@ -686,7 +711,7 @@ impl DesktopApp {
                     .child(
                         button(&p, ButtonKind::Secondary)
                             .id("test-sound")
-                            .child(Icon::Bell.tinted(15., p.fg_muted))
+                            .child(Icon::Bell.tinted(14., p.fg_muted))
                             .child(if cfg!(windows) { l.pick("预览桌面通知", "Preview desktop alert") } else { l.pick("试听提示音", "Test sound") })
                             .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
                                 a.desktop_alert(NoticeLevel::Success, true, Destination::Inbox, cx)

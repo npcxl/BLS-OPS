@@ -138,7 +138,7 @@ pub fn run() -> anyhow::Result<()> {
         .last_chat
         .and_then(|id| store.workspace_for_session(id).ok().flatten())
         .unwrap_or(workspace);
-    let mut chat = ChatState::load(&store, workspace.id);
+    let mut chat = ChatState::load_preferred(&store, workspace.id, config.ui.last_chat);
     chat.workspace_name = workspace.name.clone();
     let servers = store.list_servers().unwrap_or_else(|error| {
         log::warn!("读取服务器列表失败: {error}");
@@ -158,14 +158,6 @@ pub fn run() -> anyhow::Result<()> {
         servers.len(),
         providers.len()
     );
-
-    if let Some(id) = config
-        .ui
-        .last_chat
-        .filter(|id| Some(*id) != chat.current_session && chat.sessions.iter().any(|s| s.id == *id))
-    {
-        chat.select_session(&store, id);
-    }
 
     let events = EventBus::new();
     // Subscribe before any task can start so no event is missed.

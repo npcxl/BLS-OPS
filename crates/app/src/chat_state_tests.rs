@@ -75,6 +75,7 @@ fn chat_events_stream_and_finalize_message() {
         session_id,
         message_id,
         outcome: ChatOutcome::Completed {
+            persisted: false,
             content: "world!".to_owned(),
             model: "m".to_owned(),
         },
@@ -200,6 +201,7 @@ fn sessions_stream_independently_and_preserve_text_across_switches() {
         session_id: second_session,
         message_id: second_message,
         outcome: ChatOutcome::Completed {
+            persisted: false,
             content: "会话二完整回复".to_owned(),
             model: "m2".to_owned(),
         },
@@ -222,13 +224,14 @@ fn lost_completion_event_after_resync_does_not_spin_forever() {
         as_of_seq: 10,
         active: Vec::new(),
     };
-    let retired = chat.reconcile_with_snapshot(&snapshot, &store);
+    let retired = chat.missing_receipts(&snapshot);
+    assert!(chat.reconcile_receipt(&retired[0], load_receipt(&store, &retired[0])));
     assert_eq!(retired.len(), 1);
     assert_eq!(
         (retired[0].session_id, retired[0].message_id),
         (session_id, message_id)
     );
-    assert!(chat.reconcile_with_snapshot(&snapshot, &store).is_empty());
+    assert!(chat.missing_receipts(&snapshot).is_empty());
     assert!(!chat.any_active());
     let message = chat.messages.last().expect("message");
     assert!(!message.streaming);
@@ -252,7 +255,8 @@ fn lost_completion_event_after_resync_does_not_spin_forever() {
         as_of_seq: 20,
         active: Vec::new(),
     };
-    let retired = chat.reconcile_with_snapshot(&snapshot, &store);
+    let retired = chat.missing_receipts(&snapshot);
+    assert!(chat.reconcile_receipt(&retired[0], load_receipt(&store, &retired[0])));
     assert_eq!(retired.len(), 1);
     assert_eq!(
         (retired[0].session_id, retired[0].message_id),
@@ -323,6 +327,7 @@ fn agent_steps_update_in_place_and_survive_reload() {
         session_id,
         message_id,
         outcome: ChatOutcome::Completed {
+            persisted: false,
             content: "检查完成".to_owned(),
             model: "m".to_owned(),
         },
@@ -354,4 +359,137 @@ fn discarded_placeholder_is_removed() {
     chat.discard_reply(session_id, message_id);
     assert!(chat.messages.is_empty());
     assert!(!chat.any_active());
+}
+
+#[test]
+fn persisted_replies_release_large_drafts_but_unsaved_receipts_survive_switches() {
+    let (_dir, store) = test_store();
+    let w = store.default_workspace().unwrap();
+    let mut chat = ChatState::load(&store, w.id);
+    let bus = EventBus::new();
+    for persisted in [true, false] {
+        let (id, session) = chat.begin_assistant_message("m".into()).unwrap();
+        chat.register_reply(TaskId::new(), session, id);
+        let body = "日志".repeat(4_096);
+        if persisted {
+            store
+                .append_message_with_id(id, session, "assistant", &body, "m")
+                .unwrap();
+        }
+        let event = bus.publish(AppEvent::ChatCompleted {
+            session_id: session,
+            message_id: id,
+            outcome: ChatOutcome::Completed {
+                content: body.clone(),
+                model: "m".into(),
+                persisted,
+            },
+        });
+        chat.apply_event(&event, &store);
+        assert_eq!(chat.ephemeral.contains_key(&(session, id)), !persisted);
+        chat.select_session(&store, session);
+        assert_eq!(
+            chat.messages
+                .iter()
+                .filter(|m| m.id == id && m.content == body)
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn completion_during_history_load_and_late_recovery_cannot_replace_each_other() {
+    let (_dir, store) = test_store();
+    let w = store.default_workspace().unwrap();
+    let mut chat = ChatState::load(&store, w.id);
+    let (id, session) = chat.begin_assistant_message("m".into()).unwrap();
+    chat.register_reply(TaskId::new(), session, id);
+    let old = chat.active_for(session).unwrap().clone();
+    chat.begin_select_session(session);
+    store
+        .append_message_with_id(id, session, "assistant", "最终答复", "m")
+        .unwrap();
+    assert!(store.reply_receipt(SessionId::new(), id).unwrap().is_none());
+    let bus = EventBus::new();
+    let event = bus.publish(AppEvent::ChatCompleted {
+        session_id: session,
+        message_id: id,
+        outcome: ChatOutcome::Completed {
+            content: "最终答复".into(),
+            model: "m".into(),
+            persisted: true,
+        },
+    });
+    chat.apply_event(&event, &store);
+    chat.apply_loaded_messages(session, Ok(vec![]));
+    assert_eq!(chat.messages[0].content, "最终答复");
+    assert!(chat.ephemeral.contains_key(&(session, id)));
+    chat.select_session(&store, session);
+    assert!(!chat.ephemeral.contains_key(&(session, id)));
+    assert_eq!(chat.messages.len(), 1);
+    let (next, _) = chat.begin_assistant_message("m".into()).unwrap();
+    chat.register_reply(TaskId::new(), session, next);
+    assert!(!chat.reconcile_receipt(&old, None));
+    let stale = bus.publish(AppEvent::ChatCompleted {
+        session_id: session,
+        message_id: id,
+        outcome: ChatOutcome::Failed {
+            message: "late receipt".into(),
+        },
+    });
+    assert!(chat.apply_event(&stale, &store));
+    assert_eq!(chat.messages[0].content, "最终答复");
+    assert_eq!(chat.messages[0].error, None);
+    assert_eq!(chat.active_for(session).unwrap().message_id, next);
+    assert_eq!(chat.messages.len(), 2);
+}
+
+#[test]
+fn five_streams_remain_isolated_during_one_hundred_switches() {
+    let (_dir, store) = test_store();
+    let workspace = store.default_workspace().unwrap();
+    let mut chat = ChatState::load(&store, workspace.id);
+    let bus = EventBus::new();
+    let mut live = Vec::new();
+    for n in 0..5 {
+        let session = chat.new_session(&store).unwrap();
+        let (message, _) = chat.begin_assistant_message(format!("test-{n}")).unwrap();
+        chat.register_reply(TaskId::new(), session, message);
+        live.push((session, message, format!("会话{n} ")));
+    }
+    for n in 0..100 {
+        let (id, msg, expected) = &live[n % live.len()];
+        chat.begin_select_session(*id);
+        for (session, message, token) in &live {
+            let event = bus.publish(AppEvent::ChatDelta {
+                session_id: *session,
+                message_id: *message,
+                delta: token.clone(),
+            });
+            chat.apply_event(&event, &store);
+            chat.apply_event(&event, &store);
+        }
+        // A slow completion for the previous navigation arrives before this one.
+        chat.apply_loaded_messages(live[(n + 4) % 5].0, Err("stale".into()));
+        chat.apply_loaded_messages(*id, load_session_messages(&store, *id));
+        assert!(chat.load_error.is_none());
+        assert_eq!(chat.messages.len(), 1);
+        assert_eq!(chat.messages[0].id, *msg);
+        assert_eq!(chat.messages[0].content, expected.repeat(n + 1));
+        assert_eq!(chat.current_active().unwrap().message_id, *msg);
+    }
+}
+
+#[test]
+fn preferred_session_load_uses_only_the_requested_workspace() {
+    let (_dir, store) = test_store();
+    let w = store.default_workspace().unwrap();
+    let session = store.create_session(w.id, Some("first")).unwrap();
+    store.create_session(w.id, Some("next")).unwrap();
+    let chat = ChatState::load_preferred(&store, w.id, Some(session.id));
+    assert_eq!(chat.current_session, Some(session.id));
+    let foreign = SessionId::new();
+    let chat = ChatState::load_preferred(&store, w.id, Some(foreign));
+    assert_ne!(chat.current_session, Some(foreign));
 }

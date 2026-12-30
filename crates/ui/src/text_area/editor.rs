@@ -20,8 +20,6 @@ type Frame = (SharedString, Range<usize>);
 pub(super) struct History {
     undo: VecDeque<Frame>,
     redo: Vec<Frame>,
-    pub(super) scrolled: bool,
-    delta: f32,
     pub(super) syntax: Option<(String, theme::OpsPalette)>,
 }
 
@@ -70,20 +68,13 @@ impl TextArea {
         self.set_wrap_width((width - palette.text(48.)).max(px(40.)), cx);
     }
 
-    pub(super) fn follow_editor_cursor(&mut self) {
-        if let Some(history) = &mut self.editor {
-            history.scrolled = false;
-            history.delta = 0.;
-        }
-    }
-
     pub(super) fn checkpoint(&mut self) {
         if self.editor.is_none() && !self.sensitive && self.marked_range.is_none() {
             let frame = self.draft();
             let size = self.edit_bytes();
             self.edits.checkpoint(frame, size);
         }
-        self.follow_editor_cursor();
+        self.follow_cursor();
         let Some(history) = &mut self.editor else {
             return;
         };
@@ -125,7 +116,7 @@ impl TextArea {
             self.selected_range = range;
             self.selection_reversed = false;
             self.marked_range = None;
-            self.follow_editor_cursor();
+            self.follow_cursor();
             window.notify_text_input_changed(&self.focus_handle);
             cx.emit(TextInputEvent::Changed);
             cx.notify();
@@ -142,35 +133,5 @@ impl TextArea {
         if self.marked_range.is_none() {
             cx.emit(TextInputEvent::Submit);
         }
-    }
-    pub(super) fn scroll_editor(
-        &mut self,
-        event: &gpui::ScrollEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (Some(history), Some(layout)) = (&mut self.editor, &self.last_wrapped) else {
-            return;
-        };
-        let max = layout
-            .total_visual_lines
-            .saturating_sub(layout.visible_lines());
-        let delta = f32::from(event.delta.pixel_delta(self.line_height).y);
-        if max == 0
-            || (delta > 0. && self.scroll_line == 0)
-            || (delta < 0. && self.scroll_line >= max)
-        {
-            return;
-        }
-        history.delta -= delta / f32::from(self.line_height).max(1.);
-        let steps = history.delta.trunc();
-        history.delta -= steps;
-        self.scroll_line = self
-            .scroll_line
-            .saturating_add_signed(steps as isize)
-            .min(max);
-        history.scrolled = true;
-        cx.stop_propagation();
-        cx.notify();
     }
 }

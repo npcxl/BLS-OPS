@@ -18,7 +18,7 @@ impl Dropdown {
 
     fn anchor(self, bounds: Bounds<Pixels>) -> Point<Pixels> {
         if self.above() {
-            let mut p = bounds.origin;
+            let mut p = bounds.top_right();
             p.y -= px(5.);
             p
         } else {
@@ -94,7 +94,7 @@ impl DesktopApp {
         }
         menu.separate();
         menu.add(
-            Icon::Network,
+            Icon::Cluster,
             l.pick("管理集群连接", "Cluster connections"),
             Hint::None,
             true,
@@ -120,13 +120,20 @@ impl DesktopApp {
             );
             for (enable, icon, label) in [
                 (false, Icon::Lock, l.pick("仅对话", "Chat only")),
-                (true, Icon::Disk, l.pick("只读查询", "Read-only queries")),
+                (
+                    true,
+                    Icon::Database,
+                    l.pick("只读查询", "Read-only queries"),
+                ),
             ] {
                 let profile = profile.clone();
                 menu.add(
                     icon,
                     label,
-                    Hint::Choice(enable == on),
+                    Hint::DescribedChoice {
+                        checked: enable == on,
+                        text: access::database_description(l, enable),
+                    },
                     idle,
                     move |a, _, cx| {
                         a.choose_database_access(session, &profile, enable, cx);
@@ -153,7 +160,10 @@ impl DesktopApp {
                 menu.add(
                     icon,
                     label,
-                    Hint::Choice(self.access() == mode),
+                    Hint::DescribedChoice {
+                        checked: self.access() == mode,
+                        text: access::server_description(l, mode, self.requires_review()),
+                    },
                     idle,
                     move |a, _, cx| a.choose_access(target, mode, cx),
                 );
@@ -185,7 +195,8 @@ mod tests {
         );
         let mut menu = Menu::at(Dropdown::Access.anchor(bounds));
         menu.trigger = Some(Dropdown::Access);
-        assert_eq!(menu.position(px(184.), None), point(px(400.), px(595.)));
-        assert_eq!(menu.position(px(184.), Some(px(480.))).x, px(288.));
+        assert_eq!(menu.position(px(348.), None), point(px(138.), px(595.)));
+        assert_eq!(menu.position(px(348.), Some(px(480.))).x, px(124.));
+        assert_eq!(menu.position(px(520.), None).x, px(6.));
     }
 }

@@ -237,6 +237,8 @@ impl DesktopApp {
         .detach();
     }
 
+    // The attachment chip and the file picker each confirm the exact path.
+    // Re-evaluate at submission, before either route can schedule remote I/O.
     pub(crate) fn schedule_file(
         &mut self,
         owner: Target,
@@ -248,6 +250,26 @@ impl DesktopApp {
         let folder = self.workspace.files.folder.clone()?;
         if self.file_target() != Some(owner) || self.workspace.files.target != Some(owner) {
             return None;
+        }
+        if upload {
+            let result = folder
+                .child_path(&name)
+                .map_err(|_| "无效的远程文件名".to_owned())
+                .and_then(|destination| {
+                    if self.workspace.files.entries.iter().any(|e| e.name == name) {
+                        return Err("目标文件已存在，请更换名称。".into());
+                    }
+                    let policy = self
+                        .panel_policy(owner)
+                        .ok_or_else(|| "无法核实当前目标与权限，未上传。".to_owned())?;
+                    policy.confirmed_file(&destination, false)
+                });
+            if let Err(reason) = result {
+                self.workspace.files.error = Some(reason.clone());
+                self.notify_error(reason);
+                cx.notify();
+                return None;
+            }
         }
         let server = self.servers.iter().find(|s| s.id == owner.1)?;
         let l = self.lang();
@@ -321,7 +343,13 @@ impl DesktopApp {
                     self.workspace.files.upload = None;
                 }
             }
-            Err(e) => self.workspace.files.error = Some(e.to_string()),
+            Err(e) => {
+                let error = e.to_string();
+                if upload {
+                    self.notify_error(error.clone());
+                }
+                self.workspace.files.error = Some(error);
+            }
         }
         cx.notify();
         started
@@ -370,6 +398,17 @@ impl DesktopApp {
         let conflict = files.entries.iter().any(|entry| entry.name == name);
         let path = local.clone();
         let destination = folder.child_path(&name).unwrap_or_default();
+        let blocked = self
+            .panel_policy(owner)
+            .ok_or_else(|| {
+                l.pick(
+                    "请刷新目录并核实服务器身份。",
+                    "Refresh and check the server identity.",
+                )
+                .to_owned()
+            })
+            .and_then(|policy| policy.confirmed_file(&destination, false))
+            .err();
         div()
             .flex()
             .flex_col()
@@ -392,7 +431,11 @@ impl DesktopApp {
             )
             .child(
                 div()
-                    .text_color(if conflict || !valid { p.warning } else { p.ai })
+                    .text_color(if conflict || !valid || blocked.is_some() {
+                        p.warning
+                    } else {
+                        p.ai
+                    })
                     .child(if conflict {
                         l.pick(
                             "已有同名文件，请输入新名称。",
@@ -402,6 +445,8 @@ impl DesktopApp {
                     } else if !valid {
                         l.pick("请输入有效文件名", "Enter a valid filename")
                             .to_owned()
+                    } else if let Some(reason) = &blocked {
+                        reason.clone()
                     } else {
                         format!("→ {destination}")
                     }),
@@ -420,7 +465,7 @@ impl DesktopApp {
                                 cx.notify();
                             })),
                     )
-                    .when(valid && !conflict, |el| {
+                    .when(valid && !conflict && blocked.is_none(), |el| {
                         el.child(
                             button(&p, ButtonKind::Primary)
                                 .id("upload-confirm")
@@ -527,7 +572,7 @@ impl DesktopApp {
                             el.child(
                                 icon_button(&p)
                                     .id(format!("transfer-dismiss-{id}"))
-                                    .motion_icon(Icon::Close, 13., p.icon())
+                                    .motion_icon(Icon::Close, 14., p.icon())
                                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                         this.workspace.transfers.recent.retain(|job| job.id != id);
                                         cx.notify();

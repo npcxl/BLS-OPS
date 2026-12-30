@@ -1,5 +1,7 @@
 //! Batch background events before refreshing the visible GPUI workspace.
 use crate::gpui_app::DesktopApp;
+#[cfg(test)]
+pub(crate) mod smoke;
 use gpui::Context;
 use rust_ops_common::{
     events::{AppEvent, EventReceiver, ReceiveOutcome, ServerConnectionState},
@@ -49,8 +51,9 @@ impl DesktopApp {
                 }
             }
             let updated = this.update(cx, |app, cx| {
-                app.apply_event_batch(batch, lagged, cx);
-                cx.notify();
+                if app.apply_event_batch(batch, lagged, cx) {
+                    cx.notify();
+                }
             });
             if updated.is_err() || closed {
                 break;
@@ -64,13 +67,35 @@ impl DesktopApp {
         batch: Vec<rust_ops_common::events::EventEnvelope>,
         lagged: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        // Background tokens update their own draft, but have no visible state
+        // until that session is selected. Always repaint receipts and resyncs.
+        let mut paint = lagged;
         let mut refresh_inspector = false;
         let mut refresh = ChatRefresh::default();
         for envelope in batch {
+            // After reconciliation a late completion must not dismiss a newer
+            // review, resume its queue or send a second desktop notification.
+            if let AppEvent::ChatCompleted {
+                session_id,
+                message_id,
+                ..
+            } = &envelope.event
+            {
+                if self
+                    .chat
+                    .active_for(*session_id)
+                    .is_none_or(|r| r.message_id != *message_id)
+                {
+                    self.model.apply_event(envelope);
+                    continue;
+                }
+            }
             if envelope.seq > self.model.last_seq() {
                 self.accept_notice(&envelope, cx);
             }
+            paint |= !matches!(&envelope.event, AppEvent::ChatDelta { session_id, .. }
+                if self.chat.current_session != Some(*session_id));
             match &envelope.event {
                 AppEvent::ChatReconnecting {
                     session_id,
@@ -214,7 +239,7 @@ impl DesktopApp {
                         self.chat.current_session,
                         *session_id,
                         *message_id,
-                        matches!(envelope.event, AppEvent::ChatCompleted { .. }),
+                        matches!(envelope.event, AppEvent::ChatDelta { .. }),
                     );
                 }
                 AppEvent::TaskFinished {
@@ -249,6 +274,7 @@ impl DesktopApp {
                             matches!(state, ServerConnectionState::Connected { .. });
                     }
                     self.server_states.insert(*server_id, state.clone());
+                    self.retire_stale_turns(cx);
                 }
                 AppEvent::ServerCheckResult { result } => {
                     self.server_checks.insert(result.server_id, result.clone());
@@ -265,23 +291,50 @@ impl DesktopApp {
             self.refresh_inspector(cx);
         }
         if lagged || self.model.needs_resync() {
+            paint = true;
             let snapshot = self.runtime.scheduler().snapshot();
-            for reply in self.chat.reconcile_with_snapshot(&snapshot, &self.store) {
-                self.workspace.native.approvals.finish(reply.message_id);
-                self.workspace.model_retry.remove(&reply.message_id);
-                self.workspace.model_wait.remove(&reply.message_id);
-                self.workspace.compacting.remove(&reply.message_id);
-                self.release_queue(reply.session_id, reply.message_id, None);
+            for reply in self.chat.missing_receipts(&snapshot) {
+                let store = self.store.clone();
+                crate::gpui_app::run_background(
+                    cx,
+                    async move {
+                        let saved = crate::chat_state::load_receipt(&store, &reply);
+                        (reply, saved)
+                    },
+                    |app, (reply, saved), _| {
+                        let interrupted = saved
+                            .as_ref()
+                            .is_none_or(|m| m.error.is_some() || m.cancelled);
+                        if !app.chat.reconcile_receipt(&reply, saved) {
+                            return;
+                        }
+                        let id = reply.message_id;
+                        if interrupted {
+                            app.workspace.work.interrupted.insert(reply.session_id);
+                        } else {
+                            app.workspace.work.interrupted.remove(&reply.session_id);
+                            app.workspace.interruptions.targets.remove(&id);
+                        }
+                        app.workspace.native.approvals.finish(id);
+                        app.workspace.model_retry.remove(&id);
+                        app.workspace.model_wait.remove(&id);
+                        app.workspace.compacting.remove(&id);
+                        app.release_queue(reply.session_id, id, None);
+                        if app.chat.current_session == Some(reply.session_id) {
+                            app.sync_message_snapshot(id, false);
+                        }
+                    },
+                );
             }
             self.model.apply_snapshot(snapshot);
-            refresh = ChatRefresh::All;
             self.settle_uploads();
         }
         match refresh {
             ChatRefresh::All => self.sync_chat_after_completion(),
-            ChatRefresh::One(id) => self.sync_message_snapshot(id),
+            ChatRefresh::One(id, text_only) => self.sync_message_snapshot(id, text_only),
             ChatRefresh::None => {}
         }
+        paint
     }
 }
 
@@ -293,7 +346,7 @@ pub(crate) const MODEL_WAIT_DELAY: std::time::Duration = std::time::Duration::fr
 enum ChatRefresh {
     #[default]
     None,
-    One(MessageId),
+    One(MessageId, bool),
     All,
 }
 
@@ -303,15 +356,14 @@ impl ChatRefresh {
         current: Option<SessionId>,
         session: SessionId,
         message: MessageId,
-        completed: bool,
+        text_only: bool,
     ) {
         if current != Some(session) {
             return;
         }
         *self = match *self {
-            _ if completed => Self::All,
-            Self::None => Self::One(message),
-            Self::One(id) if id == message => Self::One(message),
+            Self::None => Self::One(message, text_only),
+            Self::One(id, previous) if id == message => Self::One(message, previous && text_only),
             _ => Self::All,
         };
     }
@@ -323,13 +375,16 @@ fn background_events_do_not_overwrite_visible_chat_updates() {
     let other = SessionId::new();
     let visible = MessageId::new();
     let mut refresh = ChatRefresh::default();
-    refresh.record(Some(current), current, visible, false);
+    refresh.record(Some(current), current, visible, true);
     refresh.record(Some(current), other, MessageId::new(), false);
     refresh.record(Some(current), other, MessageId::new(), true);
-    assert_eq!(refresh, ChatRefresh::One(visible));
+    assert_eq!(refresh, ChatRefresh::One(visible, true));
+    refresh.record(Some(current), current, visible, false);
+    refresh.record(Some(current), current, visible, true);
+    assert_eq!(refresh, ChatRefresh::One(visible, false));
     refresh.record(Some(current), current, MessageId::new(), false);
     assert_eq!(refresh, ChatRefresh::All);
     let mut completion = ChatRefresh::default();
-    completion.record(Some(current), current, visible, true);
-    assert_eq!(completion, ChatRefresh::All);
+    completion.record(Some(current), current, visible, false);
+    assert_eq!(completion, ChatRefresh::One(visible, false));
 }

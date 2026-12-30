@@ -15,7 +15,18 @@ mod brand_motion;
 
 pub(crate) const TITLE_HEIGHT: f32 = 42.;
 
-fn drag_region() -> gpui::Div {
+pub(crate) fn topbar_search_edges(sidebar: f32, window: &Window) -> (f32, f32) {
+    let native_buttons = cfg!(target_os = "macos") && !window.is_fullscreen();
+    let caption_buttons = cfg!(target_os = "windows") && !window.is_fullscreen();
+    let brand_width =
+        (sidebar + GUTTER)
+            .clamp(216., 272.)
+            .max(if native_buttons { 306. } else { 0. });
+    let right_edge = if caption_buttons { 146. } else { 12. };
+    (brand_width, right_edge)
+}
+
+pub(crate) fn drag_region() -> gpui::Div {
     div()
         .h_full()
         .window_control_area(gpui::WindowControlArea::Drag)
@@ -33,6 +44,15 @@ fn drag_region() -> gpui::Div {
 // GPUI maps these hit areas to the platform's non-client controls. In particular,
 // close takes the same WM_CLOSE path as Alt+F4 and hides to the Windows tray.
 fn caption_controls(p: &OpsPalette, l: Language, maximized: bool) -> gpui::Div {
+    window_caption_controls(p, l, maximized, cfg!(windows))
+}
+
+pub(crate) fn window_caption_controls(
+    p: &OpsPalette,
+    l: Language,
+    maximized: bool,
+    hide_to_tray: bool,
+) -> gpui::Div {
     use gpui::WindowControlArea as Area;
     const MIN: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><path d="M1 6.5h10" stroke="black"/></svg>"#;
     const MAX: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect x="1.5" y="1.5" width="9" height="9" rx="1" fill="none" stroke="black"/></svg>"#;
@@ -54,7 +74,7 @@ fn caption_controls(p: &OpsPalette, l: Language, maximized: bool) -> gpui::Div {
             "window-close",
             Area::Close,
             CLOSE,
-            if cfg!(windows) {
+            if hide_to_tray {
                 l.pick("隐藏到系统托盘", "Hide to tray")
             } else {
                 l.pick("关闭", "Close")
@@ -248,6 +268,34 @@ impl DesktopApp {
             .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
                 a.execute_command(CommandAction::ShowAux(AuxTab::Tasks), w, cx)
             }));
+        let unread = self.workspace.notices.unread;
+        let notice_label = if unread > 0 {
+            format!("{} · {unread}", l.pick("通知中心", "Notifications"))
+        } else {
+            l.pick("通知中心", "Notifications").to_owned()
+        };
+        let motion = self.motion_enabled(cx);
+        let notices = icon_button(&p)
+            .id("notice-center")
+            .relative()
+            .flex_none()
+            .size(px(28.))
+            .px(px(0.))
+            .justify_center()
+            .rounded(px(6.))
+            .aria_label(notice_label.clone())
+            .tooltip(hint(&p, &notice_label))
+            .child(rust_ops_ui::motion::bell_icon_with_badge(
+                "notice-bell",
+                unread,
+                16.,
+                if unread > 0 { p.accent } else { p.fg_muted },
+                p.danger,
+                motion,
+            ))
+            .on_click(cx.listener(|a, e: &ClickEvent, _, cx| {
+                a.open_notice_menu(e.position(), cx);
+            }));
         let toggle = icon_button(&p)
             .id("toggle-right")
             .flex_none()
@@ -268,6 +316,7 @@ impl DesktopApp {
             .items_center()
             .gap(px(4.))
             .child(tasks)
+            .child(notices)
             .child(toggle)
             .into_any_element()
     }
@@ -283,7 +332,12 @@ impl DesktopApp {
         let caption_buttons = cfg!(target_os = "windows") && !window.is_fullscreen();
         let back = self.history_arrow(false, cx);
         let forward = self.history_arrow(true, cx);
-        let menu = brand_motion::menu(&p, window, cx);
+        let menu = brand_motion::menu(
+            &p,
+            sidebar == 0. && self.config.ui.interface_motion,
+            window,
+            cx,
+        );
         let workspace_menu = self.dropdown_button(
             crate::gpui_menu::Dropdown::Workspace,
             menu.aria_label(format!(
@@ -304,19 +358,18 @@ impl DesktopApp {
                 .active(move |s| s.bg(p.active))
                 .aria_label(label.to_owned())
                 .tooltip(hint(&p, label))
-                .motion_icon(icon, 15.5, p.icon())
+                .motion_icon(icon, 16., p.icon())
                 .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                     this.execute_command(command.clone(), w, cx)
                 }))
         };
+        let (brand_width, right_edge) = topbar_search_edges(sidebar, window);
         let brand = div()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(2.))
-            .w(px((sidebar + GUTTER)
-                .clamp(216., 272.)
-                .max(if native_buttons { 306. } else { 0. })))
+            .w(px(brand_width))
             .pl(px(if native_buttons { 80. } else { 10. }))
             .child(workspace_menu)
             .child(action(
@@ -347,7 +400,7 @@ impl DesktopApp {
             .relative()
             .child(brand)
             .child(drag_region().flex_1().min_w(px(12.)))
-            .child(self.title_search(window, cx))
+            .child(self.title_search(brand_width, right_edge, window, cx))
             .when(caption_buttons, |bar| {
                 bar.child(caption_controls(&p, l, window.is_maximized()))
             })

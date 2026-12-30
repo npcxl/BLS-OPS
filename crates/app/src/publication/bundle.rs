@@ -214,6 +214,17 @@ struct Report {
 }
 
 impl Publication {
+    pub(crate) fn bundle_command(&self, preview: bool) -> Result<String> {
+        let spec = self.bundle.as_ref().context("缺少发布参数")?;
+        let input = serde_json::json!({"target":self.destination,"source":if self.source.starts_with('/'){"zip"}else{"git"},
+            "ref":spec.branch,"path":self.source,"repo":spec.grant.as_ref().map(|g|&g.repo).unwrap_or(&self.source),"key":spec.grant.as_ref().map(|g|&g.key_path),"output":spec.output,"health":self.verify_url.as_deref().unwrap_or(""),
+            "previous":self.previous,"version":self.version,"preview":preview});
+        Ok(format!(
+            "python3 -I -c {} {}",
+            quote(&program()?),
+            quote(&input.to_string())
+        ))
+    }
     async fn bundle_operation(
         &self,
         ssh: &ServerService,
@@ -229,14 +240,7 @@ impl Publication {
         if let Some(grant) = &spec.grant {
             ensure!(grant.valid_for(&self.source), "Git 授权与仓库不匹配");
         }
-        let input = serde_json::json!({"target":self.destination,"source":if self.source.starts_with('/'){"zip"}else{"git"},
-            "ref":spec.branch,"path":self.source,"repo":spec.grant.as_ref().map(|g|&g.repo).unwrap_or(&self.source),"key":spec.grant.as_ref().map(|g|&g.key_path),"output":spec.output,"health":self.verify_url.as_deref().unwrap_or(""),
-            "previous":self.previous,"version":self.version,"preview":preview});
-        let command = format!(
-            "python3 -I -c {} {}",
-            quote(&program()?),
-            quote(&input.to_string())
-        );
+        let command = self.bundle_command(preview)?;
         let r = ssh
             .exec(
                 id,
@@ -271,6 +275,7 @@ impl Publication {
             previous: String::new(),
             test_id: None,
             endpoint: endpoint(ssh, id).await?,
+            reviewed_identity: None,
             verify_url: verify_url
                 .as_deref()
                 .map(super::normalize_url)

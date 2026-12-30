@@ -80,7 +80,7 @@ impl TextArea {
             materials: self.materials.clone(),
             caret: self.selected_range.clone(),
             reversed: self.selection_reversed,
-            scroll: self.scroll_line,
+            scroll: self.scroll.first,
         }
     }
     pub fn load_draft(&mut self, draft: Draft, cx: &mut Context<Self>) {
@@ -100,7 +100,8 @@ impl TextArea {
         self.materials = draft.materials;
         self.selected_range = draft.caret;
         self.selection_reversed = draft.reversed;
-        self.scroll_line = draft.scroll;
+        self.follow_cursor();
+        self.scroll.first = draft.scroll;
         self.marked_range = None;
         self.last_wrapped = None;
         cx.emit(TextInputEvent::Changed);

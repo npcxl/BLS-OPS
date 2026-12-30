@@ -7,7 +7,7 @@ impl DesktopApp {
         lang: &Language,
         large: bool,
         width: f32,
-        window: &gpui::Window,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let connection = self.reconnect_controls(cx);
@@ -68,6 +68,16 @@ impl DesktopApp {
         } else {
             send_hint
         };
+        let motion = self.motion_enabled(cx);
+        let ready_t = gpui_kit::base::motion::transition(
+            "composer-send-ready",
+            if ready { 1.0_f32 } else { 0.0_f32 },
+            rust_ops_ui::motion::transition_policy(rust_ops_ui::motion::FAST, motion),
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0);
+        let send_bg = rust_ops_ui::motion::mix_rgba(p.surface3, p.accent, ready_t);
         let send = |cx: &mut Context<Self>| {
             div()
                 .id(if queued {
@@ -86,18 +96,18 @@ impl DesktopApp {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(if ready { p.accent } else { p.fg.opacity(0.30) })
+                .bg(send_bg)
                 .when(ready, |b| {
                     b.cursor_pointer()
                         .hover(move |s| s.bg(p.accent_hover))
-                        .active(|s| s.opacity(0.72))
+                        .active(|s| s.relative().top(px(0.5)).opacity(0.76))
                         .on_click(cx.listener(|a, _: &ClickEvent, w, cx| a.send_message(w, cx)))
                 })
                 .map(|b| {
                     if ready {
-                        b.motion_svg(send_icon, 18., IconInk::solid(p.on_accent))
+                        b.motion_icon(send_icon, 16., IconInk::solid(p.on_accent))
                     } else {
-                        b.child(send_icon.tinted(18., p.on_accent))
+                        b.child(send_icon.tinted(16., p.fg_subtle))
                     }
                 })
         };
@@ -126,25 +136,30 @@ impl DesktopApp {
                     })
                     .child(send(cx))
                 })
-                .child(
-                    div()
-                        .id("stop-generate")
-                        .role(gpui::Role::Button)
-                        .flex_none()
-                        .aria_label(lang.pick("停止任务", "Stop task"))
-                        .size(side)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .rounded_full()
-                        .bg(p.fg)
-                        .hover(|s| s.opacity(0.82))
-                        .active(|s| s.opacity(0.68))
-                        .tooltip(crate::gpui_chrome::hint(p, lang.pick("停止任务", "Stop")))
-                        .child(div().size(px(9.)).rounded(px(1.8)).bg(p.content))
-                        .on_click(cx.listener(|a, _: &ClickEvent, _, cx| a.stop_reply(cx))),
-                )
+                .child(rust_ops_ui::motion::enter_fade(
+                    "stop-gen-in",
+                    rust_ops_ui::motion::FAST,
+                    motion,
+                    div().flex_none().child(
+                        div()
+                            .id("stop-generate")
+                            .role(gpui::Role::Button)
+                            .flex_none()
+                            .aria_label(lang.pick("停止任务", "Stop task"))
+                            .size(side)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .rounded_full()
+                            .bg(p.fg)
+                            .hover(|s| s.opacity(0.82))
+                            .active(|s| s.relative().top(px(0.5)).opacity(0.68))
+                            .tooltip(crate::gpui_chrome::hint(p, lang.pick("停止任务", "Stop")))
+                            .child(div().size(px(9.)).rounded(px(1.8)).bg(p.content))
+                            .on_click(cx.listener(|a, _: &ClickEvent, _, cx| a.stop_reply(cx))),
+                    ),
+                ))
                 .into_any_element()
         } else {
             send(cx).into_any_element()
@@ -166,17 +181,17 @@ impl DesktopApp {
                     .p(px(0.))
                     .justify_center()
                     .rounded_full()
-                    .motion_svg(Icon::Plus, 18., IconInk::solid(p.fg))
+                    .motion_icon(Icon::Plus, 16., IconInk::solid(p.fg))
                     .aria_label(tools)
                     .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
                         a.compose_menu_at(w.mouse_position(), cx)
                     })),
             )
+            .child(model)
+            .child(div().flex_1().min_w_0())
             .when(has_access, |el| {
                 el.child(self.composer_options(p, layout.compact_options, layout.side, cx))
             })
-            .child(div().flex_1().min_w_0())
-            .child(model)
             .child(action);
         let focused = self
             .composer
@@ -186,97 +201,70 @@ impl DesktopApp {
         let attachments = self.composer_attachments(p, cx);
         let materials = self.material_list(p, cx);
         let attached = attachments.is_some() || materials.is_some() || self.workspace.long_draft;
-        let inset = layout.padding + 6.;
-        let shadow = if p.dark {
-            0.23
-        } else if focused {
-            0.09
-        } else {
-            0.055
-        };
+        // The text wrap width reserves 28 px, including both 1 px borders.
+        let inset = 13.;
         let (drop_bg, drop_border) = (p.accent_soft, p.accent);
-        let card = div()
-            .relative()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .rounded(px(20.))
-            .shadow(vec![
-                gpui::BoxShadow::new(px(0.), px(3.), gpui::black().opacity(shadow))
-                    .blur_radius(px(14.)),
-                gpui::BoxShadow::new(px(0.), px(1.), gpui::black().opacity(shadow * 0.6))
-                    .blur_radius(px(3.)),
-            ])
-            .bg(p.surface1)
-            .border_1()
-            .border_color(if focused {
-                p.line_strong
-            } else {
-                p.fg.opacity(if p.dark { 0.16 } else { 0.13 })
-            })
-            .when_some(self.suggestions(p, lang, cx), |d, v| d.child(v))
-            .when_some(attachments, |d, v| d.child(v))
-            .when(self.workspace.long_draft, |d| {
-                let limit = rust_ops_ai::message_file::LIMIT;
-                let message = lang.pick(
-                    "字，将作为 message.txt 仅发给模型，不上传服务器",
-                    " characters. Sending message.txt to the model only, no server upload",
-                );
-                let label = format!("{}{limit}{message}", lang.pick("超过 ", "Over "));
-                d.child(
+        let card =
+            crate::gpui_views::surfaces::composer(p, focused, available < 460., motion, window, cx)
+                .when_some(self.suggestions(p, lang, cx), |d, v| d.child(v))
+                .when_some(attachments, |d, v| d.child(v))
+                .when(self.workspace.long_draft, |d| {
+                    let limit = rust_ops_ai::message_file::LIMIT;
+                    let message = lang.pick(
+                        "字，将作为 message.txt 仅发给模型，不上传服务器",
+                        " characters. Sending message.txt to the model only, no server upload",
+                    );
+                    let label = format!("{}{limit}{message}", lang.pick("超过 ", "Over "));
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .mx(px(inset))
+                            .mt(px(8.))
+                            .text_color(p.fg_muted)
+                            .text_size(p.text(11.5))
+                            .child(Icon::File.tinted(14., p.fg_muted))
+                            .child(div().min_w_0().child(label)),
+                    )
+                })
+                .when_some(materials, |d, v| d.child(v))
+                .drag_over::<gpui::ExternalPaths>(move |d, _, _, _| {
+                    d.bg(drop_bg).border_color(drop_border)
+                })
+                .on_drop(cx.listener(|a, paths: &gpui::ExternalPaths, _, cx| {
+                    cx.stop_propagation();
+                    a.attach_model_drop(paths, cx)
+                }))
+                .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .mx(px(14.))
-                        .mt(px(8.))
-                        .text_color(p.fg_muted)
-                        .text_size(p.text(11.5))
-                        .child(Icon::File.tinted(14., p.fg_muted))
-                        .child(div().min_w_0().child(label)),
-                )
-            })
-            .when_some(materials, |d, v| d.child(v))
-            .drag_over::<gpui::ExternalPaths>(move |d, _, _, _| {
-                d.bg(drop_bg).border_color(drop_border)
-            })
-            .on_drop(cx.listener(|a, paths: &gpui::ExternalPaths, _, cx| {
-                cx.stop_propagation();
-                a.attach_model_drop(paths, cx)
-            }))
-            .when(!focused, |el| {
-                el.hover(move |s| s.border_color(p.line_strong))
-            })
-            .child(
-                div()
-                    .id("composer-area")
-                    .w_full()
-                    .px(px(inset))
-                    .pt(px(if attached { 2. } else { 14. }))
-                    .min_h(px(if attached {
-                        34.
-                    } else if large {
-                        58.
-                    } else {
-                        50.
-                    }))
-                    .cursor_text()
-                    .child(self.composer.clone())
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.focus_composer(window, cx)
-                    })),
-            )
-            .when_some(self.workspace.error.as_ref(), |d, err| {
-                d.child(
-                    div()
+                        .id("composer-area")
+                        .w_full()
                         .px(px(inset))
-                        .text_size(p.text(12.))
-                        .text_color(p.danger)
-                        .child(err.clone()),
+                        .pt(px(if attached { 2. } else { 14. }))
+                        .min_h(px(if attached {
+                            34.
+                        } else if large {
+                            56.
+                        } else {
+                            46.
+                        }))
+                        .cursor_text()
+                        .child(self.composer.clone())
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.focus_composer(window, cx)
+                        })),
                 )
-            })
-            .child(div().px(px(layout.padding)).pb(px(10.)).child(controls));
+                .when_some(self.workspace.error.as_ref(), |d, err| {
+                    d.child(
+                        div()
+                            .px(px(inset))
+                            .text_size(p.text(12.))
+                            .text_color(p.danger)
+                            .child(err.clone()),
+                    )
+                })
+                .child(div().px(px(layout.padding)).pb(px(10.)).child(controls));
         div()
             .w_full()
             .flex()
@@ -308,12 +296,13 @@ impl DesktopApp {
             return None;
         }
         let l = self.lang();
+        let motion = self.motion_enabled(cx);
         let mut view = div()
             .id("draft-materials")
             .flex_none()
             .max_h(px(144.))
             .overflow_y_scroll()
-            .mx(px(10.))
+            .mx(px(13.))
             .mt(px(8.));
         for (i, item) in items.iter().enumerate() {
             let title = if item.quote {
@@ -358,14 +347,13 @@ impl DesktopApp {
                                     .min_w(px(0.))
                                     .flex_1()
                                     .justify_start()
-                                    .child(
-                                        if item.expanded {
-                                            Icon::Down
-                                        } else {
-                                            Icon::Next
-                                        }
-                                        .tinted(12., p.fg_muted),
-                                    )
+                                    .child(rust_ops_ui::motion::AnimatedChevron::new(
+                                        format!("mat-ch-{i}"),
+                                        item.expanded,
+                                        12.,
+                                        p.fg_muted,
+                                        motion,
+                                    ))
                                     .child(
                                         div()
                                             .min_w(px(0.))
@@ -379,12 +367,17 @@ impl DesktopApp {
                                 rust_ops_ui::widgets::icon_button(p)
                                     .id(("remove-text", i))
                                     .aria_label(l.pick("移除", "Remove"))
-                                    .motion_icon(Icon::Close, 13., p.icon())
+                                    .motion_icon(Icon::Close, 14., p.icon())
                                     .on_click(update(true)),
                             ),
                     )
                     .when(item.expanded, |d| {
-                        d.child(
+                        d.child(rust_ops_ui::motion::enter_slide(
+                            format!("mat-open-{i}"),
+                            0.,
+                            -4.,
+                            rust_ops_ui::motion::FAST,
+                            motion,
                             div()
                                 .px(px(10.))
                                 .pb(px(8.))
@@ -397,7 +390,7 @@ impl DesktopApp {
                                     )
                                     .in_paint_order(),
                                 ),
-                        )
+                        ))
                     }),
             );
         }

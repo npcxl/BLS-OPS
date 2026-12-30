@@ -219,6 +219,7 @@ fn destination(text: &str) -> Option<SettingsTab> {
         "MCP市场" | "工具市场" => Market,
         "MCP" | "本地连接" | "MCP连接" => Connections,
         "权限" | "完全访问" | "权限设置" | "执行权限" => Access,
+        "命令试判" | "命令与路径规则" | "命令规则" => Rules,
         "恢复与备份" | "备份设置" => Recovery,
         "应用范围" => Scope,
         "外部工具" => External,
@@ -509,5 +510,6 @@ mod tests {
         preference(&mut ui, id, "把上下文改成最近12条").unwrap();
         assert_eq!(ui.history_limit.get(&id), Some(&12));
         assert_eq!(destination("打开执行权限"), Some(SettingsTab::Access));
+        assert_eq!(destination("打开命令试判"), Some(SettingsTab::Rules));
     }
 }

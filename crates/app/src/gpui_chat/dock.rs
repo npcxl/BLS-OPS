@@ -69,6 +69,7 @@ impl DesktopApp {
         &self,
         p: &OpsPalette,
         lang: Language,
+        presence: f32,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let state = Jump::state(
@@ -109,7 +110,15 @@ impl DesktopApp {
             .flex()
             .items_center()
             .justify_center()
-            .size(px(34.))
+            .when(attention, |el| {
+                el.h(px(32.))
+                    .px(px(12.))
+                    .gap(px(6.))
+                    .text_size(p.text(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ink)
+            })
+            .when(!attention, |el| el.size(px(34.)))
             .rounded_full()
             .border_1()
             .border_color(if attention {
@@ -121,22 +130,26 @@ impl DesktopApp {
             .shadow_md()
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
+            .active(|s| s.relative().top(px(0.5)).opacity(0.84))
             .child(if matches!(state, Jump::Running | Jump::Stopping) {
                 bouncing_dots(ink, cx.reduce_motion()).into_any_element()
             } else {
-                Icon::ArrowDown.tinted(16., ink).into_any_element()
+                Icon::ArrowDown.tinted(14., ink).into_any_element()
             })
+            .when(attention, |el| el.child(label))
             .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
                 a.follow_output();
                 cx.notify()
             }));
+        let t = presence.clamp(0., 1.);
         div()
             .absolute()
-            .bottom(px(12.))
+            .bottom(px(12. - 8. * (1. - t)))
             .left(px(0.))
             .w_full()
             .flex()
             .justify_center()
+            .opacity(t)
             .child(jump)
     }
 
@@ -161,7 +174,7 @@ impl DesktopApp {
                 .rounded(px(6.))
                 .tooltip(crate::gpui_chrome::hint(p, &label))
                 .aria_label(label)
-                .motion_icon(Icon::Diff, 15., p.icon())
+                .motion_icon(Icon::Diff, 16., p.icon())
                 .child(div().text_size(p.text(12.)).child(count.to_string()))
                 .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
                     a.show_inspector(crate::gpui_app::AuxTab::Changes, cx)

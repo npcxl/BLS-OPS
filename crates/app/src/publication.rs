@@ -15,7 +15,9 @@ pub struct Publication {
     pub destination: String,
     pub version: String,
     pub previous: String,
-    endpoint: String,
+    pub(crate) endpoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reviewed_identity: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -200,6 +202,7 @@ impl Publication {
             version,
             previous,
             endpoint,
+            reviewed_identity: None,
             test_id,
             bundle: None,
             verify_url,

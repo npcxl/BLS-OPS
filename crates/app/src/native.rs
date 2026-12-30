@@ -120,20 +120,20 @@ impl DesktopApp {
                     .id("new-chat")
                     .flex()
                     .items_center()
-                    .h(px(34.))
+                    .h(px(36.))
                     .px(px(10.))
-                    .mb(px(6.))
+                    .mb(px(5.))
                     .gap(px(8.))
                     .rounded(px(8.))
-                    .bg(p.content)
+                    .bg(p.surface1)
                     .border_1()
-                    .border_color(p.hairline)
+                    .border_color(p.line)
                     .cursor_pointer()
                     .hover(move |s| s.border_color(p.line_strong).bg(p.surface1))
                     .active(move |s| s.bg(p.active))
                     .motion_icon(
                         Icon::Plus,
-                        14.5,
+                        16.,
                         rust_ops_ui::icons::IconInk::solid(p.accent),
                     )
                     .text_size(p.text(13.))
@@ -145,7 +145,7 @@ impl DesktopApp {
                         div()
                             .px(px(5.))
                             .py(px(1.))
-                            .rounded(px(4.))
+                            .rounded(px(6.))
                             .bg(p.surface2)
                             .text_color(p.fg_subtle)
                             .text_size(p.text(10.5))
@@ -185,9 +185,12 @@ impl DesktopApp {
                         el.bg(p.active).font_weight(gpui::FontWeight::MEDIUM)
                     })
                     .cursor_pointer()
-                    .hover(move |el| el.bg(p.hover).text_color(p.fg))
-                    .motion_icon(icon, 15., p.nav_icon(active))
-                    .child(div().flex_1().child(label))
+                    .hover(move |el| {
+                        el.bg(if active { p.active } else { p.hover })
+                            .text_color(p.fg)
+                    })
+                    .motion_icon(icon, 16., p.nav_icon(active))
+                    .child(div().flex_1().min_w_0().truncate().child(label))
                     .when(count > 0, |b| {
                         b.child(
                             div()

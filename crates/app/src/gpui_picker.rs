@@ -216,11 +216,11 @@ impl DesktopApp {
                 .gap(px(12.))
                 .px(px(12.))
                 .py(px(9.))
-                .rounded(px(5.))
+                .rounded(px(8.))
                 .cursor_pointer()
                 .when(selected, |el| el.bg(p.accent_soft))
                 .hover(move |s| s.bg(p.fg.opacity(if selected { 0.105 } else { 0.055 })))
-                .motion_icon(icon, 18., p.nav_icon(selected))
+                .motion_icon(icon, 16., p.nav_icon(selected))
                 .child(
                     div()
                         .flex_1()
@@ -260,7 +260,7 @@ impl DesktopApp {
                     .gap(px(8.))
                     .cursor_text()
                     .child(
-                        if rename { Icon::Pencil } else { Icon::Search }.symbol(15., p.fg_subtle),
+                        if rename { Icon::Pencil } else { Icon::Search }.symbol(14., p.fg_subtle),
                     )
                     .child(
                         div()
@@ -418,7 +418,7 @@ impl DesktopApp {
                             .p(px(10.))
                             .rounded_md()
                             .bg(p.hover)
-                            .child(Icon::Chat.tinted(17., p.fg_muted))
+                            .child(Icon::Chat.tinted(16., p.fg_muted))
                             .child(
                                 div()
                                     .flex_1()
@@ -622,75 +622,90 @@ impl DesktopApp {
                     .child(text),
             );
         }
+        let motion = self.motion_enabled(cx);
+        let modal_card = div()
+            .occlude()
+            .w(px(match mode {
+                Picker::Delete(_) => 380.,
+                Picker::Rename(_) | Picker::RenameCluster(_) => 404.,
+                _ => 490.,
+            }))
+            .rounded(px(12.))
+            .bg(p.surface1)
+            .border_1()
+            .border_color(p.hairline)
+            .p(px(20.))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(p.text(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(
+                        icon_button(&p)
+                            .id("picker-close")
+                            .aria_label(l.pick("关闭", "Close"))
+                            .motion_icon(Icon::Close, 16., p.icon())
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, w, cx| this.close_picker(w, cx)),
+                            ),
+                    ),
+            )
+            .child(body)
+            .when(
+                matches!(mode, Picker::History | Picker::Servers | Picker::Remote(_)),
+                |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .text_color(p.fg_muted)
+                            .text_size(p.text(12.))
+                            .child(l.pick(
+                                "↑ ↓ 选择    Enter 打开    Esc 取消",
+                                "↑ ↓ Select    Enter Open    Esc Cancel",
+                            )),
+                    )
+                },
+            );
         div()
             .absolute()
             .inset_0()
             .flex()
             .items_center()
             .justify_center()
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(p.overlay)
-                    .occlude()
-                    .id("picker-backdrop")
-                    .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.close_picker(w, cx))),
-            )
-            .child(
-                div()
-                    .occlude()
-                    .w(px(match mode {
-                        Picker::Delete(_) => 380.,
-                        Picker::Rename(_) | Picker::RenameCluster(_) => 404.,
-                        _ => 490.,
-                    }))
-                    .rounded(px(8.))
-                    .bg(p.surface1)
-                    .p(px(20.))
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(p.text(16.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
-                            .child(
-                                icon_button(&p)
-                                    .id("picker-close")
-                                    .aria_label(l.pick("关闭", "Close"))
-                                    .motion_icon(Icon::Close, 18., p.icon())
-                                    .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                                        this.close_picker(w, cx)
-                                    })),
-                            ),
-                    )
-                    .child(body)
-                    .when(
-                        matches!(mode, Picker::History | Picker::Servers | Picker::Remote(_)),
-                        |d| {
-                            d.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .text_color(p.fg_muted)
-                                    .text_size(p.text(12.))
-                                    .child(l.pick(
-                                        "↑ ↓ 选择    Enter 打开    Esc 取消",
-                                        "↑ ↓ Select    Enter Open    Esc Cancel",
-                                    )),
-                            )
-                        },
-                    ),
-            )
+            .child(rust_ops_ui::motion::enter_fade(
+                "picker-backdrop-enter",
+                rust_ops_ui::motion::FAST,
+                motion,
+                div().absolute().inset_0().child(
+                    div()
+                        .size_full()
+                        .bg(p.overlay)
+                        .occlude()
+                        .id("picker-backdrop")
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, w, cx| this.close_picker(w, cx)),
+                        ),
+                ),
+            ))
+            .child(rust_ops_ui::motion::enter_slide(
+                gpui::SharedString::from(format!("picker-card-enter-{mode:?}")),
+                0.,
+                8.,
+                rust_ops_ui::motion::NORMAL,
+                motion,
+                div().child(modal_card),
+            ))
             .into_any_element()
     }
 }

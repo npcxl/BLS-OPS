@@ -11,7 +11,24 @@ pub(super) fn snapshot(steps: &[AgentToolStep]) -> Option<&str> {
         .map(|s| s.output.as_str())
 }
 pub(super) fn read(steps: &[AgentToolStep]) -> Option<Plan> {
-    snapshot(steps).and_then(Plan::parse)
+    let mut plan = Plan::parse(snapshot(steps)?)?;
+    // Preserve the actual receipt. A parent cannot close before all its checks.
+    for phase in &mut plan.phases {
+        phase.status = phase_status(phase);
+    }
+    Some(plan)
+}
+
+pub(super) fn phase_status(phase: &rust_ops_agent::plan::Phase) -> Status {
+    if phase.status != Status::Completed {
+        return phase.status;
+    }
+    for status in [Status::Blocked, Status::InProgress, Status::Pending] {
+        if phase.checks.iter().any(|c| c.status == status) {
+            return status;
+        }
+    }
+    Status::Completed
 }
 
 pub(super) fn active_summary(plan: &Plan) -> Option<(usize, usize, String)> {
@@ -54,6 +71,7 @@ pub(super) fn line(
     nested: bool,
     live: bool,
     reduce: bool,
+    motion_key: Option<String>,
 ) -> Div {
     let marker: AnyElement = match status {
         Status::Completed => div()
@@ -64,7 +82,19 @@ pub(super) fn line(
             .flex()
             .items_center()
             .justify_center()
-            .child(Icon::Check.tinted(if nested { 9. } else { 10. }, p.success))
+            .child(if let Some(key) = motion_key.filter(|_| live && !reduce) {
+                rust_ops_ui::motion::pop_icon(
+                    key,
+                    Icon::Check,
+                    if nested { 9. } else { 10. },
+                    p.success,
+                    true,
+                )
+            } else {
+                Icon::Check
+                    .tinted(if nested { 9. } else { 10. }, p.success)
+                    .into_any_element()
+            })
             .into_any_element(),
         Status::InProgress if live => div()
             .flex_none()
@@ -133,12 +163,32 @@ pub(super) fn checklist_rows(
     plan: &Plan,
     live: bool,
     reduce: bool,
+    motion: bool,
+    id: MessageId,
 ) -> Div {
     let mut list = div().w_full().flex().flex_col();
-    for phase in &plan.phases {
-        list = list.child(line(p, l, phase.status, &phase.title, false, live, reduce));
-        for child in &phase.checks {
-            list = list.child(line(p, l, child.status, &child.title, true, live, reduce));
+    for (pi, phase) in plan.phases.iter().enumerate() {
+        list = list.child(line(
+            p,
+            l,
+            phase.status,
+            &phase.title,
+            false,
+            live,
+            reduce,
+            motion.then(|| format!("plan-ok-{id}-{pi}")),
+        ));
+        for (ci, child) in phase.checks.iter().enumerate() {
+            list = list.child(line(
+                p,
+                l,
+                child.status,
+                &child.title,
+                true,
+                live,
+                reduce,
+                motion.then(|| format!("plan-ok-{id}-{pi}-{ci}")),
+            ));
         }
     }
     list
@@ -147,11 +197,12 @@ pub(super) fn checklist_rows(
 pub(super) fn panel(
     app: &DesktopApp,
     owner: WeakEntity<DesktopApp>,
-    id: MessageId,
+    message: &RenderMessage,
     plan: &Plan,
-    live: bool,
     reduce: bool,
 ) -> Div {
+    let id = message.id;
+    let live = message.streaming;
     let p = app.palette();
     let l = app.lang();
     let done = plan
@@ -160,7 +211,12 @@ pub(super) fn panel(
         .filter(|phase| phase.status == Status::Completed)
         .count();
     let total = plan.phases.len();
-    let all_done = total > 0 && done == total;
+    let all_done = total > 0
+        && done == total
+        && !live
+        && !message.cancelled
+        && message.error.is_none()
+        && message.finish == progress::Finish::Reply;
     let active = plan
         .phases
         .iter()
@@ -181,12 +237,6 @@ pub(super) fn panel(
     };
     let title_label = if live {
         l.pick("任务进度", "Task progress").to_owned()
-    } else if all_done {
-        if l == Language::En {
-            format!("Completed {total} steps")
-        } else {
-            format!("已完成全部 {total} 个阶段")
-        }
     } else {
         l.pick("计划进度", "Plan progress").to_owned()
     };
@@ -225,7 +275,7 @@ pub(super) fn panel(
                     } else {
                         Icon::Tasks
                     }
-                    .tinted(13.5, icon_color),
+                    .tinted(14., icon_color),
                 )
                 .child(
                     div()
@@ -272,14 +322,21 @@ pub(super) fn panel(
                 })
                 .when(expanded, |row| row.child(div().flex_1()))
                 .when(!live && !all_done, |row| {
-                    row.child(
-                        div()
-                            .text_size(p.text(11.5))
-                            .text_color(p.fg_subtle)
-                            .child(l.pick("未完成", "Incomplete")),
-                    )
+                    row.child(div().text_size(p.text(11.5)).text_color(p.fg_subtle).child(
+                        if done == total && !message.cancelled && message.error.is_none() {
+                            message.finish.label(l)
+                        } else {
+                            l.pick("未完成", "Incomplete")
+                        },
+                    ))
                 })
-                .child(if expanded { Icon::Down } else { Icon::Next }.tinted(12., p.fg_subtle))
+                .child(rust_ops_ui::motion::AnimatedChevron::new(
+                    format!("plan-ch-{id}"),
+                    expanded,
+                    12.,
+                    p.fg_subtle,
+                    app.config.ui.interface_motion && !reduce,
+                ))
                 .on_click(move |_: &ClickEvent, window, cx| {
                     let _ = owner.update(cx, |a, cx| {
                         if !a.workspace.expanded_plans.remove(&id) {
@@ -293,27 +350,34 @@ pub(super) fn panel(
                 }),
         );
 
+    let motion = app.config.ui.interface_motion && !reduce;
     if live || expanded {
-        card = card.child(
-            div().w_full().h(px(2.)).bg(p.hairline).child(
-                div()
-                    .h_full()
-                    .w(gpui::relative(ratio))
-                    .bg(if all_done { p.success } else { p.ai }),
-            ),
-        );
+        card = card.child(rust_ops_ui::motion::AnimatedProgressBar::new(
+            format!("plan-bar-{id}"),
+            ratio,
+            &p,
+            if all_done { p.success } else { p.ai },
+            motion,
+        ));
     }
 
     if expanded {
-        card = card.child(
-            div()
-                .id(format!("phase-tree-{id}"))
-                .max_h(px(250.))
-                .overflow_y_scroll()
-                .px(px(12.))
-                .py(px(7.))
-                .child(checklist_rows(&p, l, plan, live, reduce)),
-        );
+        card = card.child(rust_ops_ui::motion::enter_slide(
+            format!("plan-open-{id}"),
+            0.,
+            -4.,
+            rust_ops_ui::motion::FAST,
+            motion,
+            div().w_full().child(
+                div()
+                    .id(format!("phase-tree-{id}"))
+                    .max_h(px(250.))
+                    .overflow_y_scroll()
+                    .px(px(12.))
+                    .py(px(7.))
+                    .child(checklist_rows(&p, l, plan, live, reduce, motion, id)),
+            ),
+        ));
     }
     card
 }

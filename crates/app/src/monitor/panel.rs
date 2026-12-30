@@ -5,7 +5,7 @@ use rust_ops_common::ids::ServerId;
 use rust_ops_ui::{
     icons::Icon,
     theme::{Language, OpsPalette},
-    widgets::{button, dot, icon_button, progress_bar, ButtonKind},
+    widgets::{button, dot, icon_button, ButtonKind},
 };
 
 pub(super) fn row() -> Div {
@@ -66,11 +66,19 @@ pub(super) fn colors(p: &OpsPalette) -> [Rgba; 2] {
         gpui::rgb(if p.dark { 0x4edcc5 } else { 0x008c79 }),
     ]
 }
-fn metrics(p: &OpsPalette, l: Language, r: &Reading, width: f32) -> Div {
+fn metrics(
+    p: &OpsPalette,
+    l: Language,
+    r: &Reading,
+    width: f32,
+    id: ServerId,
+    motion: bool,
+) -> Div {
     let wide = width >= 800. * p.scale;
     let stacked = width < 440. * p.scale || (wide && width < 880. * p.scale);
     let [blue, teal] = colors(p);
-    let tile = |label: &'static str,
+    let tile = |key: &'static str,
+                label: &'static str,
                 icon: Icon,
                 value: String,
                 sub: String,
@@ -102,7 +110,13 @@ fn metrics(p: &OpsPalette, l: Language, r: &Reading, width: f32) -> Div {
                     )
                     .child(caption(p).child(sub)),
             )
-            .child(progress_bar(p, pct.unwrap_or(0.) as f32 / 100., tone))
+            .child(rust_ops_ui::motion::AnimatedProgressBar::new(
+                format!("mon-{id}-{key}"),
+                pct.unwrap_or(0.) as f32 / 100.,
+                p,
+                tone,
+                motion,
+            ))
     };
     let ram = r.memory.as_ref();
     let mem = ram.map(|m| m.usage_percent);
@@ -141,8 +155,17 @@ fn metrics(p: &OpsPalette, l: Language, r: &Reading, width: f32) -> Div {
         .when(!wide, |d| d.flex_col())
         .child(
             pair()
-                .child(tile("CPU", Icon::Pulse, percent(r.cpu), cores, r.cpu, blue))
                 .child(tile(
+                    "cpu",
+                    "CPU",
+                    Icon::Pulse,
+                    percent(r.cpu),
+                    cores,
+                    r.cpu,
+                    blue,
+                ))
+                .child(tile(
+                    "mem",
                     l.pick("内存", "Memory"),
                     Icon::Memory,
                     percent(mem),
@@ -154,6 +177,7 @@ fn metrics(p: &OpsPalette, l: Language, r: &Reading, width: f32) -> Div {
         .child(
             pair()
                 .child(tile(
+                    "disk",
                     l.pick("磁盘", "Disk"),
                     Icon::Disk,
                     percent(disk_used),
@@ -162,6 +186,7 @@ fn metrics(p: &OpsPalette, l: Language, r: &Reading, width: f32) -> Div {
                     blue,
                 ))
                 .child(tile(
+                    "load",
                     l.pick("负载 · 1 分钟", "Load · 1 min"),
                     Icon::Tasks,
                     load,
@@ -199,6 +224,18 @@ impl DesktopApp {
             .map(|s| s.name.clone())
             .unwrap_or_default();
         let refresh = l.pick("立即刷新", "Refresh now");
+        let live_pulse =
+            m.pending.is_some() || (!m.paused && m.error.is_none() && m.latest.is_some());
+        let indicator: AnyElement = if live_pulse {
+            rust_ops_ui::motion::pulse_dot(
+                format!("mon-live-{id}"),
+                6.,
+                tone,
+                self.motion_enabled(cx),
+            )
+        } else {
+            dot(tone).into_any_element()
+        };
         row()
             .w_full()
             .bg(p.content)
@@ -206,12 +243,12 @@ impl DesktopApp {
             .border_color(p.line)
             .flex_none()
             .px(px(10.))
-            .h(px(42.))
+            .h(px(36.))
             .gap(px(3.))
             .child(
                 row()
                     .flex_1()
-                    .child(dot(tone))
+                    .child(indicator)
                     .child(div().text_size(p.text(12.)).truncate().child(status))
                     .child(caption(&p).flex_1().child(name)),
             )
@@ -222,7 +259,7 @@ impl DesktopApp {
                     .gap(px(4.))
                     .tooltip(hint(&p, l.pick("采集间隔", "Sampling interval")))
                     .child(format!("{} {}", interval, l.pick("秒", "s")))
-                    .child(Icon::Down.symbol(10., p.fg_muted))
+                    .child(Icon::Down.symbol(12., p.fg_muted))
                     .on_click(cx.listener(move |a, e: &ClickEvent, _, cx| {
                         a.monitor_interval_menu(id, interval, e.position(), cx)
                     })),
@@ -254,7 +291,7 @@ impl DesktopApp {
                     .tooltip(hint(&p, refresh))
                     .aria_label(refresh)
                     .child(Icon::Refresh.symbol(
-                        15.,
+                        14.,
                         if m.pending.is_some() {
                             p.fg_subtle
                         } else {
@@ -329,6 +366,7 @@ impl DesktopApp {
                     ),
             );
         }
+        let motion = self.motion_enabled(cx);
         if let Some(r) = m.latest.as_ref() {
             let time = m
                 .history
@@ -363,7 +401,7 @@ impl DesktopApp {
                                 .child(format!("{} {uptime}  ·  {time}", l.pick("已运行", "Up"))),
                         ),
                 )
-                .child(metrics(&p, l, r, width));
+                .child(metrics(&p, l, r, width, id, motion));
             for gpu in &r.gpus {
                 body = body.child(
                     card(&p)
@@ -375,10 +413,12 @@ impl DesktopApp {
                                 )
                                 .child(percent(Some(gpu.utilization_percent))),
                         )
-                        .child(progress_bar(
-                            &p,
+                        .child(rust_ops_ui::motion::AnimatedProgressBar::new(
+                            format!("mon-gpu-{id}-{}", gpu.index),
                             gpu.utilization_percent as f32 / 100.,
+                            &p,
                             p.accent,
+                            motion,
                         ))
                         .child(caption(&p).child(format!(
                             "{} / {}   ·   {:.0} °C",
@@ -399,7 +439,7 @@ impl DesktopApp {
                     .flex_col()
                     .items_center()
                     .gap(px(10.))
-                    .child(Icon::Pulse.symbol(26., p.accent))
+                    .child(Icon::Pulse.symbol(24., p.accent))
                     .child(caption(&p).child(if m.paused {
                         l.pick("已暂停采集", "Sampling paused")
                     } else {

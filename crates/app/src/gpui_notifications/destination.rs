@@ -1,6 +1,7 @@
 //! In-memory notification targets. Neither session IDs nor commands are
 //! serialized into a desktop alert. Activation can only navigate.
 use super::*;
+use crate::gpui_chat::progress::Finish;
 use rust_ops_common::{
     events::ChatOutcome,
     ids::{MessageId, SessionId, TaskId, ToolCallId},
@@ -14,6 +15,7 @@ pub(crate) enum Destination {
     Background(TaskId),
     Job(uuid::Uuid),
     Reply(SessionId, MessageId),
+    Review(SessionId, MessageId, Finish),
     Approval(SessionId, MessageId, ToolCallId),
     Question(SessionId, MessageId),
 }
@@ -66,7 +68,9 @@ impl Targets {
                 .tasks
                 .remove(task_id)
                 .unwrap_or(Destination::Background(*task_id));
-            if let Destination::Question(session, turn) = route {
+            if let Destination::Question(session, turn) | Destination::Review(session, turn, _) =
+                route
+            {
                 if !matches!(outcome, TaskOutcome::Succeeded) {
                     return Destination::Reply(session, turn);
                 }
@@ -110,18 +114,24 @@ impl DesktopApp {
         else {
             return;
         };
-        let waiting = matches!(outcome, ChatOutcome::Completed { .. })
-            && self.chat.reply_requests_input(session, turn);
+        let finish = match outcome {
+            ChatOutcome::Completed { .. } => self
+                .chat
+                .reply_steps(session, turn)
+                .map(Finish::from_raw)
+                .unwrap_or(Finish::Review),
+            _ => Finish::Reply,
+        };
         let targets = &mut self.workspace.notices.targets.tasks;
         if targets.len() >= 512 {
             targets.clear()
         }
         targets.insert(
             active.task_id,
-            if waiting {
-                Destination::Question(session, turn)
-            } else {
-                Destination::Reply(session, turn)
+            match finish {
+                Finish::Question => Destination::Question(session, turn),
+                Finish::Reply => Destination::Reply(session, turn),
+                other => Destination::Review(session, turn, other),
             },
         );
     }
@@ -155,6 +165,7 @@ impl DesktopApp {
         self.workspace.notices.clear_banner();
         match route {
             Destination::Approval(session, turn, _)
+            | Destination::Review(session, turn, _)
             | Destination::Question(session, turn)
             | Destination::Reply(session, turn)
                 if self.chat.sessions.iter().any(|v| v.id == session) =>

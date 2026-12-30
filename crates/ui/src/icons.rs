@@ -1,13 +1,10 @@
-//! Small, monochrome vector glyphs shared by the native workspace.
+//! Unified monochrome Lucide vector glyphs shared across Windows and macOS.
 //! Geometry is embedded in the executable and rasterized by GPUI at display scale.
-use gpui::{div, prelude::*, px, svg, Div, Rgba, Svg};
+use gpui::{div, prelude::*, px, svg, AnyElement, Div, Rgba, Svg};
 
 use crate::theme::OpsPalette;
 
 mod art;
-mod fluent;
-#[cfg(windows)]
-pub(crate) use fluent::init_symbols;
 mod motion;
 mod poses;
 
@@ -21,6 +18,10 @@ impl Icon {
 
     pub fn tinted(self, size: f32, color: Rgba) -> Svg {
         self.at(size).text_color(color)
+    }
+
+    pub fn symbol(self, side: f32, ink: Rgba) -> AnyElement {
+        self.tinted(side, ink).into_any_element()
     }
 }
 

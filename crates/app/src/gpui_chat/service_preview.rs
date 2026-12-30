@@ -1,4 +1,5 @@
 //! Keep the original observation and load current config metadata separately.
+mod rows;
 use super::services::{investigate, kind_label, service_icon, state_badge, state_label};
 use super::*;
 use crate::{
@@ -17,6 +18,10 @@ pub(crate) struct ServicePreview {
 }
 
 impl ServicePreview {
+    fn same_list(&self, message: MessageId, key: &str, server: ServerId) -> bool {
+        self.message == message && self.key == key && self.server == server
+    }
+
     fn selected(&self, snapshot: &Snapshot) -> Option<usize> {
         // Store the original row index, never its position in a sorted/filtered result.
         self.detail
@@ -60,6 +65,19 @@ impl DesktopApp {
             }
             source.server
         };
+        // A detail opened from chat and the same row opened from the panel
+        // share one selection. Keep the panel's search and scroll position.
+        if let Some(index) = detail {
+            if self
+                .workspace
+                .service_preview
+                .as_ref()
+                .is_some_and(|view| view.same_list(id, key, server))
+            {
+                self.select_snapshot_detail(id, key, index, w, cx);
+                return;
+            }
+        }
         let query = self
             .workspace
             .card_search
@@ -129,6 +147,57 @@ impl DesktopApp {
         Some((view.message, &view.key, view.detail?))
     }
 
+    fn select_snapshot_detail(
+        &mut self,
+        id: MessageId,
+        key: &str,
+        index: usize,
+        w: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let reusable = {
+            let messages = self.render_messages.borrow();
+            let Some((source, archived)) = messages
+                .iter()
+                .find(|m| m.id == id)
+                .and_then(|m| lookup(m, key))
+            else {
+                return;
+            };
+            let Some(service) = source.items.get(index) else {
+                return;
+            };
+            let Some(view) = self
+                .workspace
+                .service_preview
+                .as_ref()
+                .filter(|v| v.same_list(id, key, source.server))
+            else {
+                return;
+            };
+            view.detail == Some(index)
+                && (archived
+                    || self
+                        .workspace
+                        .native
+                        .data
+                        .config_files
+                        .as_ref()
+                        .is_some_and(|panel| {
+                            panel.reusable_for(self.file_target(), source.server, service)
+                        }))
+        };
+        if !reusable {
+            if let Some(view) = self.workspace.service_preview.as_mut() {
+                view.detail = Some(index);
+            }
+            self.workspace.native.data.config_files = None;
+        }
+        // refresh_inspector starts discovery only if there is no current request.
+        self.show_inspector(AuxTab::Services, cx);
+        self.focus_composer(w, cx);
+    }
+
     pub(super) fn inspect_snapshot(
         &mut self,
         id: MessageId,
@@ -139,24 +208,17 @@ impl DesktopApp {
     ) {
         if let Some(key) = key.strip_prefix("panel-") {
             // A click inside the panel must not overwrite its own search with the chat's.
-            if let Some(panel) = self
-                .workspace
-                .service_preview
-                .as_mut()
-                .filter(|p| p.key == key && p.message == id)
-            {
-                panel.detail = Some(index);
-                // The list field is about to unmount. Keep shortcuts on a visible focus path.
-                self.focus_composer(w, cx);
-                self.load_selected_config(cx);
-                cx.notify();
-            }
+            self.select_snapshot_detail(id, key, index, w, cx);
         } else {
             self.preview_services(id, key, Some(index), w, cx);
         }
     }
 
-    pub(crate) fn render_service_preview(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_service_preview(
+        &self,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let view = self.workspace.service_preview.as_ref()?;
         let id = view.message;
         let key = &view.key;
@@ -167,7 +229,14 @@ impl DesktopApp {
             return None;
         }
         if let Some(row) = view.selected(snapshot) {
-            return Some(self.snapshot_detail(view, snapshot, &snapshot.items[row], history, cx));
+            return Some(self.snapshot_detail(
+                view,
+                snapshot,
+                &snapshot.items[row],
+                history,
+                width,
+                cx,
+            ));
         }
         let p = self.palette();
         let l = self.lang();
@@ -187,7 +256,12 @@ impl DesktopApp {
             index,
             reduce: cx.reduce_motion(),
         };
-        let card = view.inventory(format!("panel-{key}"), snapshot, history, Some(&query));
+        let card = view.inventory(
+            format!("panel-{key}"),
+            snapshot,
+            history,
+            Some((&query, width)),
+        );
         Some(
             card.flex_1()
                 .min_h(px(0.))
@@ -204,6 +278,7 @@ impl DesktopApp {
         snapshot: &Snapshot,
         service: &Observed,
         archived: bool,
+        width: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let l = self.lang();
@@ -300,7 +375,7 @@ impl DesktopApp {
                     .id("service-follow-up")
                     .min_h(px(32.))
                     .px(px(14.))
-                    .motion_icon(Icon::Chat, 15., IconInk::solid(p.on_accent))
+                    .motion_icon(Icon::Chat, 14., IconInk::solid(p.on_accent))
                     .child(l.pick("在对话中追问", "Ask in chat"))
                     .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
                         a.workspace.expanded = false;
@@ -321,9 +396,7 @@ impl DesktopApp {
                         l.pick("复制依据", "Copy evidence"),
                     ))
                     .when(
-                        !online
-                            || self.workspace.expanded
-                            || self.config.ui.right_panel_width >= 440. * p.scale,
+                        !online || self.workspace.expanded || width >= 440. * p.scale,
                         |b| b.child(l.pick("复制依据", "Copy evidence")),
                     )
                     .on_click(move |_: &ClickEvent, _, cx: &mut App| {
@@ -475,7 +548,7 @@ impl DesktopApp {
                                 c.child(div().flex().flex_wrap().gap(px(5.)).children(
                                     service.ports.iter().map(|s| {
                                         div()
-                                            .rounded(px(4.))
+                                            .rounded(px(6.))
                                             .bg(p.surface2)
                                             .px(px(7.))
                                             .py(px(4.))
@@ -556,301 +629,6 @@ impl DesktopApp {
     }
 }
 
-impl timeline::Timeline<'_> {
-    // Keep the header fixed. Resolve visible rows by original snapshot index.
-    pub(super) fn panel_service_rows(
-        &self,
-        key: String,
-        rows: Vec<(usize, Option<String>)>,
-    ) -> AnyElement {
-        let owner = self.owner.clone();
-        let id = self.message.id;
-        let reduce = self.reduce;
-        gpui::uniform_list(
-            format!("services-{key}"),
-            rows.len(),
-            move |range, _, cx| {
-                let Some(entity) = owner.upgrade() else {
-                    return vec![];
-                };
-                let app = entity.read(cx);
-                let messages = app.render_messages.borrow();
-                let Some((index, message)) = messages.iter().enumerate().find(|(_, m)| m.id == id)
-                else {
-                    return vec![];
-                };
-                let Some((snapshot, history)) = lookup(message, key.trim_start_matches("panel-"))
-                else {
-                    return vec![];
-                };
-                let p = app.palette();
-                let timeline = timeline::Timeline {
-                    p: &p,
-                    lang: app.lang(),
-                    app,
-                    owner: owner.clone(),
-                    message,
-                    index,
-                    reduce,
-                };
-                range
-                    .map(|pos| {
-                        let (idx, previous) = &rows[pos];
-                        let Some(item) = snapshot.items.get(*idx) else {
-                            return div();
-                        };
-                        timeline.service_row(
-                            &key,
-                            *idx,
-                            item,
-                            snapshot.server,
-                            history,
-                            previous.as_deref(),
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            },
-        )
-        .track_scroll(&self.app.workspace.service_scroll)
-        .w_full()
-        .flex_1()
-        .min_h(px(0.))
-        .into_any_element()
-    }
-    pub(super) fn service_row(
-        &self,
-        list: &str,
-        index: usize,
-        item: &Observed,
-        server: rust_ops_common::ids::ServerId,
-        history: bool,
-        prior: Option<&str>,
-    ) -> Div {
-        let p = self.p;
-        let l = self.lang;
-        let id = self.message.id;
-        let owner = self.owner.clone();
-        let key = format!("{list}/{index}");
-        let source = list.strip_prefix("panel-").unwrap_or(list);
-        let selected = self.app.config.ui.right_panel_visible
-            && self.app.aux_tab == crate::gpui_app::AuxTab::Services
-            && self.app.selected_service() == Some((id, source, index));
-        let side = list.starts_with("panel-");
-        let compact = if side {
-            !self.app.workspace.expanded && self.app.config.ui.right_panel_width < 380. * p.scale
-        } else {
-            self.app
-                .workspace
-                .reading
-                .inner(self.app.workspace.center_width)
-                < 380. * p.scale
-        };
-        let kind = kind_label(&item.kind);
-        let desc = item.description();
-        let paths = item.recorded_paths();
-        let subline = if kind.is_empty() {
-            desc.to_owned()
-        } else if desc.is_empty() {
-            kind.to_owned()
-        } else {
-            format!("{kind}  ·  {desc}")
-        };
-        let mut hint = if subline.is_empty() {
-            item.name.clone()
-        } else {
-            format!("{}\n{}", item.name, subline)
-        };
-        for value in paths
-            .iter()
-            .copied()
-            .chain(item.ports.first().map(String::as_str))
-            .take(3)
-        {
-            hint.push('\n');
-            hint.push_str(value);
-        }
-        // The panel uses fixed-height virtual rows. Prioritise an actual location
-        // over a long tag or container ID; the tooltip retains the full detail.
-        let location = paths
-            .first()
-            .copied()
-            .or_else(|| item.ports.first().map(String::as_str));
-        let subline = if let Some(value) = location.filter(|_| side || compact) {
-            let short = abbreviated_location(value);
-            if kind.is_empty() {
-                short
-            } else {
-                format!("{kind}  ·  {short}")
-            }
-        } else {
-            subline
-        };
-        let body = div()
-            .flex_1()
-            .min_w(px(0.))
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(
-                div()
-                    .w_full()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(p.text(14.))
-                    .line_height(p.text(20.))
-                    .child(item.name.clone()),
-            )
-            .when(!subline.is_empty(), |d| {
-                d.child(
-                    div()
-                        .w_full()
-                        .truncate()
-                        .text_color(p.fg_subtle)
-                        .text_size(p.text(12.))
-                        .line_height(p.text(17.))
-                        .child(subline),
-                )
-            });
-        let body = body.when(!side && !compact, |d| {
-            let info = [
-                (Icon::Network, item.ports.first().map(String::as_str)),
-                (Icon::File, paths.first().copied()),
-            ];
-            d.when(!paths.is_empty() || !item.ports.is_empty(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .min_w_0()
-                        .gap(px(8.))
-                        .mt(px(2.))
-                        .children(info.into_iter().filter_map(|(icon, value)| {
-                            Some(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .min_w_0()
-                                    .when(icon == Icon::Network, |d| d.flex_none().max_w(px(160.)))
-                                    .text_size(p.text(11.5))
-                                    .text_color(p.fg_muted)
-                                    .child(icon.symbol(12., p.fg_muted))
-                                    .child(div().min_w_0().truncate().child(value?.to_owned())),
-                            )
-                        })),
-                )
-            })
-        });
-        let action = |icon: Icon, label: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(5.))
-                .px(px(if compact || side { 5. } else { 7. }))
-                .h(p.text(28.))
-                .rounded(px(4.))
-                .flex_none()
-                .cursor_pointer()
-                .hover(move |s| s.bg(p.fg.opacity(0.065)))
-                .text_size(p.text(12.))
-                .text_color(p.fg_muted)
-                .line_height(p.text(17.))
-                .child(icon.symbol(if icon == Icon::Next { 11. } else { 14. }, p.fg_muted))
-                .when(!side && !compact && icon != Icon::Next, |d| d.child(label))
-        };
-        let list = list.to_owned();
-        let mut row = div()
-            .id(format!("svc-{key}"))
-            .when(side, |d| d.h(p.text(54.)).overflow_hidden())
-            .flex()
-            .items_center()
-            .w_full()
-            .min_w(px(0.))
-            .relative()
-            .rounded(px(5.))
-            .px(px(9.))
-            .py(px(7.))
-            .gap(px(if compact || side { 6. } else { 10. }))
-            .cursor_pointer()
-            .when(selected, |r| {
-                r.bg(p.active).child(rust_ops_ui::widgets::selection_bar(p))
-            })
-            .hover(move |r| r.bg(if selected { p.active } else { p.hover }))
-            .aria_label(format!("{} {}", l.pick("详情", "Details"), item.name))
-            .tooltip(crate::gpui_chrome::hint(p, &hint))
-            .when(!compact, |r| {
-                r.child(
-                    div()
-                        .flex_none()
-                        .size(px(30.))
-                        .rounded(px(5.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(if selected { p.surface1 } else { p.surface2 })
-                        .child(
-                            service_icon(&item.kind)
-                                .tinted(17., if selected { p.ai } else { p.fg_muted }),
-                        ),
-                )
-            })
-            .child(body)
-            .when_some(prior, |d, s| {
-                d.child(
-                    div()
-                        .min_w(px(0.))
-                        .truncate()
-                        .text_size(p.text(12.))
-                        .text_color(p.fg_muted)
-                        .child(format!("{} →", state_label(s, l))),
-                )
-            })
-            .child(
-                state_badge(p, item, l)
-                    .w(p.text(if l == Language::En { 103. } else { 65. }))
-                    .flex_none(),
-            )
-            .when(!side, |r| {
-                r.child(
-                    action(Icon::Next, l.pick("详情", "Details"))
-                        .id(format!("open-{key}"))
-                        .aria_label(l.pick("详情", "Details"))
-                        .tooltip(crate::gpui_chrome::hint(
-                            p,
-                            l.pick("在右侧查看详情", "View details"),
-                        )),
-                )
-            })
-            .on_click(move |_: &ClickEvent, w, cx| {
-                let _ = owner.update(cx, |a, cx| a.inspect_snapshot(id, &list, index, w, cx));
-            });
-        if !history
-            && !item.identity.is_empty()
-            && self.app.selected_server == Some(server)
-            && self.app.file_target().is_some_and(|t| t.1 == server)
-        {
-            let target = (
-                server,
-                item.kind.clone(),
-                item.identity.clone(),
-                item.name.clone(),
-            );
-            let previous = item.state.clone();
-            let owner = self.owner.clone();
-            row = row.child(
-                action(Icon::Refresh, l.pick("重新核验", "Recheck"))
-                    .id(format!("recheck-{key}"))
-                    .tooltip(crate::gpui_chrome::hint(p, l.pick("重新核验", "Recheck")))
-                    .on_click(move |_: &ClickEvent, _, cx: &mut App| {
-                        cx.stop_propagation();
-                        let _ = owner.update(cx, |a, cx| a.recheck_service(&target, &previous, cx));
-                    }),
-            );
-        }
-        div().w_full().min_w(px(0.)).my(px(1.)).child(row)
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -887,6 +665,10 @@ mod tests {
             snapshot.items[view.selected(&snapshot).unwrap()].name,
             "custom-runner"
         );
+        assert!(view.same_list(id, "test", server));
+        assert!(!view.same_list(MessageId::new(), "test", server));
+        assert!(!view.same_list(id, "different", server));
+        assert!(!view.same_list(id, "test", ServerId::new()));
         snapshot.server = ServerId::new();
         assert_eq!(view.selected(&snapshot), None);
         snapshot.server = server;
@@ -946,44 +728,4 @@ mod tests {
         assert!(lookup(&rendered, &format!("archive-{}-0", MessageId::new())).is_none());
         assert!(lookup(&rendered, &ToolCallId::new().to_string()).is_none());
     }
-}
-
-fn abbreviated_location(value: &str) -> String {
-    if value.chars().count() <= 31 || !value.starts_with('/') {
-        return value.to_owned();
-    }
-    let last = value
-        .trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .unwrap_or(value);
-    if last.chars().count() > 26 {
-        let end = last
-            .chars()
-            .skip(last.chars().count() - 22)
-            .collect::<String>();
-        return format!("/…/…{end}");
-    }
-    let mut path = last;
-    for (i, _) in value.rmatch_indices('/').skip(1) {
-        let candidate = &value[i + 1..];
-        if candidate.chars().count() > 27 {
-            break;
-        }
-        path = candidate;
-    }
-    format!("/…/{path}")
-}
-
-#[test]
-fn panel_locations_keep_the_filename_and_never_change_the_actual_path() {
-    let full = "/opt/project/very/long/deployment/路径/compose.yml";
-    let shown = abbreviated_location(full);
-    assert!(shown.ends_with("/路径/compose.yml") && shown.chars().count() <= 31);
-    assert_eq!(abbreviated_location("/opt/app"), "/opt/app");
-    assert_eq!(abbreviated_location("127.0.0.1:3000"), "127.0.0.1:3000");
-    assert!(
-        abbreviated_location("/custom/生产环境/服务配置文件超长名字测试abcdef1234567890.yaml")
-            .ends_with(".yaml")
-    );
 }

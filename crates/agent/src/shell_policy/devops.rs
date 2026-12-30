@@ -1,44 +1,9 @@
 //! DevOps, runtime, firewall, shell-wrapper, and privilege-wrapper classification.
-use super::{
-    classify_command, classify_segment, critical_path, first_positional, severe_write, unknown,
-    write,
-};
+use super::{classify_command, classify_segment, critical_path, severe_write, unknown, write};
 use crate::permission::CommandRisk;
 
 pub(super) fn classify(executable: &str, args: &[String]) -> Option<CommandRisk> {
     let risk = match executable {
-        "ufw" => {
-            let action = first_positional(args, &[]).unwrap_or("");
-            if matches!(action, "status" | "version" | "show") {
-                CommandRisk::ReadOnly
-            } else {
-                severe_write("ufw 防火墙规则修改可能中断 SSH 或服务访问")
-            }
-        }
-        "firewall-cmd" => {
-            let mutating = args.iter().any(|arg| {
-                arg.starts_with("--add-")
-                    || arg.starts_with("--remove-")
-                    || arg.starts_with("--set-")
-                    || arg.starts_with("--change-")
-                    || matches!(
-                        arg.as_str(),
-                        "--reload" | "--complete-reload" | "--panic-on" | "--panic-off"
-                    )
-            });
-            let safe = args.iter().all(|arg| {
-                arg.starts_with("--list-")
-                    || arg.starts_with("--get-")
-                    || arg.starts_with("--query-")
-                    || matches!(arg.as_str(), "--state" | "--version" | "--help")
-                    || arg.starts_with("--zone=")
-            });
-            if !mutating && !args.is_empty() && safe {
-                CommandRisk::ReadOnly
-            } else {
-                severe_write("firewall-cmd 防火墙变更可能影响服务器连通性")
-            }
-        }
         "sudo" | "doas" => classify_sudo(args),
         "su" => unknown("不允许通过 su 切换用户执行命令"),
         "timeout" => classify_timeout(args),
@@ -290,6 +255,18 @@ fn classify_shell(executable: &str, args: &[String]) -> CommandRisk {
             .get(index)
             .is_some_and(|p| p.starts_with('/') || p.starts_with("./"))
     {
+        // Only a literal file and the single no-exec switch. Do not extend
+        // this to interactive shells, startup scripts or an environment override.
+        if matches!(executable, "bash" | "sh" | "dash")
+            && args.len() == 2
+            && args[0] == "-n"
+            && args[1]
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(&c))
+            && !args[1].starts_with("/dev/")
+        {
+            return CommandRisk::ReadOnly;
+        }
         return write("检查脚本语法。");
     }
     if let Some(script_path) = args.get(index) {
@@ -299,7 +276,9 @@ fn classify_shell(executable: &str, args: &[String]) -> CommandRisk {
             return if args[index..].iter().any(|a| critical_path(a)) {
                 severe_write("脚本涉及关键系统路径，请确认目标。")
             } else {
-                write("执行本地脚本，请确认脚本与目标。")
+                unknown(
+                    "脚本文件内容和版本尚未核实，请先只读检查。能够拆解时，改用可分别核实的操作。",
+                )
             };
         }
     }
@@ -461,7 +440,7 @@ fn classify_sudo(args: &[String]) -> CommandRisk {
         }
         break;
     }
-    let inner = &args[index..];
+    let inner = args.get(index..).unwrap_or_default();
     if inner.is_empty() {
         return unknown("sudo 缺少可判定的子命令");
     }

@@ -86,10 +86,8 @@ impl OpenPanels {
         let count = order.len() + usize::from(!order.contains(&active));
         // Reserve room for new tab, expand and close. Never hide the active panel.
         let available = (width - 98.).max(0.);
-        // Cluster tabs include the server as well as the tool name.
-        let named = cluster
-            && (DesktopApp::server_tab(active) || order.iter().any(|t| DesktopApp::server_tab(*t)));
-        let (cell, cap) = if named { (168., 216.) } else { (115., 130.) };
+        let _ = cluster;
+        let (cell, cap) = (112., 136.);
         let cell = cell * scale;
         let overflow = if count > (available / cell).max(1.) as usize {
             48.
@@ -151,16 +149,20 @@ impl DesktopApp {
             p.scale,
             self.cluster().is_some(),
         );
+        let motion = self.motion_enabled(cx);
+        let active_ix = visible.iter().position(|&t| t == self.aux_tab);
         let mut bar = div()
+            .relative()
             .flex()
             .flex_1()
+            .h_full()
             .min_w(px(0.))
             .items_center()
             .gap(px(2.));
         for &tab in &visible {
             let selected = tab == self.aux_tab;
             let (icon, label) = self.inspector_label(tab);
-            let label = if self.cluster().is_some() && Self::server_tab(tab) {
+            let tooltip = if self.cluster().is_some() && Self::server_tab(tab) {
                 self.servers
                     .iter()
                     .find(|s| Some(s.id) == self.panel_server())
@@ -171,88 +173,102 @@ impl DesktopApp {
             bar = bar.child(
                 div()
                     .id(format!("panel-tab-{tab:?}"))
-                    .min_w(px(0.))
-                    .max_w(px(tab_width))
+                    .w(px(tab_width))
+                    .flex_none()
+                    .h_full()
+                    .relative()
                     .flex()
                     .items_center()
-                    .h(px(30.))
-                    .relative()
-                    .rounded(px(7.))
                     .cursor_pointer()
-                    .gap(px(5.))
-                    .pl(px(8.))
-                    .pr(px(if selected { 3. } else { 8. }))
-                    .text_size(p.text(12.5))
-                    .when(selected, |b| b.font_weight(gpui::FontWeight::MEDIUM))
-                    .text_color(if selected { p.fg } else { p.fg_muted })
-                    .when(selected, |b| {
-                        b.child(
-                            div()
-                                .absolute()
-                                .left(px(8.))
-                                .right(px(8.))
-                                .bottom(px(-6.))
-                                .h(px(2.))
-                                .rounded_full()
-                                .bg(p.accent),
-                        )
-                    })
-                    .hover(move |b| b.bg(p.hover))
-                    .tooltip(crate::gpui_chrome::hint(&p, &label))
-                    .map(|b| {
-                        if tab == AuxTab::Sql {
-                            b.child(self.sql_tab_icon(&p))
-                        } else {
-                            b.motion_icon(icon, 13.5, p.nav_icon(selected))
-                        }
-                    })
-                    .child(div().min_w(px(0.)).truncate().child(label))
-                    .when(selected, |b| {
-                        b.child(
-                            icon_button(&p)
-                                .id("close-active-tab")
-                                .flex_none()
-                                .px(px(4.))
-                                .aria_label(l.pick("关闭当前标签", "Close current tab"))
-                                .tooltip(crate::gpui_chrome::hint(
-                                    &p,
-                                    l.pick("关闭当前标签", "Close current tab"),
-                                ))
-                                .motion_icon(Icon::Close, 11., p.icon())
-                                .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
-                                    cx.stop_propagation();
-                                    if session != a.chat.current_session || tab != a.aux_tab {
-                                        return;
-                                    }
-                                    if let Some(id) = session {
-                                        if tab == AuxTab::Browser && a.close_browser_page(w, cx) {
-                                            return;
-                                        }
-                                        if tab == AuxTab::Output {
-                                            a.workspace.evidence = Default::default();
-                                        }
-                                        if tab == AuxTab::Services {
-                                            a.reset_service_filters(cx);
-                                        }
-                                        if tab == AuxTab::Logs {
-                                            a.workspace.logs.forget(id);
-                                        }
-                                        if let Some(next) = a.workspace.panels.close(id, tab) {
-                                            a.show_inspector(next, cx);
-                                            return;
-                                        }
-                                    }
-                                    a.workspace.expanded = false;
-                                    a.config.ui.right_panel_visible = false;
-                                    a.persist_config();
-                                    cx.notify();
-                                })),
-                        )
-                    })
+                    .tooltip(crate::gpui_chrome::hint(&p, &tooltip))
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .flex_1()
+                            .h(px(28.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.))
+                            .gap(px(5.))
+                            .pl(px(8.))
+                            .pr(px(if selected { 3. } else { 8. }))
+                            .text_size(p.text(12.5))
+                            .when(selected, |b| b.font_weight(gpui::FontWeight::MEDIUM))
+                            .text_color(if selected { p.fg } else { p.fg_muted })
+                            .hover(move |b| b.bg(p.hover))
+                            .map(|b| {
+                                if tab == AuxTab::Sql {
+                                    b.child(self.sql_tab_icon(&p))
+                                } else {
+                                    b.child(
+                                        icon.tinted(14., if selected { p.fg } else { p.fg_muted }),
+                                    )
+                                }
+                            })
+                            .child(div().min_w(px(0.)).truncate().child(label))
+                            .when(selected, |b| {
+                                b.child(
+                                    icon_button(&p)
+                                        .id("close-active-tab")
+                                        .flex_none()
+                                        .px(px(4.))
+                                        .aria_label(l.pick("关闭当前标签", "Close current tab"))
+                                        .tooltip(crate::gpui_chrome::hint(
+                                            &p,
+                                            l.pick("关闭当前标签", "Close current tab"),
+                                        ))
+                                        .motion_icon(Icon::Close, 12., p.icon())
+                                        .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
+                                            cx.stop_propagation();
+                                            if session != a.chat.current_session || tab != a.aux_tab
+                                            {
+                                                return;
+                                            }
+                                            if let Some(id) = session {
+                                                if tab == AuxTab::Browser
+                                                    && a.close_browser_page(w, cx)
+                                                {
+                                                    return;
+                                                }
+                                                if tab == AuxTab::Output {
+                                                    a.workspace.evidence = Default::default();
+                                                }
+                                                if tab == AuxTab::Services {
+                                                    a.reset_service_filters(cx);
+                                                }
+                                                if tab == AuxTab::Logs {
+                                                    a.workspace.logs.forget(id);
+                                                }
+                                                if let Some(next) =
+                                                    a.workspace.panels.close(id, tab)
+                                                {
+                                                    a.show_inspector(next, cx);
+                                                    return;
+                                                }
+                                            }
+                                            a.workspace.expanded = false;
+                                            a.config.ui.right_panel_visible = false;
+                                            a.persist_config();
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
+                    )
                     .on_click(
                         cx.listener(move |a, _: &ClickEvent, w, cx| a.activate_panel(tab, w, cx)),
                     ),
             );
+        }
+        if let Some(ix) = active_ix {
+            let indicator_left = ix as f32 * (tab_width + 2.) + 8.;
+            let indicator_w = (tab_width - 16.).max(20.);
+            bar = bar.child(rust_ops_ui::motion::SlidingUnderline::new(
+                "inspector-tab-underline",
+                indicator_left,
+                indicator_w,
+                p.accent,
+                motion,
+            ));
         }
         if !hidden.is_empty() {
             let label = l.pick("切换其他已打开的标签", "Switch to another open tab");
@@ -263,13 +279,13 @@ impl DesktopApp {
                     .flex_none()
                     .px(px(6.))
                     .gap(px(4.))
-                    .rounded(px(5.))
+                    .rounded(px(6.))
                     .text_size(p.text(12.))
                     .bg(p.surface2)
                     .aria_label(label)
                     .tooltip(crate::gpui_chrome::hint(&p, label))
                     .child(more.len().to_string())
-                    .child(Icon::Down.symbol(11., p.fg_muted))
+                    .child(Icon::Down.symbol(12., p.fg_muted))
                     .on_click(cx.listener(move |app, _: &ClickEvent, w, cx| {
                         if app.chat.current_session == session {
                             app.hidden_tabs_menu(&more, w.mouse_position(), cx);
@@ -334,13 +350,13 @@ mod tests {
     }
 
     #[test]
-    fn cluster_tools_have_room_for_server_names_and_preserve_the_active_tab() {
+    fn cluster_tools_stay_compact_and_preserve_the_active_tab() {
         let id = SessionId::new();
         let mut panels = OpenPanels::default();
         panels.show(id, Files);
         let normal = panels.layout(Some(id), Files, 380., 1., false);
         let cluster = panels.layout(Some(id), Files, 380., 1., true);
-        assert!(cluster.tab_width > normal.tab_width);
+        assert_eq!(cluster.tab_width, normal.tab_width);
         panels.show(id, Terminal);
         let narrow = panels.layout(Some(id), Terminal, 240., 1.35, true);
         assert_eq!(narrow.visible, [Terminal]);
@@ -616,7 +632,7 @@ impl DesktopApp {
                         .cursor_pointer()
                         .hover(move |d| d.bg(p.hover))
                         .active(move |d| d.bg(p.accent_soft))
-                        .child(icon.symbol(17., p.fg))
+                        .child(icon.symbol(16., p.fg))
                         .child(label)
                         .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
                             a.activate_panel(tab, w, cx)

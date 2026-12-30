@@ -5,8 +5,9 @@ use super::{
     files::{self, Details, Source},
     Identity,
 };
-use crate::gpui_app::DesktopApp;
+use crate::{gpui_app::DesktopApp, workflow::PanelPolicy};
 use gpui::{div, prelude::*, px, App, ClickEvent, ClipboardItem, Context, Div, FontWeight};
+use rust_ops_agent::Decision;
 use rust_ops_common::ids::{ServerId, SessionId};
 use rust_ops_ui::{
     icons::Icon,
@@ -22,6 +23,7 @@ pub(crate) struct ConfigPanel {
     request: Uuid,
     loading: bool,
     controls: Option<controls::Controls>,
+    review: Option<(PanelPolicy, Decision)>,
     data: Option<Details>,
     preview: Option<(usize, Uuid, Preview)>,
 }
@@ -31,6 +33,22 @@ enum Preview {
     Unavailable,
 }
 impl ConfigPanel {
+    pub(crate) fn reusable_for(
+        &self,
+        owner: Option<(SessionId, ServerId)>,
+        server: ServerId,
+        service: &super::Observed,
+    ) -> bool {
+        owner == Some(self.owner)
+            && self.owner.1 == server
+            && self.key.0 == server
+            && self.key.1 == service.kind
+            && !service.identity.is_empty()
+            && self.key.2 == service.identity
+            && self.key.3 == service.name
+            && (self.loading || self.data.is_some())
+    }
+
     pub(crate) fn server(&self) -> ServerId {
         self.owner.1
     }
@@ -53,23 +71,79 @@ fn label(source: Source, l: Language) -> &'static str {
 }
 impl DesktopApp {
     pub(crate) fn discover_service_config(&mut self, key: Identity, cx: &mut Context<Self>) {
+        self.start_config_discovery(key, None, cx);
+    }
+    fn start_config_discovery(
+        &mut self,
+        key: Identity,
+        approved: Option<Uuid>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(owner) = self.file_target().filter(|t| t.1 == key.0) else {
             return;
         };
         let Some(rt) = self.runtime.handle() else {
             return;
         };
-        let ssh = self.server_service.clone();
+        let Some(policy) = self.panel_policy(owner) else {
+            self.notify_error("无法核实服务器身份与权限，请重新连接后再检查。");
+            return;
+        };
+        if let Some(request) = approved {
+            if !self
+                .workspace
+                .native
+                .data
+                .config_files
+                .as_ref()
+                .is_some_and(|panel| {
+                    panel.matches(Some(owner), request)
+                        && panel.key == key
+                        && panel.review.as_ref().is_some_and(|(prior, gate)| {
+                            prior == &policy && matches!(gate, Decision::Confirm(_))
+                        })
+                })
+            {
+                self.notify_error("权限或目标已变化，请重新核对服务。");
+                return;
+            }
+        }
+        let decision = controls::discovery_policy(&policy.rules, &key);
+        let review = match decision {
+            Decision::Allow => None,
+            Decision::Confirm(_) if approved.is_some() => None,
+            other => Some((policy, other)),
+        };
         let request = Uuid::new_v4();
         self.workspace.native.data.config_files = Some(ConfigPanel {
             owner,
             key: key.clone(),
             request,
-            loading: true,
+            loading: review.is_none(),
+            review,
             controls: None,
             data: None,
             preview: None,
         });
+        if self
+            .workspace
+            .native
+            .data
+            .config_files
+            .as_ref()
+            .is_some_and(|v| v.review.is_some())
+        {
+            cx.notify();
+            return;
+        }
+        let Some(ssh) = self.pinned_work_service(owner.1) else {
+            if let Some(panel) = self.workspace.native.data.config_files.as_mut() {
+                panel.loading = false;
+            }
+            self.notify_error("服务器连接变化或忙碌，请刷新后重试。");
+            cx.notify();
+            return;
+        };
         // Config enumeration can block on slow SFTP directories. It must not hold up
         // identity checks or prevent log access when there are no readable files.
         enum Update {
@@ -150,6 +224,10 @@ impl DesktopApp {
     }
     fn preview_config(&mut self, request: Uuid, index: usize, cx: &mut Context<Self>) {
         let current = self.file_target();
+        let Some(ssh) = current.and_then(|(_, id)| self.pinned_work_service(id)) else {
+            self.notify_error("连接不可用，请刷新服务卡后重试。");
+            return;
+        };
         let Some(panel) = self
             .workspace
             .native
@@ -177,7 +255,6 @@ impl DesktopApp {
         let Some(rt) = self.runtime.handle() else {
             return;
         };
-        let ssh = self.server_service.clone();
         let key = panel.key.clone();
         let nonce = Uuid::new_v4();
         panel.preview = Some((index, nonce, Preview::Loading));
@@ -275,6 +352,34 @@ impl DesktopApp {
                 l.pick("刷新以查找当前配置。", "Refresh to locate current files."),
             ));
         };
+        if let Some((_, decision)) = &view.review {
+            let request = view.request;
+            let key = view.key.clone();
+            return match decision {
+                Decision::Deny(reason) => {
+                    card.child(div().text_color(p.warning).child(reason.clone()))
+                }
+                Decision::Confirm(reason) => card
+                    .child(div().text_color(p.warning).child(reason.clone()))
+                    .child(format!(
+                        "{} · {}",
+                        key.3,
+                        l.pick(
+                            "只读核对运行状态与配置路径",
+                            "Read service state and configuration paths"
+                        )
+                    ))
+                    .child(
+                        button(&p, ButtonKind::Secondary)
+                            .id("approve-service-discovery")
+                            .child(l.pick("允许本次核对", "Allow this check"))
+                            .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                                a.start_config_discovery(key.clone(), Some(request), cx)
+                            })),
+                    ),
+                Decision::Allow => card,
+            };
+        }
         if let Some(controls) = view.controls.as_ref() {
             card = card.child(self.service_controls(view, controls, cx));
         }
@@ -550,6 +655,7 @@ mod tests {
             key: (server, "Docker".into(), "id".into(), "name".into()),
             request,
             loading: true,
+            review: None,
             controls: None,
             data: None,
             preview: None,
@@ -558,5 +664,16 @@ mod tests {
         assert!(!view.matches(Some(view.owner), Uuid::new_v4()));
         assert!(!view.matches(Some((SessionId::new(), server)), request));
         assert!(!view.matches(None, request));
+        let mut observed = crate::resources::Observed {
+            kind: "Docker".into(),
+            identity: "id".into(),
+            name: "name".into(),
+            ..Default::default()
+        };
+        assert!(view.reusable_for(Some(view.owner), server, &observed));
+        assert!(!view.reusable_for(None, server, &observed));
+        assert!(!view.reusable_for(Some((SessionId::new(), server)), server, &observed));
+        observed.identity = "recreated".into();
+        assert!(!view.reusable_for(Some(view.owner), server, &observed));
     }
 }

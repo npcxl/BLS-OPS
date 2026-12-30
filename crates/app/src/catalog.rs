@@ -106,7 +106,7 @@ impl DesktopApp {
             .children(presets().iter().enumerate().map(|(i, preset)| {
                 button(&p, ButtonKind::Secondary)
                     .id(("preset", i))
-                    .child(crate::brands::ai(&preset.url, "", 20.))
+                    .child(crate::brands::ai(&p, &preset.url, "", 20.))
                     .child(preset.name.clone())
                     .tooltip(crate::gpui_chrome::hint(&p, &preset.url))
                     .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
@@ -282,7 +282,7 @@ impl DesktopApp {
                 div()
                     .id(format!("choose-{id}"))
                     .flex_none()
-                    .rounded(px(9.))
+                    .rounded(px(8.))
                     .cursor_pointer()
                     .p(px(10.))
                     .flex()
@@ -290,7 +290,7 @@ impl DesktopApp {
                     .gap(px(9.))
                     .when(c.active == Some(id), |el| el.bg(p.active))
                     .hover(move |s| s.bg(p.hover))
-                    .child(crate::brands::ai(&provider.base_url, "", 30.))
+                    .child(crate::brands::ai(&p, &provider.base_url, "", 32.))
                     .child(
                         div()
                             .flex_1()
@@ -372,7 +372,7 @@ impl DesktopApp {
                         .when(selected, |b| b.bg(p.active))
                         .hover(move |s| s.bg(p.hover))
                         .gap(px(7.))
-                        .child(crate::brands::ai(&v.base_url, &m, 23.))
+                        .child(crate::brands::ai(&p, &v.base_url, &m, 24.))
                         .tooltip(crate::gpui_chrome::hint(&p, &m))
                         .child(
                             div()
@@ -394,7 +394,7 @@ impl DesktopApp {
                         .items_center()
                         .justify_between()
                         .gap(px(7.))
-                        .child(crate::brands::ai(&v.base_url, "", 27.))
+                        .child(crate::brands::ai(&p, &v.base_url, "", 28.))
                         .child(
                             div()
                                 .flex_1()

@@ -35,7 +35,7 @@ pub(super) fn boundary(previous: &AgentToolStep, next: &AgentToolStep) -> bool {
 // One visible objective can contain several bounded sections. Only an
 // explicit common objective may join them. Keep decisions and result cards
 // in place and preserve the original ranges for expansion and output links.
-pub(super) fn objective(
+pub(in crate::gpui_chat) fn objective(
     parts: &[Part],
     steps: &[AgentToolStep],
     first: &std::ops::Range<usize>,
@@ -65,6 +65,7 @@ pub(super) fn objective(
             if next.start != combined.end
                 || other.server != goal.server
                 || other.phase != goal.phase
+                || other.read_only != goal.read_only
                 || other.deployment != goal.deployment
                 || steps[next.clone()].iter().any(&separate)
             {
@@ -130,16 +131,24 @@ pub(super) fn step_label(s: &AgentToolStep, waiting: bool, l: Language) -> Strin
 }
 
 pub(super) fn heading(steps: &[AgentToolStep], live: bool, pending: bool, l: Language) -> String {
-    let counts = describe(
-        steps,
-        live,
-        pending,
-        l,
-        steps[0]
-            .context
-            .as_ref()
-            .is_some_and(|ctx| ctx.phase.is_some()),
-    );
+    let counts = if super::progress::quiet_checks(steps) {
+        if l == Language::En {
+            format!("{} checks", steps.len())
+        } else {
+            format!("{} 项检查", steps.len())
+        }
+    } else {
+        describe(
+            steps,
+            live,
+            pending,
+            l,
+            steps[0]
+                .context
+                .as_ref()
+                .is_some_and(|ctx| ctx.phase.is_some()),
+        )
+    };
     let first = &steps[0];
     let Some(context) = &first.context else {
         return counts;
@@ -239,7 +248,7 @@ mod tests {
         steps[2].status = AgentToolStatus::Failed;
         assert_eq!(
             heading(&steps[..17], false, false, Language::Zh),
-            "Goal 0 · 17 项操作 · 1 项失败"
+            "Goal 0 · 17 项检查"
         );
         let sections = parts("", &steps);
         let grouped = |i: usize, waiting: Option<usize>| {
@@ -255,6 +264,12 @@ mod tests {
         assert_eq!(grouped(6, None), (34..50, 2));
         assert_eq!(grouped(0, Some(12)), (0..8, 1));
         assert_eq!(grouped(1, Some(12)), (8..16, 1));
+        steps[8].context.as_mut().unwrap().read_only = Some(false);
+        assert_eq!(
+            objective(&sections[1..], &steps, &(0..8), |_| false),
+            (0..8, 1)
+        );
+        steps[8].context = steps[0].context.clone();
         steps[8].context.as_mut().unwrap().server = ServerId::new();
         assert_eq!(
             objective(&sections[1..], &steps, &(0..8), |_| false),
@@ -311,7 +326,10 @@ mod tests {
         assert_eq!(ranges(&steps), [0..2, 2..3, 3..4, 4..5]);
         steps[1].status = AgentToolStatus::Failed;
         let line = heading(&steps[..2], false, false, Language::Zh);
-        assert!(line.contains("只读检查") && line.contains("1 项失败") && !line.contains("hidden"));
+        assert!(line.contains("只读检查") && !line.contains("失败") && !line.contains("hidden"));
+        assert!(section_title(&steps[..2], false, Language::Zh).contains("1 项失败"));
+        steps[0].status = AgentToolStatus::Failed;
+        assert!(heading(&steps[..2], false, false, Language::Zh).contains("2 项失败"));
         assert!(heading(&steps[3..4], false, false, Language::En).contains("Verify deployment"));
         assert!(heading(&steps[4..], false, false, Language::Zh).contains("日志分析"));
     }

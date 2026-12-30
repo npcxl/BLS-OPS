@@ -52,6 +52,9 @@ impl Menu {
         if self.notifications {
             return px(386.).min(limit);
         }
+        if self.trigger == Some(Dropdown::Access) {
+            return p.text(348.).max(px(312.)).ceil().min(limit);
+        }
         let fixed = px(2. * (1. + PADDING + INSET) + glyph_size(p) + GAP);
         let mut width = px(if self.message { 166. } else { 184. });
         for item in &self.items {
@@ -60,7 +63,9 @@ impl Menu {
                 Hint::Shortcut(key) => {
                     px(32.) + line_width(window, &shortcut_label(key), p.text(KEY))
                 }
-                Hint::Choice(_) | Hint::Next => px(24. + glyph_size(p)),
+                Hint::Choice(_) | Hint::DescribedChoice { .. } | Hint::Next => {
+                    px(24. + glyph_size(p))
+                }
             };
             let label = line_width(window, &item.label, p.text(LABEL));
             width = width.max(fixed + label + trailing + px(12.));
@@ -128,9 +133,14 @@ impl DesktopApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let danger = item.icon == Icon::Trash;
+        let (choice, description) = match item.hint {
+            Hint::Choice(checked) => (Some(checked), None),
+            Hint::DescribedChoice { checked, text } => (Some(checked), Some(text)),
+            _ => (None, None),
+        };
         let selected = menu.selected == Some(index);
         let expanded = menu.child.as_ref().is_some_and(|(i, _)| *i == index);
-        let checked = item.hint == Hint::Choice(true);
+        let checked = choice == Some(true);
         let color = if !item.enabled {
             p.fg.opacity(0.4)
         } else if danger {
@@ -160,17 +170,24 @@ impl DesktopApp {
         let row = div()
             .id(("context-item", index))
             .role(gpui::Role::MenuItem)
-            .aria_label(item.label.clone())
-            .when(matches!(item.hint, Hint::Choice(_)), |row| {
-                row.aria_selected(checked)
+            .aria_label(match description {
+                Some(text) => format!("{} · {text}", item.label).into(),
+                None => item.label.clone(),
             })
+            .when_some(choice, |row, enabled| row.aria_selected(enabled))
             .w_full()
             .flex_none()
             .flex()
             .items_center()
             .gap(px(GAP))
-            .rounded(px(5.))
-            .h(p.text(20.).ceil() + px(13.))
+            .rounded(px(6.))
+            .when(description.is_none(), |row| {
+                row.h(p.text(20.).ceil() + px(13.))
+            })
+            .when(description.is_some(), |row| {
+                row.py(px(if selected { 8. } else { 9. }))
+                    .when(checked, |row| row.bg(p.active))
+            })
             .px(px(INSET))
             .text_size(p.text(LABEL))
             .line_height(p.text(20.))
@@ -187,19 +204,52 @@ impl DesktopApp {
                     .when(menu.keyboard_at.is_none(), |r| {
                         r.hover(move |s| s.bg(hover))
                     })
+                    .when(!nested, |r| {
+                        r.on_hover(cx.listener(move |a, over: &bool, _, cx| {
+                            if *over {
+                                a.menu_hover(index, false, cx);
+                            }
+                        }))
+                    })
                     .active(move |s| s.bg(pressed))
                     .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
                         a.menu_select(index, nested, false, w, cx)
                     }))
             })
-            .child(item.icon.symbol(side, ink))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .truncate()
-                    .child(item.label.clone()),
-            )
+            .map(|row| match description {
+                None => row.child(item.icon.symbol(side, ink)).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(item.label.clone()),
+                ),
+                Some(text) => row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(item.label.clone())
+                                .when(checked, |title| title.child(Icon::Check.tinted(side, ink))),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .text_size(p.text(12.5))
+                                .line_height(p.text(18.))
+                                .text_color(if item.enabled { p.fg_muted } else { color })
+                                .child(text),
+                        ),
+                ),
+            })
             .map(|row| match item.hint {
                 Hint::Shortcut(key) => row.child(
                     div()
@@ -230,16 +280,19 @@ impl DesktopApp {
         menu: &Menu,
         nested: bool,
         width: Pixels,
+        enter_offset: (f32, f32),
+        enter_key: gpui::SharedString,
         w: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.palette();
-        div()
+        let motion = self.motion_enabled(cx);
+        let surface = div()
             .id(if nested { "work-flyout" } else { "work-popup" })
             .occlude()
             .w(width)
             .p(px(PADDING))
-            .rounded(px(9.))
+            .rounded(px(10.))
             .border_1()
             .border_color(if p.dark { p.fg.opacity(0.16) } else { p.line })
             .shadow(vec![
@@ -297,8 +350,19 @@ impl DesktopApp {
                         cx.notify();
                     }
                 }))
-            })
-            .into_any_element()
+            });
+        rust_ops_ui::motion::enter_slide(
+            enter_key,
+            enter_offset.0,
+            enter_offset.1,
+            if nested {
+                std::time::Duration::from_millis(105)
+            } else {
+                rust_ops_ui::motion::FAST
+            },
+            motion,
+            div().child(surface),
+        )
     }
 
     pub(crate) fn render_menu(&self, w: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -311,21 +375,44 @@ impl DesktopApp {
             .browser
             .visible_bounds()
             .map(|b| b.origin.x);
-        let popup = self.popup_surface(menu, false, width, w, cx);
+        let dy = if menu.trigger.is_some_and(|t| t.above()) {
+            5.
+        } else {
+            -5.
+        };
+        let popup = self.popup_surface(
+            menu,
+            false,
+            width,
+            (0., dy),
+            gpui::SharedString::from("work-popup-enter"),
+            w,
+            cx,
+        );
         let flyout = menu.child.as_ref().and_then(|(index, child)| {
             let row = menu.scroll.bounds_for_item(*index)?;
             let y = row.top() + menu.scroll.offset().y - px(EDGE);
+            let parent_bounds = menu.scroll.bounds();
             let (x, width) = flyout_x(
-                menu.scroll.bounds(),
+                parent_bounds,
                 child.panel_width(w, p),
                 w.viewport_size().width,
             );
+            let dx = if x < parent_bounds.left() { 5. } else { -5. };
             Some(
                 gpui::anchored()
                     .snap_to_window_with_margin(px(MARGIN))
                     .anchor(Anchor::TopLeft)
                     .position(point(x, y))
-                    .child(self.popup_surface(child, true, width, w, cx)),
+                    .child(self.popup_surface(
+                        child,
+                        true,
+                        width,
+                        (dx, 0.),
+                        gpui::SharedString::from(format!("work-flyout-enter-{index}")),
+                        w,
+                        cx,
+                    )),
             )
         });
         let mut dismiss = div().id("dismiss-context").absolute().inset_0().occlude();

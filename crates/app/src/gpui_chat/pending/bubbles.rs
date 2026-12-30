@@ -103,6 +103,8 @@ impl DesktopApp {
         let l = self.lang();
         let active = self.chat.current_active().map(|m| m.message_id);
         let can_steer = self.steer_target().is_some();
+        let waiting_approval = self.workspace.native.approvals.waiting(session);
+        let editing_queue = queue.iter().any(|e| e.editor.is_some());
         let scope = self.send_scope();
         let composer_empty = self.composer.read(cx).is_empty();
 
@@ -135,7 +137,7 @@ impl DesktopApp {
                     .h(px(24.))
                     .px(px(6.))
                     .py(px(0.))
-                    .rounded(px(5.))
+                    .rounded(px(6.))
                     .text_size(p.text(11.5))
                     .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
                         a.queue_action(session, id, action, w, cx)
@@ -151,7 +153,7 @@ impl DesktopApp {
                         .rounded(px(6.))
                         .tooltip(crate::gpui_chrome::hint(p, hint))
                         .aria_label(hint)
-                        .motion_icon(icon, 13., p.icon())
+                        .motion_icon(icon, 14., p.icon())
                         .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
                             a.queue_action(session, id, action, w, cx)
                         }))
@@ -267,15 +269,39 @@ impl DesktopApp {
                     p.warning,
                     SharedString::from(l.pick("目标或权限已变更", "Target or access changed")),
                 )
-            } else if queue.iter().any(|e| e.editor.is_some()) {
+            } else if editing_queue {
                 (
                     p.fg_muted,
                     SharedString::from(l.pick("等待编辑完成", "Waiting for edits")),
                 )
+            } else if waiting_approval {
+                (
+                    p.fg_muted,
+                    l.pick("已排队 · 等待审批", "Queued · awaiting approval")
+                        .into(),
+                )
             } else if matches!(item.state, State::Ready | State::Scheduled) {
                 (
                     p.accent,
-                    SharedString::from(l.pick("准备发送…", "Sending next…")),
+                    SharedString::from(self.hold(session, item).unwrap_or_else(|| {
+                        if !composer_empty {
+                            l.pick("请先处理输入框草稿", "Finish your draft first")
+                        } else if index > 0 {
+                            l.pick("排队中", "Queued")
+                        } else {
+                            l.pick("准备发送…", "Sending next…")
+                        }
+                    })),
+                )
+            } else if active.is_some() && (item.files.is_some() || item.message_file) {
+                (
+                    p.fg_muted,
+                    if item.files.is_some() {
+                        l.pick("含附件 · 下轮发送", "Attachments · next turn")
+                    } else {
+                        l.pick("长文本 · 下轮发送", "Long text · next turn")
+                    }
+                    .into(),
                 )
             } else if active.is_some() && item.requests_plan {
                 (
@@ -428,7 +454,14 @@ impl DesktopApp {
                         .child(actions),
                 );
             }
-            list = list.child(item_col);
+            list = list.child(rust_ops_ui::motion::enter_slide(
+                format!("pending-in-{id}"),
+                0.,
+                6.,
+                std::time::Duration::from_millis(140),
+                self.motion_enabled(cx),
+                div().w_full().min_w_0().flex_none().child(item_col),
+            ));
         }
 
         Some(

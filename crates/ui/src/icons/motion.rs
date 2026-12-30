@@ -39,27 +39,15 @@ impl OpsPalette {
 /// keeps its click listener, tooltip, accessible name and hit area.
 pub trait MotionIcon: Sized {
     fn motion_icon(self, icon: Icon, side: f32, ink: IconInk) -> Self;
-    /// Use the common 24-unit artwork throughout a group, even on Windows.
-    fn motion_svg(self, icon: Icon, side: f32, ink: IconInk) -> Self;
 }
 
 impl MotionIcon for Stateful<Div> {
     fn motion_icon(self, icon: Icon, side: f32, ink: IconInk) -> Self {
-        attach_glyph(self, icon, side, ink, true)
-    }
-
-    fn motion_svg(self, icon: Icon, side: f32, ink: IconInk) -> Self {
-        attach_glyph(self, icon, side, ink, false)
+        attach_glyph(self, icon, side, ink)
     }
 }
 
-fn attach_glyph(
-    button: Stateful<Div>,
-    icon: Icon,
-    side: f32,
-    ink: IconInk,
-    prefer_system: bool,
-) -> Stateful<Div> {
+fn attach_glyph(button: Stateful<Div>, icon: Icon, side: f32, ink: IconInk) -> Stateful<Div> {
     // RenderOnce runs inside the button's ID namespace. Share its GPUI
     // state with this frame's parent listener without a global hover map.
     let state = Rc::new(OnceCell::<Entity<bool>>::new());
@@ -77,7 +65,6 @@ fn attach_glyph(
             icon,
             side,
             ink,
-            prefer_system,
             state,
         })
 }
@@ -87,7 +74,6 @@ struct HoverGlyph {
     icon: Icon,
     side: f32,
     ink: IconInk,
-    prefer_system: bool,
     state: Rc<OnceCell<Entity<bool>>>,
 }
 
@@ -100,13 +86,6 @@ impl RenderOnce for HoverGlyph {
             icon, side, ink, ..
         } = self;
         let active = *hovered.read(cx);
-        if self.prefer_system {
-            if let Some(symbol) =
-                icon.system_symbol(side, if active { ink.hover } else { ink.rest })
-            {
-                return symbol;
-            }
-        }
         if !active {
             return icon.tinted(side, ink.rest).into_any_element();
         }

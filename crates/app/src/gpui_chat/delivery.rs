@@ -67,6 +67,17 @@ impl<'a> Receipt<'a> {
         Some(result)
     }
 
+    fn passed(&self) -> bool {
+        self.rollback.is_none()
+            && self
+                .publish
+                .is_some_and(|s| s.status == AgentToolStatus::Succeeded)
+            && self.verify.is_some_and(|s| {
+                s.status == AgentToolStatus::Succeeded
+                    && self.last.is_some_and(|last| last.step_id == s.step_id)
+            })
+    }
+
     fn summary(&self, l: Language, stopped: bool, interrupted: bool) -> (&'static str, bool) {
         use AgentToolStatus::*;
         let warn = |a, b| (l.pick(a, b), false);
@@ -96,9 +107,7 @@ impl<'a> Receipt<'a> {
                 return warn("发布未完成", "Publish incomplete");
             }
             match self.verify.map(|s| s.status) {
-                Some(Succeeded)
-                    if self.verify.map(|s| s.step_id) == self.last.map(|s| s.step_id) =>
-                {
+                Some(Succeeded) if self.passed() => {
                     return (
                         l.pick("发布与核验命令通过", "Publish and check passed"),
                         true,
@@ -116,6 +125,10 @@ impl<'a> Receipt<'a> {
         }
         warn("发布结果未核实", "Deployment unverified")
     }
+}
+
+pub(super) fn verified(steps: &[AgentToolStep]) -> bool {
+    Receipt::collect(steps).is_some_and(|r| r.passed())
 }
 
 impl timeline::Timeline<'_> {
@@ -150,7 +163,7 @@ impl timeline::Timeline<'_> {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(status),
                 )
-                .when(receipt.failures > 0, |d| {
+                .when(!passed && receipt.failures > 0, |d| {
                     d.child(div().text_color(p.fg_muted).child(if l == Language::En {
                         format!("{} unsuccessful", receipt.failures)
                     } else {

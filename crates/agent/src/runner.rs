@@ -16,18 +16,8 @@ mod cluster;
 mod outline;
 mod team;
 
-fn batchable(request: &ToolInvocation) -> bool {
-    let ToolInvocation::RunCommand { command, .. } = request else {
-        return false;
-    };
-    let risk = crate::permission::classify_invocation(request);
-    !risk.severe
-        && !risk.unknown
-        && !command
-            .chars()
-            .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
-        && crate::shell_policy::single_operation(command)
-}
+mod authorization;
+use authorization::{batchable, EvidenceRequests};
 
 /// Result returned by a tool executor to the model and the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,8 +69,12 @@ pub trait ToolExecutor: Send + Sync {
     fn inspection_id(&self) -> Option<rust_ops_common::ids::ServerId> {
         None
     }
-    fn policy_decision(&self, mode: PermissionMode, op: &ToolInvocation) -> Decision {
-        evaluate_invocation(mode, op)
+    fn policy_report(&self, mode: PermissionMode, op: &ToolInvocation) -> crate::rules::Evaluation {
+        crate::rules::Policy::default().report(mode, op)
+    }
+    /// Only interactive, identity-bound executors can opt into tool discovery.
+    fn inspect_executable<'a>(&self, _command: &'a str) -> Option<&'a str> {
+        None
     }
     /// Real environment context injected into the system prompt (bound server
     /// identity and current connection state).
@@ -471,11 +465,12 @@ async fn run_loop(
     let mut progress = Progress::default();
     let mut outline = outline::Outline::default();
     let mut silent_calls = 0usize;
-    let mut requested_clarification = false;
+    let mut evidence = EvidenceRequests::default();
     loop {
         round += 1;
         if (round > 1 || observer.has_supplements()) && !cancel.is_cancelled() {
             for text in observer.take_supplements() {
+                evidence.clear();
                 docker_only = crate::tools::docker_listing(&text);
                 progress = Progress::default();
                 outline = outline::Outline::default();
@@ -818,22 +813,25 @@ async fn run_loop(
                 ));
                 continue;
             }
-            // A nonstandard command is not necessarily destructive. Give the
-            // model one chance to resolve uncertainty with a clearer proposal.
-            // Never soften an explicit policy rule or a high-risk decision.
-            if scope == Scope::Work
-                && permission == PermissionMode::Full
-                && !review
-                && !requested_clarification
-                && matches!(&invocation, ToolInvocation::RunCommand { .. })
-            {
-                let risk = crate::permission::classify_invocation(&invocation);
-                if risk.unknown
-                    && matches!(executor.policy_decision(permission, &invocation), Decision::Confirm(ref why) if why==&risk.reason)
+            let report = executor.policy_report(permission, &invocation);
+            if scope == Scope::Work && !review {
+                if let Some(mut prompt) =
+                    evidence.first(executor.inspection_id(), permission, &invocation, &report)
                 {
-                    requested_clarification = true;
-                    messages.push(ChatTurn::tool_result(call.id,format!(
-                        "尚未执行，当前权限未变。{} 先通过内置查询或明确目标和参数核实影响。仍需此操作时按原样提交，由执行器询问用户。不要通过包装命令绕过审批。", risk.reason)));
+                    if let Some(probe) = evidence.lookup(executor, &invocation) {
+                        prompt.push_str(
+                            &authorization::probe(
+                                executor,
+                                probe,
+                                node_context,
+                                step_id,
+                                observer,
+                                cancel,
+                            )
+                            .await,
+                        );
+                    }
+                    messages.push(ChatTurn::tool_result(call.id, prompt));
                     continue;
                 }
             }
@@ -862,22 +860,18 @@ async fn run_loop(
             if scope == Scope::Work && label != "server_info" {
                 silent_calls += 1;
             }
-            let read_only = crate::permission::classify_invocation(&invocation).risk
-                == crate::permission::ToolRisk::Read;
+            let read_only = report.risk.risk == crate::ToolRisk::Read;
             let objective = outline.phase(&call.name, &call.arguments);
             observer.on_operation(&running, read_only, objective, skill, stage);
             let mut failure = AgentToolStatus::Failed;
             let decision = if review
-                && (!matches!(
-                    evaluate_invocation(PermissionMode::ReadOnly, &invocation),
-                    Decision::Allow
-                ) || matches!(invocation, ToolInvocation::UseTool { .. }))
+                && (!read_only || matches!(invocation, ToolInvocation::UseTool { .. }))
             {
                 Decision::Deny(
                     "计划尚未审批，只允许本机已验证的只读调查。请先单独提交 update_plan。".into(),
                 )
             } else {
-                executor.policy_decision(permission, &invocation)
+                report.decision.clone()
             };
             let outcome = match decision {
                 action @ (Decision::Confirm(_) | Decision::Allow)
@@ -889,28 +883,11 @@ async fn run_loop(
                         None
                     };
                     // Cancellation is handled before the atomic commit. Never drop an in-flight rollback.
-                    let mut rest = Vec::new();
-                    if !cluster_scope
-                        && reason.is_some()
-                        && !crate::permission::classify_invocation(&invocation).severe
-                    {
-                        for (id, pending) in calls.as_slice().iter().take(7) {
-                            let Ok(candidate @ ToolInvocation::FileChange { .. }) =
-                                parse_tool_call(pending)
-                            else {
-                                break;
-                            };
-                            if crate::permission::classify_invocation(&candidate).severe
-                                || !matches!(
-                                    executor.policy_decision(permission, &candidate),
-                                    Decision::Confirm(ref why) if Some(why) == reason.as_ref()
-                                )
-                            {
-                                break;
-                            }
-                            rest.push((*id, candidate));
-                        }
-                    }
+                    let rest = if cluster_scope || reason.is_none() {
+                        Vec::new()
+                    } else {
+                        authorization::file_batch(executor, permission, &report, calls.as_slice())
+                    };
                     match executor
                         .edit(step_id, invocation, reason, rest, cancel)
                         .await
@@ -935,17 +912,15 @@ async fn run_loop(
                 }
                 Decision::Confirm(reason) => {
                     let mut rest = Vec::new();
-                    if !cluster_scope && batchable(&invocation) {
+                    if !cluster_scope && batchable(&invocation, &report) {
                         for (id, pending) in calls.as_slice().iter().take(15) {
                             let Ok(candidate) = parse_tool_call(pending) else {
                                 break;
                             };
-                            if !batchable(&candidate)
-                                || !matches!(
-                                    executor.policy_decision(permission, &candidate),
-                                    Decision::Confirm(_)
-                                )
-                            {
+                            if !batchable(
+                                &candidate,
+                                &executor.policy_report(permission, &candidate),
+                            ) {
                                 break;
                             }
                             rest.push((*id, candidate));

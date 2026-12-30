@@ -192,6 +192,8 @@ impl DesktopApp {
             || generation != files.generation
             || files.pending
             || files.upload.is_some()
+            || files.renaming.is_some()
+            || target.0 != owner.1
             || !matches!(item.state, FileState::Local(_))
             || self.access() == PermissionMode::ReadOnly
             || files
@@ -220,8 +222,6 @@ impl DesktopApp {
                     },
                 );
             }
-        } else {
-            self.notify_error("无法启动上传，请刷新远程目录后重试。")
         }
     }
 
@@ -262,8 +262,21 @@ impl DesktopApp {
             });
         let (count, total) = pending_uploads(items);
         let shared = setup.filter(|_| count > 1);
+        let motion = self.motion_enabled(cx);
         for item in items {
-            list = list.child(self.file_row(id, item, p, panel, shared.is_some(), cx))
+            let row = self.file_row(id, item, p, panel, shared.is_some(), cx);
+            if panel {
+                list = list.child(row);
+            } else {
+                list = list.child(rust_ops_ui::motion::enter_slide(
+                    format!("attach-chip-{id}-{}", item.key),
+                    0.,
+                    4.,
+                    std::time::Duration::from_millis(140),
+                    motion,
+                    row,
+                ));
+            }
         }
         let mut view = div()
             .w_full()
@@ -468,8 +481,10 @@ impl DesktopApp {
                                 })),
                         );
                     }
-                } else if files.pending || files.upload.is_some() {
-                    row = row.child(if files.pending {
+                } else if files.pending || files.upload.is_some() || files.renaming.is_some() {
+                    row = row.child(if files.renaming.is_some() {
+                        l.pick("请先完成重命名", "Finish renaming first")
+                    } else if files.pending {
                         l.pick("正在读取目录…", "Loading folder…")
                     } else {
                         l.pick("等待上传完成", "Waiting for upload")

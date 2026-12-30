@@ -393,9 +393,9 @@ impl DesktopApp {
                             .items_center()
                             .gap(px(6.))
                             .child(if succeeded {
-                                Icon::Check.tinted(12.5, p.fg_subtle)
+                                Icon::Check.tinted(14., p.fg_subtle)
                             } else {
-                                icon.tinted(13., color)
+                                icon.tinted(14., color)
                             })
                             .child(
                                 div()
@@ -433,7 +433,7 @@ impl DesktopApp {
                                         .child(reply::clock(m.created_at)),
                                 )
                             })
-                            .child(Icon::Next.tinted(11.5, p.fg_subtle)),
+                            .child(Icon::Next.tinted(12., p.fg_subtle)),
                     )
                     .child(
                         div()
@@ -514,16 +514,16 @@ mod tests {
         assert!(live.steps.is_empty() && live.parts.is_empty());
         raw.steps[0].status = Succeeded;
         raw.steps[0].output = "identity receipt".into();
-        assert!(!differs(&live, &raw));
+        assert!(!differs(&live, &raw, ""));
         let mut inventory = action(Succeeded, "");
         inventory.tool = "service_snapshot".into();
         let command = action(Succeeded, "ok");
         raw.steps.extend([command.clone(), inventory.clone()]);
-        assert!(differs(&live, &raw));
+        assert!(differs(&live, &raw, ""));
         raw.streaming = false;
         let history = build_render_message(&raw);
         assert_eq!(history.steps.as_slice(), &[command, inventory]);
-        assert!(!differs(&history, &raw));
+        assert!(!differs(&history, &raw, ""));
         assert_eq!(raw.steps[0].output, "identity receipt");
     }
 
@@ -541,11 +541,11 @@ mod tests {
         assert_eq!(view.selected(&messages).unwrap().1.status, Running);
         first.output = "original".into();
         first.status = Succeeded;
-        messages[0].steps = Rc::new(vec![first.clone(), action(Succeeded, "later")]);
+        messages[0].steps = Arc::new(vec![first.clone(), action(Succeeded, "later")]);
         let (m, s) = view.selected(&messages).unwrap();
         assert_eq!(output(m, s), "original");
         // Even the same tool id cannot substitute a different message.
-        messages[1].steps = Rc::new(vec![first]);
+        messages[1].steps = Arc::new(vec![first]);
         assert!(view.selected(&messages[1..]).is_none());
         assert!(view.selected(&[]).is_none());
     }

@@ -218,7 +218,7 @@ impl DesktopApp {
                 .w_full()
                 .px(px(22.))
                 .gap(px(10.))
-                .child(Icon::Server.symbol(30., p.fg_muted))
+                .child(Icon::Container.symbol(32., p.fg_muted))
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
@@ -285,7 +285,7 @@ impl DesktopApp {
                     .child(
                         button(&p, ButtonKind::Ghost)
                             .id("docker-reload")
-                            .child(Icon::Refresh.symbol(15., p.fg_muted))
+                            .child(Icon::Refresh.symbol(14., p.fg_muted))
                             .child(if d.request.is_some() {
                                 l.pick("采集中", "Loading")
                             } else {

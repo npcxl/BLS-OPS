@@ -315,7 +315,7 @@ impl DesktopApp {
                                         cx.notify();
                                     }))
                             })
-                            .child(icon.tinted(17., p.fg_muted))
+                            .child(icon.tinted(16., p.fg_muted))
                             .child(
                                 div()
                                     .flex_1()

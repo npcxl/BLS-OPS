@@ -117,22 +117,12 @@ pub(crate) fn switch(
                 )
                 .when(!help.is_empty(), |label| label.child(note(p, help))),
         )
-        .child(
-            div()
-                .rounded_full()
-                .flex_none()
-                .w(px(34.))
-                .h(px(20.))
-                .p(px(3.))
-                .flex()
-                .bg(if enabled { p.accent } else { p.line_strong })
-                .when(enabled, |b| b.justify_end())
-                .child(div().rounded_full().size(px(14.)).bg(if enabled {
-                    p.on_accent
-                } else {
-                    p.content
-                })),
-        )
+        .child(rust_ops_ui::motion::AnimatedSwitch::new(
+            format!("toggle-switch-{id}"),
+            enabled,
+            p,
+            true,
+        ))
 }
 
 impl DesktopApp {

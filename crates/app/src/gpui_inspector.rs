@@ -484,13 +484,32 @@ impl DesktopApp {
         };
         if files.target != Some(target) {
             return panel
+                .flex_1()
+                .min_h(px(0.))
                 .child(
-                    button(&p, ButtonKind::Secondary)
-                        .id("files-load")
-                        .child(l.pick("打开主目录", "Open home directory"))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.load_remote(None, false, cx)
-                        })),
+                    div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .p(px(24.))
+                        .gap(px(10.))
+                        .child(Icon::Folder.tinted(24., p.fg_subtle))
+                        .child(
+                            div()
+                                .text_size(p.text(13.))
+                                .text_color(p.fg_muted)
+                                .child(l.pick("尚未加载远程目录", "Remote directory not loaded")),
+                        )
+                        .child(
+                            button(&p, ButtonKind::Secondary)
+                                .id("files-load")
+                                .child(l.pick("打开主目录", "Open home directory"))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.load_remote(None, false, cx)
+                                })),
+                        ),
                 )
                 .into_any_element();
         }
@@ -553,13 +572,32 @@ impl DesktopApp {
         }
         let Some(path) = path else {
             return panel
+                .flex_1()
+                .min_h(px(0.))
                 .child(
-                    button(&p, ButtonKind::Secondary)
-                        .id("retry-files")
-                        .motion_icon(Icon::Refresh, 14., p.icon())
-                        .child(l.pick("打开主目录", "Open home directory"))
-                        .on_click(
-                            cx.listener(|a, _: &ClickEvent, _, cx| a.load_remote(None, false, cx)),
+                    div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .p(px(24.))
+                        .gap(px(10.))
+                        .child(Icon::Folder.tinted(24., p.fg_subtle))
+                        .child(
+                            div()
+                                .text_size(p.text(13.))
+                                .text_color(p.fg_muted)
+                                .child(l.pick("未打开目录", "No directory open")),
+                        )
+                        .child(
+                            button(&p, ButtonKind::Secondary)
+                                .id("retry-files")
+                                .motion_icon(Icon::Refresh, 14., p.icon())
+                                .child(l.pick("打开主目录", "Open home directory"))
+                                .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
+                                    a.load_remote(None, false, cx)
+                                })),
                         ),
                 )
                 .into_any_element();
@@ -573,7 +611,7 @@ impl DesktopApp {
                 .px(px(0.))
                 .py(px(0.))
                 .justify_center()
-                .motion_svg(icon, 18., p.icon())
+                .motion_icon(icon, 16., p.icon())
                 .aria_label(label)
                 .tooltip(crate::gpui_chrome::hint(&p, label))
         };
@@ -726,7 +764,7 @@ impl DesktopApp {
                             icon_button(&p)
                                 .id("files-clear-search")
                                 .aria_label(l.pick("清除筛选", "Clear filter"))
-                                .motion_icon(Icon::Close, 13., p.icon())
+                                .motion_icon(Icon::Close, 14., p.icon())
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.workspace
                                         .transfers
@@ -786,20 +824,43 @@ impl DesktopApp {
             .flex_1()
             .child(
                 div()
-                    .id(format!("directory-rows-{}", files.scroll_key()))
+                    .id("files-scroll-wrap")
+                    .relative()
                     .flex_1()
                     .min_h(px(40.))
+                    .w_full()
                     .flex()
                     .flex_col()
-                    .overflow_y_scroll()
-                    .track_scroll(&files.scroll)
-                    .children(
-                        entries
-                            .into_iter()
-                            .skip(files.page * PAGE)
-                            .take(PAGE)
-                            .map(|entry| self.remote_row(entry, target, generation, &p, cx)),
-                    ),
+                    .overflow_hidden()
+                    .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                        if this.workspace.files_hovered != *over {
+                            this.workspace.files_hovered = *over;
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .id(format!("directory-rows-{}", files.scroll_key()))
+                            .flex_1()
+                            .min_h(px(0.))
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .overflow_y_scroll()
+                            .track_scroll(&files.scroll)
+                            .children(
+                                entries.into_iter().skip(files.page * PAGE).take(PAGE).map(
+                                    |entry| self.remote_row(entry, target, generation, &p, cx),
+                                ),
+                            ),
+                    )
+                    .child(crate::gpui_views::surfaces::hover_scrollbar(
+                        "files-list-scrollbar",
+                        &files.scroll,
+                        self.workspace.files_hovered,
+                        &p,
+                        self.motion_enabled(cx),
+                    )),
             )
             .child(
                 div()

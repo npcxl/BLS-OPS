@@ -193,6 +193,7 @@ pub struct DesktopApp {
     pub(crate) applied_language: Option<Language>,
     pub(crate) chat_list: ListState,
     pub(crate) render_messages: Rc<RefCell<Vec<RenderMessage>>>,
+    pub(crate) chat_rows: Rc<RefCell<crate::gpui_chat::virtual_rows::ChatRowIndex>>,
     pub(crate) snapshot_session: Option<SessionId>,
     pub(crate) following: bool,
     #[cfg(windows)]
@@ -325,7 +326,7 @@ impl DesktopApp {
         };
         let workspace = crate::gpui_workspace::WorkspaceUi::new(&palette, cx);
 
-        let chat_list = ListState::new(0, ListAlignment::Top, px(480.));
+        let chat_list = ListState::new(0, ListAlignment::Top, px(220.));
         chat_list.set_follow_mode(FollowMode::Tail);
 
         let mut app = Self {
@@ -395,6 +396,7 @@ impl DesktopApp {
             applied_language: None,
             chat_list,
             render_messages: Rc::new(RefCell::new(Vec::new())),
+            chat_rows: Rc::new(RefCell::new(Default::default())),
             snapshot_session: None,
             following: true,
             #[cfg(windows)]
@@ -431,6 +433,11 @@ impl DesktopApp {
     /// Active interface language.
     pub(crate) fn lang(&self) -> Language {
         self.config.ui.language
+    }
+
+    /// Whether subtle interface micro-animations are enabled.
+    pub(crate) fn motion_enabled(&self, cx: &gpui::App) -> bool {
+        self.config.ui.interface_motion && !cx.reduce_motion()
     }
 
     /// Persists the UI configuration, logging failures.

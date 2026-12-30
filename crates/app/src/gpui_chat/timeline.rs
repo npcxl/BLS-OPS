@@ -6,9 +6,12 @@ use super::*;
 use gpui::{Animation, AnimationExt, Div, WeakEntity};
 use rust_ops_common::ids::ToolCallId;
 use rust_ops_ui::{markdown::MarkdownBlock, theme::mono_font};
+pub(super) use stages::objective;
 use std::time::Duration;
+pub(super) use wait::elapsed;
+pub(crate) use wait::{activity, activity_ring};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Part {
     Text(Vec<MarkdownBlock>),
     Supplement(String),
@@ -105,7 +108,10 @@ pub(crate) fn kind(tool: &str, l: Language) -> (Icon, &'static str) {
         "edit_file" => (Icon::Pencil, l.pick("编辑文件", "Edit file")),
         "read_file" => (Icon::File, l.pick("读取文件", "Read file")),
         "list_dir" => (Icon::Folder, l.pick("列出目录", "List directory")),
-        "inspect_database" => (Icon::Disk, l.pick("数据库只读查询", "Database inspection")),
+        "inspect_database" => (
+            Icon::Database,
+            l.pick("数据库只读查询", "Database inspection"),
+        ),
         "service_snapshot" => (Icon::Server, l.pick("服务发现", "Services")),
         "server_info" => (Icon::Server, l.pick("核对服务器", "Server context")),
         "parallel_inspections" => (Icon::Tasks, l.pick("子任务", "Subtask")),
@@ -296,61 +302,9 @@ fn toggle(
                 a.workspace.open_sections.insert(key, open);
             }
         }
-        a.resize_disclosure(i, window, cx);
+        a.resize_disclosure_step(i, key, window, cx);
         cx.notify();
     });
-}
-pub(crate) fn activity(p: &OpsPalette, reduce: bool) -> Div {
-    activity_ring(14., p.fg_muted, reduce)
-}
-
-pub(crate) fn activity_ring(side: f32, color: gpui::Rgba, reduce: bool) -> Div {
-    const ARC: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round"><path d="M12 2a10 10 0 1 1-9.4 6.58"/></svg>"#;
-    let frame = div().size(px(side)).flex_none();
-    let arc = gpui::svg().data(ARC).size_full().text_color(color);
-    if reduce {
-        return frame.child(arc);
-    }
-    frame.child(arc.with_animation(
-        "task-progress-ring",
-        Animation::new(Duration::from_millis(1050)).repeat(),
-        |e, t| {
-            e.with_transformation(
-                gpui::Transformation::alpha(1.)
-                    .with_rotation(gpui::radians(std::f32::consts::TAU * t)),
-            )
-        },
-    ))
-}
-
-pub(super) fn elapsed(ms: u64) -> String {
-    if ms == 0 {
-        return "<1 ms".into();
-    }
-    if ms < 1000 {
-        return format!("{ms} ms");
-    }
-    let seconds = ms / 1000;
-    let rest = ms % 1000;
-    if rest == 0 {
-        return format!("{seconds} s");
-    }
-    format!("{seconds}.{} s", format!("{rest:03}").trim_end_matches('0'))
-}
-
-#[test]
-fn command_duration_keeps_millisecond_precision() {
-    for (ms, value) in [
-        (0, "<1 ms"),
-        (57, "57 ms"),
-        (999, "999 ms"),
-        (1000, "1 s"),
-        (1001, "1.001 s"),
-        (1250, "1.25 s"),
-        (61700, "61.7 s"),
-    ] {
-        assert_eq!(elapsed(ms), value);
-    }
 }
 pub(super) struct Timeline<'a> {
     pub p: &'a OpsPalette,
@@ -370,7 +324,7 @@ impl Timeline<'_> {
         if let Some(nodes) = self.app.cluster_progress(&m.steps, m.streaming) {
             body = body.child(nodes);
         }
-        let latest = results::ResultIndex::for_message(m);
+        let latest = &m.result_index;
         let view = self.presentation();
         let mut rendered_until = 0;
         for (i, part) in m.parts.iter().enumerate() {
@@ -389,7 +343,7 @@ impl Timeline<'_> {
                     let snapshot = &m.history_layout.cards[*index];
                     let key = format!("archive-{}-{index}", m.id);
                     if view.service.as_ref() == Some(&key) {
-                        body = body.child(self.requested_services(&view, key, snapshot, true));
+                        body = body.child(self.requested_services(view, key, snapshot, true));
                     }
                 }
                 Part::Text(blocks) => {
@@ -409,7 +363,7 @@ impl Timeline<'_> {
                     rendered_until = i + n;
                     let group = &m.steps[range.clone()];
                     body = body.child(self.group(group, &m.parts[i..rendered_until]));
-                    if let Some(card) = self.result_card(range.clone(), &latest, view.deployment) {
+                    if let Some(card) = self.result_card(range.clone(), latest, view.deployment) {
                         body = body.child(card);
                     }
                     if let Some(key) = view.service.as_ref() {
@@ -419,7 +373,7 @@ impl Timeline<'_> {
                             }
                             if let Some(snapshot) = m.service_cards.get(&step.step_id) {
                                 body = body.child(self.requested_services(
-                                    &view,
+                                    view,
                                     key.clone(),
                                     snapshot,
                                     false,
@@ -435,32 +389,37 @@ impl Timeline<'_> {
                 body = body.child(card);
             }
         }
-        if let Some(title) = self.wait_title() {
-            let mut line = div()
-                .flex()
-                .items_center()
-                .text_size(p.text(13.))
-                .text_color(p.fg_muted);
-            if self.reduce {
-                line = line.child(title.to_owned());
-            } else {
-                let n = title.chars().count() as f32;
-                for (i, c) in title.chars().enumerate() {
-                    line = line.child(div().child(c.to_string()).with_animation(
-                        ("wait-character", i),
-                        Animation::new(Duration::from_millis(1450)).repeat(),
-                        move |d, t| {
-                            let center = t * (n + 4.) - 2.;
-                            d.opacity(0.48 + 0.52 * (1. - ((i as f32 - center) / 2.).abs()).max(0.))
-                        },
-                    ));
-                }
-            }
+        if let Some(line) = self.wait_indicator() {
             body = body.child(line);
         }
         body
     }
-    fn group(&self, steps: &[AgentToolStep], sections: &[Part]) -> Div {
+    pub(super) fn wait_indicator(&self) -> Option<Div> {
+        let p = self.p;
+        let title = self.wait_title()?;
+        let mut line = div()
+            .flex()
+            .items_center()
+            .text_size(p.text(13.))
+            .text_color(p.fg_muted);
+        if self.reduce {
+            line = line.child(title.to_owned());
+        } else {
+            let n = title.chars().count() as f32;
+            for (i, c) in title.chars().enumerate() {
+                line = line.child(div().child(c.to_string()).with_animation(
+                    ("wait-character", i),
+                    Animation::new(Duration::from_millis(1450)).repeat(),
+                    move |d, t| {
+                        let center = t * (n + 4.) - 2.;
+                        d.opacity(0.48 + 0.52 * (1. - ((i as f32 - center) / 2.).abs()).max(0.))
+                    },
+                ));
+            }
+        }
+        Some(line)
+    }
+    pub(super) fn group(&self, steps: &[AgentToolStep], sections: &[Part]) -> Div {
         let p = self.p;
         let l = self.lang;
         let m = self.message;
@@ -476,9 +435,11 @@ impl Timeline<'_> {
                 .find(|s| m.streaming && s.status == AgentToolStatus::Running)
         });
         let pending = waiting.is_some();
-        let review = steps
-            .iter()
-            .any(|s| evidence::needs_review(s.status, m.streaming));
+        let quiet = progress::quiet_checks(steps);
+        let review = !quiet
+            && steps
+                .iter()
+                .any(|s| evidence::needs_review(s.status, m.streaming));
         let tone = if review { p.warning } else { p.fg_subtle };
         let inventory = steps
             .iter()
@@ -534,13 +495,13 @@ impl Timeline<'_> {
         let lead: AnyElement = if running.is_some() && !pending {
             activity_ring(14., p.ai, self.reduce).into_any_element()
         } else if pending || review {
-            Icon::Info.tinted(13., p.warning).into_any_element()
+            Icon::Info.tinted(14., p.warning).into_any_element()
         } else if inventory.is_some() {
-            icon.tinted(13.5, p.fg_subtle).into_any_element()
+            icon.tinted(14., p.fg_subtle).into_any_element()
         } else if all_ok {
-            Icon::Check.tinted(12.5, p.fg_subtle).into_any_element()
+            Icon::Check.tinted(14., p.fg_subtle).into_any_element()
         } else {
-            icon.tinted(13., tone).into_any_element()
+            icon.tinted(14., tone).into_any_element()
         };
         let mut header = div()
             .id(format!("steps-{msg}-{key}"))
@@ -549,7 +510,7 @@ impl Timeline<'_> {
             .flex()
             .gap(px(6.))
             .items_center()
-            .rounded(px(7.))
+            .rounded(px(8.))
             .px(px(6.))
             .py(px(4.))
             .cursor_pointer()
@@ -587,10 +548,24 @@ impl Timeline<'_> {
                 );
             }
         }
-        header = header.child(if expanded { Icon::Down } else { Icon::Next }.tinted(12., tone));
+        let motion = self.app.config.ui.interface_motion && !self.reduce;
+        header = header.child(rust_ops_ui::motion::AnimatedChevron::new(
+            format!("grp-ch-{key}"),
+            expanded,
+            12.,
+            tone,
+            motion,
+        ));
         let mut el = div().flex().flex_col().w_full().gap(px(4.)).child(header);
         if expanded && steps.iter().all(|s| s.tool == "parallel_inspections") {
-            return el.child(self.inspections(steps));
+            return el.child(rust_ops_ui::motion::enter_slide(
+                format!("insp-open-{key}"),
+                0.,
+                -4.,
+                rust_ops_ui::motion::FAST,
+                motion,
+                self.inspections(steps),
+            ));
         }
         if expanded {
             let mut list = div()
@@ -629,14 +604,18 @@ impl Timeline<'_> {
                             .gap(px(5.))
                             .py(px(5.))
                             .px(px(5.))
-                            .rounded(px(5.))
+                            .rounded(px(6.))
                             .cursor_pointer()
                             .hover(move |d| d.bg(hover))
                             .text_size(p.text(12.))
                             .text_color(if warning { p.warning } else { p.fg_muted })
-                            .child(
-                                if open { Icon::Down } else { Icon::Next }.tinted(11., p.fg_subtle),
-                            )
+                            .child(rust_ops_ui::motion::AnimatedChevron::new(
+                                format!("sec-ch-{key}"),
+                                open,
+                                12.,
+                                p.fg_subtle,
+                                motion,
+                            ))
                             .child(div().min_w(px(0.)).truncate().child(stages::section_title(
                                 items,
                                 m.streaming,
@@ -654,7 +633,14 @@ impl Timeline<'_> {
                     list = list.child(self.step(item));
                 }
             }
-            el = el.child(list);
+            el = el.child(rust_ops_ui::motion::enter_slide(
+                format!("batch-open-{key}"),
+                0.,
+                -4.,
+                rust_ops_ui::motion::FAST,
+                motion,
+                div().w_full().child(list),
+            ));
         }
         el
     }
@@ -679,8 +665,16 @@ impl Timeline<'_> {
         let hover = p.hover;
         let indicator: AnyElement = if running {
             activity_ring(14., p.ai, self.reduce).into_any_element()
+        } else if succeeded && self.message.streaming {
+            rust_ops_ui::motion::pop_icon(
+                format!("step-ok-{key}"),
+                Icon::Check,
+                12.,
+                p.fg_subtle,
+                self.app.config.ui.interface_motion && !self.reduce,
+            )
         } else if succeeded {
-            Icon::Check.tinted(11.5, p.fg_subtle).into_any_element()
+            Icon::Check.tinted(12., p.fg_subtle).into_any_element()
         } else {
             icon.tinted(12., color).into_any_element()
         };
@@ -726,7 +720,13 @@ impl Timeline<'_> {
                             .child(elapsed(ms)),
                     )
                 })
-                .child(if open { Icon::Down } else { Icon::Next }.tinted(11., p.fg_subtle))
+                .child(rust_ops_ui::motion::AnimatedChevron::new(
+                    format!("step-ch-{key}"),
+                    open,
+                    12.,
+                    p.fg_subtle,
+                    self.app.config.ui.interface_motion && !self.reduce,
+                ))
                 .on_click(move |_: &ClickEvent, w, cx| {
                     toggle(&owner, msg, key, Disclosure::Output(!open), w, cx)
                 }),
@@ -746,96 +746,100 @@ impl Timeline<'_> {
             let copy = output.clone();
             let owner = self.owner.clone();
             let tag = skill_tag(s, self.message.streaming, waiting, l).map(|(_, label)| label);
-            entry = entry.child(
-                div()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(p.hairline)
-                    .bg(p.surface1)
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .px(px(9.))
-                            .py(px(5.))
-                            .bg(p.surface2)
-                            .border_b_1()
-                            .border_color(p.hairline)
-                            .text_size(p.text(11.5))
-                            .text_color(p.fg_muted)
-                            .child(icon.tinted(12., p.fg_subtle))
-                            .child(
+            let card = div()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(p.hairline)
+                .bg(p.surface1)
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .px(px(9.))
+                        .py(px(5.))
+                        .bg(p.surface2)
+                        .border_b_1()
+                        .border_color(p.hairline)
+                        .text_size(p.text(11.5))
+                        .text_color(p.fg_muted)
+                        .child(icon.tinted(12., p.fg_subtle))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .font(mono_font())
+                                .child(s.summary.clone()),
+                        )
+                        .when_some(tag, |row, label| {
+                            row.child(
                                 div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .truncate()
-                                    .font(mono_font())
-                                    .child(s.summary.clone()),
+                                    .flex_none()
+                                    .text_size(p.text(11.))
+                                    .text_color(p.fg_subtle)
+                                    .child(label),
                             )
-                            .when_some(tag, |row, label| {
-                                row.child(
-                                    div()
-                                        .flex_none()
-                                        .text_size(p.text(11.))
-                                        .text_color(p.fg_subtle)
-                                        .child(label),
-                                )
-                            })
-                            .child(
-                                icon_button(p)
-                                    .id(format!("copy-log-{key}"))
-                                    .size(px(22.))
-                                    .p(px(0.))
-                                    .justify_center()
-                                    .rounded(px(5.))
-                                    .tooltip(crate::gpui_chrome::hint(
-                                        p,
-                                        l.pick("复制详情", "Copy details"),
-                                    ))
-                                    .motion_icon(Icon::Copy, 12.5, p.icon())
-                                    .on_click(move |_: &ClickEvent, _, cx: &mut App| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            copy.clone(),
-                                        ))
-                                    }),
-                            )
-                            .child(
-                                icon_button(p)
-                                    .id(format!("right-log-{key}"))
-                                    .size(px(22.))
-                                    .p(px(0.))
-                                    .justify_center()
-                                    .rounded(px(5.))
-                                    .tooltip(crate::gpui_chrome::hint(
-                                        p,
-                                        l.pick("在右侧面板查看", "Open in panel"),
-                                    ))
-                                    .motion_icon(Icon::Expand, 12.5, p.icon())
-                                    .on_click(move |_: &ClickEvent, _, cx| {
-                                        let _ = owner.update(cx, |a, cx| {
-                                            a.inspect_turn(msg, Some(key), false, cx)
-                                        });
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id(format!("log-{key}"))
-                            .max_h(px(180.))
-                            .overflow_scroll()
-                            .px(px(10.))
-                            .py(px(8.))
-                            .font(mono_font())
-                            .text_size(p.text(12.))
-                            .line_height(relative(1.5))
-                            .text_color(p.fg)
-                            .child(output),
-                    ),
-            );
+                        })
+                        .child(
+                            div()
+                                .id(format!("copy-log-wrap-{key}"))
+                                .tooltip(crate::gpui_chrome::hint(
+                                    p,
+                                    l.pick("复制详情", "Copy details"),
+                                ))
+                                .child(rust_ops_ui::motion::CopyActionButton::icon_only(
+                                    format!("copy-log-{key}"),
+                                    copy,
+                                    l.pick("已复制", "Copied"),
+                                    14.,
+                                    p,
+                                    self.app.config.ui.interface_motion,
+                                )),
+                        )
+                        .child(
+                            icon_button(p)
+                                .id(format!("right-log-{key}"))
+                                .size(px(22.))
+                                .p(px(0.))
+                                .justify_center()
+                                .rounded(px(6.))
+                                .tooltip(crate::gpui_chrome::hint(
+                                    p,
+                                    l.pick("在右侧面板查看", "Open in panel"),
+                                ))
+                                .motion_icon(Icon::Expand, 14., p.icon())
+                                .on_click(move |_: &ClickEvent, _, cx| {
+                                    let _ = owner.update(cx, |a, cx| {
+                                        a.inspect_turn(msg, Some(key), false, cx)
+                                    });
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .id(format!("log-{key}"))
+                        .max_h(px(180.))
+                        .overflow_scroll()
+                        .px(px(10.))
+                        .py(px(8.))
+                        .font(mono_font())
+                        .text_size(p.text(12.))
+                        .line_height(relative(1.5))
+                        .text_color(p.fg)
+                        .child(output),
+                );
+            entry = entry.child(rust_ops_ui::motion::enter_slide(
+                format!("log-open-{key}"),
+                0.,
+                -4.,
+                rust_ops_ui::motion::FAST,
+                self.app.config.ui.interface_motion && !self.reduce,
+                card,
+            ));
         }
         entry
     }

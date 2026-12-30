@@ -1,6 +1,7 @@
 //! A second view of the same shell. Only one window owns input and PTY sizing.
 use super::*;
-use gpui::{size, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
+use gpui::{point, size, Bounds, FontWeight, TitlebarOptions, WindowBounds, WindowOptions};
+use rust_ops_ui::icons::Icon;
 
 struct TerminalWindow {
     owner: gpui::WeakEntity<DesktopApp>,
@@ -26,17 +27,82 @@ impl Render for TerminalWindow {
             .update(cx, |app, cx| {
                 let s = self.screen(app, w)?;
                 let p = app.palette();
+                let l = app.lang();
+                let native_buttons = cfg!(target_os = "macos") && !w.is_fullscreen();
+                let caption_buttons = cfg!(target_os = "windows") && !w.is_fullscreen();
+                let server = app.servers.iter().find(|v| v.id == self.id);
+                let host = server
+                    .map(|v| format!("{} · {}@{}", v.name, v.username, v.host))
+                    .unwrap_or_else(|| "SSH".to_owned());
+                let (_, status_color) = crate::gpui_server_view::connection_status(
+                    app.server_states.get(&self.id),
+                    l,
+                    &p,
+                );
+                let titlebar = div()
+                    .h(px(36.))
+                    .w_full()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .bg(p.app)
+                    .border_b_1()
+                    .border_color(p.hairline)
+                    .pl(px(if native_buttons { 78. } else { 12. }))
+                    .pr(px(if caption_buttons { 0. } else { 12. }))
+                    .child(
+                        crate::gpui_chrome::drag_region()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(Icon::Terminal.tinted(14., p.fg_muted))
+                            .child(
+                                div()
+                                    .size(px(6.))
+                                    .flex_none()
+                                    .rounded_full()
+                                    .bg(status_color),
+                            )
+                            .child(
+                                div()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_size(p.text(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.fg)
+                                    .child(host),
+                            ),
+                    )
+                    .when(caption_buttons, |bar| {
+                        bar.child(crate::gpui_chrome::window_caption_controls(
+                            &p,
+                            l,
+                            w.is_maximized(),
+                            false,
+                        ))
+                    });
                 Some(
                     div()
                         .size_full()
                         .flex()
                         .flex_col()
-                        .p(px(12.))
                         .font(rust_ops_ui::theme::ui_font())
                         .bg(p.content)
                         .text_color(p.fg)
                         .text_size(p.text(13.))
-                        .child(app.draw_shell(self.id, s, cx)),
+                        .child(titlebar)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h(px(0.))
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .p(px(6.))
+                                .child(app.draw_shell(self.id, s, cx)),
+                        ),
                 )
             })
             .ok()
@@ -93,7 +159,8 @@ impl DesktopApp {
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some(title.into()),
-                ..Default::default()
+                appears_transparent: cfg!(any(target_os = "windows", target_os = "macos")),
+                traffic_light_position: cfg!(target_os = "macos").then(|| point(px(14.), px(11.))),
             }),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(350.), px(290.))),

@@ -80,14 +80,11 @@ impl DesktopApp {
             }
             Action::Branch(kind) => {
                 if root.child.as_ref().is_some_and(|(i, _)| *i == index) {
-                    root.child = None;
+                    if keyboard {
+                        root.child = None;
+                    }
                 } else {
-                    let child = match kind {
-                        Branch::Spaces => self.spaces_menu(cx),
-                        Branch::Theme | Branch::Language => {
-                            self.appearance_menu(matches!(kind, Branch::Language))
-                        }
-                    };
+                    let child = self.branch_menu(kind, cx);
                     if let Some(root) = self.workspace.menu.as_mut() {
                         root.open_child(index, child, keyboard.then(|| w.mouse_position()));
                     }
@@ -95,6 +92,60 @@ impl DesktopApp {
             }
         }
         cx.notify();
+    }
+
+    pub(super) fn menu_hover(&mut self, index: usize, nested: bool, cx: &mut Context<Self>) {
+        if nested {
+            return;
+        }
+        let action = {
+            let Some(root) = self.workspace.menu.as_ref() else {
+                return;
+            };
+            if root.keyboard_at.is_some() {
+                return;
+            }
+            let Some(item) = root.items.get(index).filter(|i| i.enabled) else {
+                return;
+            };
+            match &item.action {
+                Action::Branch(kind) => {
+                    if root.child.as_ref().is_some_and(|(i, _)| *i == index) {
+                        return;
+                    }
+                    Some(*kind)
+                }
+                Action::Run(_) => {
+                    if root.child.is_none() {
+                        return;
+                    }
+                    None
+                }
+            }
+        };
+        match action {
+            Some(kind) => {
+                let child = self.branch_menu(kind, cx);
+                if let Some(root) = self.workspace.menu.as_mut() {
+                    root.open_child(index, child, None);
+                }
+            }
+            None => {
+                if let Some(root) = self.workspace.menu.as_mut() {
+                    root.child = None;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn branch_menu(&self, kind: Branch, cx: &mut Context<Self>) -> Menu {
+        match kind {
+            Branch::Spaces => self.spaces_menu(cx),
+            Branch::Theme | Branch::Language => {
+                self.appearance_menu(matches!(kind, Branch::Language))
+            }
+        }
     }
 
     fn spaces_menu(&self, cx: &mut Context<Self>) -> Menu {

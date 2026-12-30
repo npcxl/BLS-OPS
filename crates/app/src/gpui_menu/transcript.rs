@@ -11,7 +11,7 @@ impl DesktopApp {
         &mut self,
         id: rust_ops_common::ids::MessageId,
         selection: String,
-        whole: Rc<str>,
+        whole: std::sync::Arc<str>,
         point: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {

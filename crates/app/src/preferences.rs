@@ -98,8 +98,8 @@ pub(crate) fn first_match(query: &str) -> Option<SettingsTab> {
 }
 
 pub(crate) fn dialog_size(width: f32, height: f32) -> (f32, f32, f32) {
-    let w = (width - 48.).min(1040.);
-    let h = (height - 44.).min(720.);
+    let w = (width - 48.).min(1040.).max((width - 24.).min(620.));
+    let h = (height - 44.).min(720.).max((height - 24.).min(420.));
     (w, h, if w < 840. { 172. } else { 208. })
 }
 impl DesktopApp {
@@ -144,7 +144,7 @@ impl DesktopApp {
                         .my(px(1.))
                         .px(px(9.))
                         .gap(px(9.))
-                        .rounded(px(4.))
+                        .rounded(px(6.))
                         .cursor_pointer()
                         .aria_label(label)
                         .text_size(p.text(13.))
@@ -183,8 +183,8 @@ impl DesktopApp {
             .h_full()
             .flex()
             .flex_col()
-            .rounded_tl(px(8.))
-            .rounded_bl(px(8.))
+            .rounded_tl(px(12.))
+            .rounded_bl(px(12.))
             .bg(p.app)
             .child(
                 div()
@@ -204,7 +204,7 @@ impl DesktopApp {
                     .h(px(30.))
                     .items_center()
                     .gap(px(6.))
-                    .rounded(px(4.))
+                    .rounded(px(6.))
                     .bg(p.surface1)
                     .border_1()
                     .border_color(p.line)
@@ -220,7 +220,7 @@ impl DesktopApp {
                             icon_button(&p)
                                 .id("reset-settings-query")
                                 .px(px(1.))
-                                .motion_icon(Icon::Close, 13., p.icon())
+                                .motion_icon(Icon::Close, 14., p.icon())
                                 .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
                                     a.settings_search.update(cx, |i, cx| i.clear(w, cx))
                                 })),
@@ -239,23 +239,25 @@ impl DesktopApp {
         let (w, h, nav) = dialog_size(width, height);
         let p = self.palette();
         let l = self.lang();
-        let mut body = div().flex().flex_col().gap(px(14.));
-        if let Some((_, _, tabs)) = SECTIONS
+        let pad_x = if w < 830. { 16. } else { 26. };
+        let sub_nav = SECTIONS
             .iter()
             .find(|(_, _, ts)| ts.contains(&self.settings_tab))
-        {
-            if tabs.len() > 1 {
-                let mut nav = div()
+            .filter(|(_, _, tabs)| tabs.len() > 1)
+            .map(|(_, _, tabs)| {
+                let mut bar = div()
+                    .flex_none()
                     .flex()
                     .flex_wrap()
                     .gap(px(4.))
+                    .px(px(pad_x))
                     .pb(px(10.))
                     .border_b_1()
                     .border_color(p.hairline);
                 for &tab in *tabs {
                     let active = self.settings_tab == tab;
                     let label = tab.label(l);
-                    nav = nav.child(
+                    bar = bar.child(
                         div()
                             .id(format!("sub-{tab:?}"))
                             .rounded(px(6.))
@@ -278,10 +280,22 @@ impl DesktopApp {
                             })),
                     );
                 }
-                body = body.child(nav);
-            }
-        }
-        body = body.child(self.settings_content(cx));
+                bar
+            });
+        let motion = self.motion_enabled(cx);
+        let body = rust_ops_ui::motion::enter_slide(
+            gpui::SharedString::from(format!("settings-body-enter-{:?}", self.settings_tab)),
+            0.,
+            4.,
+            rust_ops_ui::motion::FAST,
+            motion,
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .pt(px(if sub_nav.is_some() { 14. } else { 2. }))
+                .child(self.settings_content(cx)),
+        );
         let close = l.pick("关闭设置", "Close settings");
         let panel = div()
             .id("preferences-dialog")
@@ -292,7 +306,7 @@ impl DesktopApp {
             .w(px(w))
             .h(px(h))
             .flex()
-            .rounded(px(8.))
+            .rounded(px(12.))
             .overflow_hidden()
             .shadow_xl()
             .bg(p.content)
@@ -308,9 +322,9 @@ impl DesktopApp {
                     .flex_col()
                     .child(
                         div()
-                            .h(px(56.))
+                            .h(px(54.))
                             .flex_none()
-                            .pl(px(26.))
+                            .pl(px(pad_x))
                             .pr(px(14.))
                             .flex()
                             .items_center()
@@ -318,7 +332,7 @@ impl DesktopApp {
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(p.text(19.))
+                                    .text_size(p.text(18.))
                                     .child(self.settings_tab.label(l)),
                             )
                             .child(
@@ -326,12 +340,13 @@ impl DesktopApp {
                                     .id("close-settings")
                                     .aria_label(close)
                                     .tooltip(crate::gpui_chrome::hint(&p, close))
-                                    .motion_icon(Icon::Close, 17., p.icon())
+                                    .motion_icon(Icon::Close, 16., p.icon())
                                     .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
                                         a.close_settings(w, cx)
                                     })),
                             ),
                     )
+                    .when_some(sub_nav, |col, bar| col.child(bar))
                     .child(
                         div()
                             .id(format!(
@@ -342,7 +357,7 @@ impl DesktopApp {
                             .flex_1()
                             .min_h(px(0.))
                             .overflow_y_scroll()
-                            .px(px(if w < 830. { 16. } else { 26. }))
+                            .px(px(pad_x))
                             .pb(px(25.))
                             .child(body),
                     ),
@@ -353,16 +368,27 @@ impl DesktopApp {
             .flex()
             .items_center()
             .justify_center()
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(gpui::rgba(0x080c164f))
-                    .occlude()
-                    .id("preferences-backdrop")
-                    .on_click(cx.listener(|a, _: &ClickEvent, w, cx| a.close_settings(w, cx))),
-            )
-            .child(panel)
+            .child(rust_ops_ui::motion::enter_fade(
+                "preferences-backdrop-enter",
+                rust_ops_ui::motion::FAST,
+                motion,
+                div().absolute().inset_0().child(
+                    div()
+                        .size_full()
+                        .bg(gpui::rgba(0x080c164f))
+                        .occlude()
+                        .id("preferences-backdrop")
+                        .on_click(cx.listener(|a, _: &ClickEvent, w, cx| a.close_settings(w, cx))),
+                ),
+            ))
+            .child(rust_ops_ui::motion::enter_slide(
+                "preferences-panel-enter",
+                0.,
+                8.,
+                rust_ops_ui::motion::NORMAL,
+                motion,
+                div().child(panel),
+            ))
             .into_any_element()
     }
 }

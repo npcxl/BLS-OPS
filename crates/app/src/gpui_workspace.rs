@@ -63,8 +63,9 @@ pub(crate) struct WorkspaceUi {
     pub form_epoch: u64,
     pub reading: Reading,
     pub center_width: f32,
-    pub anchors: HashMap<SessionId, (rust_ops_common::ids::MessageId, gpui::Pixels)>,
+    pub anchors: HashMap<SessionId, (rust_ops_common::ids::MessageId, usize, gpui::Pixels)>,
     pub loading: Option<(SessionId, uuid::Uuid)>,
+    pub ruler_hovered: bool,
     pub native: crate::native::Native,
     pub notices: crate::gpui_notifications::NoticeUi,
     pub menu: Option<crate::gpui_menu::Menu>,
@@ -111,6 +112,10 @@ pub(crate) struct WorkspaceUi {
     pub mcp: crate::gpui_mcp::McpUi,
     pub panels: crate::inspector_tabs::OpenPanels,
     pub trail: crate::navigation::Trail,
+    pub sidebar_scroll: gpui::ScrollHandle,
+    pub sidebar_hovered: bool,
+    pub chat_hovered: bool,
+    pub files_hovered: bool,
     pub service_scroll: gpui::UniformListScrollHandle,
     pub service_query: Entity<TextInput>,
     pub card_query: Entity<TextInput>,
@@ -145,7 +150,7 @@ impl WorkspaceUi {
                     }
                     if let Some(i) = app.chat.messages.iter().position(|m| m.id == *id) {
                         app.chat_list.pause_following_tail();
-                        app.chat_list.remeasure_items(i..i + 1);
+                        app.remeasure_message(i);
                     }
                     cx.notify();
                 }
@@ -173,6 +178,10 @@ impl WorkspaceUi {
             spaces: Default::default(),
             work: crate::workflow::State::new(p, cx),
             native: crate::native::Native::new(p, cx),
+            sidebar_scroll: gpui::ScrollHandle::new(),
+            sidebar_hovered: false,
+            chat_hovered: false,
+            files_hovered: false,
             service_scroll: gpui::UniformListScrollHandle::new(),
             service_query,
             card_query,
@@ -184,6 +193,7 @@ impl WorkspaceUi {
             center_width: 0.,
             anchors: Default::default(),
             loading: None,
+            ruler_hovered: false,
             service_owner: None,
             replying_to: None,
             panels: Default::default(),
@@ -260,6 +270,7 @@ impl DesktopApp {
             } else {
                 self.config.ui.targets.remove(&session);
             }
+            self.retire_stale_turns(cx);
             self.persist_config();
         }
     }
@@ -272,10 +283,14 @@ impl DesktopApp {
             }
             if !self.chat_list.is_following_tail() {
                 let anchor = self.chat_list.logical_scroll_top();
-                if let Some(m) = self.chat.messages.get(anchor.item_ix) {
-                    self.workspace
-                        .anchors
-                        .insert(old, (m.id, anchor.offset_in_item));
+                if let Some((msg_ix, row_in_msg)) =
+                    self.chat_rows.borrow().row_to_message(anchor.item_ix)
+                {
+                    if let Some(m) = self.chat.messages.get(msg_ix) {
+                        self.workspace
+                            .anchors
+                            .insert(old, (m.id, row_in_msg, anchor.offset_in_item));
+                    }
                 }
             } else {
                 self.workspace.anchors.remove(&old);
@@ -298,6 +313,7 @@ impl DesktopApp {
         self.workspace.files.clear();
         self.workspace.expanded_files.clear();
         self.workspace.expanded_steps.clear();
+        self.workspace.ruler_hovered = false;
         self.workspace.evidence = Default::default();
         self.workspace.show_output.clear();
         self.workspace.open_sections.clear();
@@ -351,7 +367,7 @@ impl DesktopApp {
         let access_label = self.access_label();
         let (access_icon, ink) = match db_access.as_ref() {
             Some(crate::data_tools::db_chat::Access::Off) => (Icon::Lock, p.fg_muted),
-            Some(crate::data_tools::db_chat::Access::On(_)) => (Icon::Disk, p.fg_muted),
+            Some(crate::data_tools::db_chat::Access::On(_)) => (Icon::Database, p.fg_muted),
             None => match self.access() {
                 rust_ops_agent::PermissionMode::Full => (Icon::Shield, p.warning),
                 rust_ops_agent::PermissionMode::Ask => (Icon::Shield, p.accent),
@@ -391,7 +407,7 @@ impl DesktopApp {
                                 .text_size(p.text(13.))
                                 .text_color(label_ink)
                                 .when(opened, |d| d.bg(p.active))
-                                .child(access_icon.tinted(15., ink))
+                                .child(access_icon.tinted(14., ink))
                                 .when(!compact, |el| {
                                     el.child(access_label).child(
                                         if opened { Icon::Up } else { Icon::Down }

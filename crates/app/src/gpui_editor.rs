@@ -478,6 +478,10 @@ impl DesktopApp {
             ));
             return;
         }
+        let Some(policy) = self.panel_policy(target) else {
+            self.notify_error("无法核实当前目标与权限，未保存。请重新连接并核对文件。");
+            return;
+        };
         let book = &mut self.workspace.editors;
         if book.active.get(&target) != Some(&id) {
             return;
@@ -497,6 +501,29 @@ impl DesktopApp {
         };
         if tab.target != target || tab.busy || tab.conflict.is_some() || !valid {
             return;
+        }
+        // The user confirmed these exact bytes in the editor's Diff. Honor a
+        // mandatory denial even if it was configured after the preview opened.
+        if tab.folder.child_path(&tab.name).ok().as_deref() != Some(tab.base.path.as_str()) {
+            self.notify_error("预览路径与保存目标不一致，请重新打开文件。");
+            return;
+        }
+        if let Err(reason) = policy.confirmed_file(&tab.base.path, true) {
+            self.notify_error(reason);
+            return;
+        }
+        if test_nginx {
+            // The final argument is a fresh, private staging name minted in SFTP.
+            if let rust_ops_agent::Decision::Deny(reason) = policy.rules.evaluate(
+                policy.mode,
+                &rust_ops_agent::ToolInvocation::RunCommand {
+                    command: "nginx -t -q -c".into(),
+                    timeout_seconds: 15,
+                },
+            ) {
+                self.notify_error(reason);
+                return;
+            }
         }
         let revision = tab.revision;
         let text = review.bytes.clone();

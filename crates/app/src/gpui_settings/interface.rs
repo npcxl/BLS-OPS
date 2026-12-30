@@ -18,48 +18,71 @@ impl DesktopApp {
             (ThemeMode::Light, Icon::Sun, lang.pick("浅色", "Light")),
             (ThemeMode::Dark, Icon::Moon, lang.pick("深色", "Dark")),
         ];
+        let active_mode_ix = modes
+            .iter()
+            .position(|(mode, _, _)| ui.theme == *mode)
+            .unwrap_or(0);
+        let motion = self.motion_enabled(cx);
+        let seg_w = 104. * p.scale;
         let brightness = div()
-            .flex()
-            .gap(px(7.))
-            .children(
-                modes
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, (mode, icon, label))| {
-                        let active = ui.theme == mode;
-                        let ink = if active { p.on_accent } else { p.fg_muted };
-                        div()
-                            .id(("brightness", i))
-                            .role(gpui::Role::Button)
-                            .aria_selected(active)
-                            .aria_label(label)
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .px(px(12.))
-                            .h(px(32.))
-                            .rounded_md()
-                            .bg(if active { p.accent } else { p.surface1 })
-                            .border_1()
-                            .border_color(if active { p.accent } else { p.line })
-                            .text_size(p.text(13.))
-                            .text_color(ink)
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(if active { p.accent_hover } else { p.hover }))
-                            .active(|s| s.opacity(0.75))
-                            .child(icon.tinted(15., ink))
-                            .child(label)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                if this.config.ui.theme != mode {
-                                    this.interface_transition = None;
-                                    this.config.ui.theme = mode;
-                                    this.persist_config();
-                                    cx.notify();
-                                }
-                            }))
-                    }),
+            .relative()
+            .self_start()
+            .w(px(seg_w * modes.len() as f32 + 6.))
+            .h(px(34.))
+            .p(px(3.))
+            .rounded(px(8.))
+            .bg(p.surface2)
+            .border_1()
+            .border_color(p.hairline)
+            .child(rust_ops_ui::motion::SlidingSegmentedPill::new(
+                "brightness-seg-pill",
+                active_mode_ix,
+                modes.len(),
+                p.content,
+                p.hairline,
+                6.,
+                motion,
+            ))
+            .child(
+                div().relative().size_full().flex().items_center().children(
+                    modes
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (mode, icon, label))| {
+                            let active = ui.theme == mode;
+                            let ink = if active { p.fg } else { p.fg_muted };
+                            div()
+                                .id(("brightness", i))
+                                .role(gpui::Role::Button)
+                                .aria_selected(active)
+                                .aria_label(label)
+                                .flex_1()
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(6.))
+                                .rounded(px(6.))
+                                .when(active, |d| d.font_weight(FontWeight::MEDIUM))
+                                .when(!active, |d| d.hover(move |s| s.text_color(p.fg)))
+                                .text_size(p.text(12.5))
+                                .text_color(ink)
+                                .cursor_pointer()
+                                .active(|s| s.opacity(0.75))
+                                .child(icon.tinted(14., ink))
+                                .child(label)
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    if this.config.ui.theme != mode {
+                                        this.interface_transition = None;
+                                        this.config.ui.theme = mode;
+                                        this.persist_config();
+                                        cx.notify();
+                                    }
+                                }))
+                        }),
+                ),
             );
-        let cards = div().mt(px(5.)).flex().flex_wrap().gap(px(10.)).children(
+        let cards = div().mt(px(5.)).w_full().flex().gap(px(10.)).children(
             InterfaceStyle::ALL
                 .into_iter()
                 .enumerate()
@@ -73,8 +96,7 @@ impl DesktopApp {
                         .aria_selected(active)
                         .aria_label(label)
                         .flex_1()
-                        .min_w(px(63.) + p.text(60.))
-                        .max_w(px(162.))
+                        .min_w(px(0.))
                         .h(px(128.))
                         .flex()
                         .flex_col()
@@ -121,14 +143,14 @@ impl DesktopApp {
                                 .when(active, |s| {
                                     s.child(
                                         div()
-                                            .size(px(15.))
+                                            .size(px(16.))
                                             .flex_none()
                                             .rounded_full()
                                             .flex()
                                             .items_center()
                                             .justify_center()
                                             .bg(p.accent)
-                                            .child(Icon::Check.tinted(11., p.on_accent)),
+                                            .child(Icon::Check.tinted(10., p.on_accent)),
                                     )
                                 }),
                         )

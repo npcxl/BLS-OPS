@@ -91,6 +91,19 @@ CREATE TABLE IF NOT EXISTS server_host_keys (
     PRIMARY KEY (host, port)
 );
 
+-- Short-lived observations only. No command, arguments, output or access grant.
+-- Additive cache, safe to lose or ignore with an older version of this client.
+CREATE TABLE IF NOT EXISTS server_tool_observations (
+    server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    scope BLOB NOT NULL,
+    tool TEXT NOT NULL,
+    path TEXT,
+    version TEXT,
+    missing INTEGER NOT NULL,
+    observed_at INTEGER NOT NULL,
+    PRIMARY KEY(server_id, scope, tool)
+);
+
 CREATE TABLE IF NOT EXISTS ai_providers (
     id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,

@@ -13,6 +13,13 @@ pub enum Page {
     Automation,
     Security,
 }
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct Authority {
+    pub identity: String,
+    pub session: Option<rust_ops_common::ids::SessionId>,
+    pub scope: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Job {
     pub id: String,
@@ -35,6 +42,9 @@ pub struct Job {
     pub warning: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publication: Option<crate::publication::Publication>,
+    // Omission keeps the serialized bytes of existing optimistic-lock records intact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) authority: Option<Authority>,
 }
 pub(super) const MAX_MINUTES: i64 = 525_600;
 
@@ -81,6 +91,7 @@ impl Job {
             recovery: None,
             warning: false,
             publication: None,
+            authority: None,
         })
     }
     pub(crate) fn recurring(&self) -> bool {
@@ -191,6 +202,19 @@ pub fn save(path: &Path, j: &Job, before: Option<&Job>) -> Result<()> {
     ensure!(changed == 1, "任务已变动或正在执行，请重新打开后核对");
     Ok(())
 }
+pub(crate) fn suspend_publication(path: &Path, before: &Job) -> Result<Job> {
+    ensure!(
+        before.publication.is_some() && !before.recurring(),
+        "只能暂停一次性发布"
+    );
+    let mut held = before.clone();
+    held.enabled = false;
+    held.authority = None;
+    // Optimistic match includes the original grant and excludes claimed jobs.
+    save(path, &held, Some(before))?;
+    Ok(held)
+}
+
 pub fn remove(path: &Path, job: &Job) -> Result<()> {
     ensure!(
         db(path)?.execute(
@@ -337,6 +361,50 @@ mod tests {
         assert_eq!(list(&path)?[0].cron, done.cron);
         Ok(())
     }
+    #[test]
+    fn held_publication_survives_reopen_and_cannot_replace_a_newer_review() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("jobs.db");
+        let mut job = Job::new(
+            Page::Automation,
+            ServerId::new(),
+            "release".into(),
+            String::new(),
+            5,
+            0,
+            false,
+        )?;
+        job.publication = Some(crate::publication::Publication {
+            source: "/tmp/new".into(),
+            destination: "/srv/app/index.html".into(),
+            endpoint: "original".into(),
+            version: "new".into(),
+            previous: "old".into(),
+            reviewed_identity: Some("a".into()),
+            test_id: None,
+            verify_url: None,
+            bundle: None,
+        });
+        job.authority = Some(Authority {
+            session: None,
+            identity: "a".into(),
+            scope: "test".into(),
+        });
+        save(&path, &job, None)?;
+        suspend_publication(&path, &job)?;
+        let held = list(&path)?.remove(0);
+        assert!(!held.due(job.next + 1) && held.authority.is_none());
+        assert_eq!(held.publication, job.publication);
+        assert!(claim(&path, &job).is_err());
+        let mut newer = job.clone();
+        newer.next += 300;
+        save(&path, &newer, Some(&held))?;
+        assert!(suspend_publication(&path, &job).is_err());
+        claim(&path, &newer)?;
+        assert!(suspend_publication(&path, &newer).is_err());
+        Ok(())
+    }
+
     #[test]
     fn claim_is_exclusive_and_once_only() {
         let dir = tempfile::tempdir().unwrap();

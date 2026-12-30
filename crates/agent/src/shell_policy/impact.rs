@@ -1,5 +1,10 @@
 //! Additional full-access checks. Keep the same protected paths for SFTP and the shell.
 pub(crate) fn critical_path(s: &str) -> bool {
+    if s.split('/').any(|part| part == "..") {
+        return true;
+    }
+    let normalized = super::paths::lexical(s);
+    let s = normalized.as_ref();
     let s = s.trim_end_matches('/');
     matches!(
         s,
@@ -25,8 +30,8 @@ pub(crate) fn critical_path(s: &str) -> bool {
             | "/etc/sudoers"
     ) || s.contains("/.ssh/")
         || s.ends_with("/.ssh")
-        || s.contains("/../")
-        || s.contains("//")
+        || s.starts_with(".ssh/")
+        || s == ".ssh"
         || (s.starts_with("/dev/")
             && !matches!(s, "/dev/null" | "/dev/stderr" | "/dev/stdout" | "/dev/tty")
             && !s.starts_with("/dev/shm/"))
@@ -51,6 +56,31 @@ pub(crate) fn critical_path(s: &str) -> bool {
         .any(|p| s == *p || s.strip_prefix(p).is_some_and(|v| v.starts_with('/')))
 }
 
+fn mount_listing(mut args: &[String]) -> bool {
+    while let Some((arg, more)) = args.split_first() {
+        args = match arg.as_str() {
+            "-l" | "--show-labels" | "-v" | "--verbose" | "-V" | "--version" | "--help" => more,
+            "-t" | "--types" => match more {
+                [types, tail @ ..] if !types.is_empty() && !types.starts_with('-') => tail,
+                _ => return false,
+            },
+            f if f.starts_with("--types=") => more,
+            _ => return false,
+        }
+    }
+    true
+}
+
+pub(super) fn signal_query(args: &[String]) -> bool {
+    match args {
+        [list] | [list, _] if matches!(list.as_str(), "-l" | "--list" | "-L") => true,
+        [signal, rest @ ..] if signal == "-0" => {
+            !rest.is_empty() && rest.iter().all(|v| v.parse::<u32>().is_ok())
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn access_hazard(cmd: &str, args: &[String]) -> bool {
     if matches!(
         cmd,
@@ -64,7 +94,7 @@ pub(super) fn access_hazard(cmd: &str, args: &[String]) -> bool {
             | "lvremove"
             | "vgremove"
             | "zpool"
-    ) || (cmd == "mount" && args.iter().any(|a| !a.starts_with('-')))
+    ) || (cmd == "mount" && !mount_listing(args))
         || cmd.starts_with("mkfs.")
     {
         return true;
@@ -79,6 +109,7 @@ pub(super) fn access_hazard(cmd: &str, args: &[String]) -> bool {
                         | "networking"
                         | "network"
                         | "networkmanager"
+                        | "network-manager"
                         | "systemd-networkd"
                         | "systemd-resolved"
                         | "nftables"
@@ -94,7 +125,15 @@ pub(super) fn access_hazard(cmd: &str, args: &[String]) -> bool {
             || args.iter().any(|a| {
                 matches!(
                     a.as_str(),
-                    "restart" | "stop" | "disable" | "mask" | "kill" | "reload-or-restart"
+                    "restart"
+                        | "stop"
+                        | "disable"
+                        | "mask"
+                        | "kill"
+                        | "reload-or-restart"
+                        | "reload"
+                        | "try-restart"
+                        | "force-reload"
                 )
             }))
     {
@@ -123,7 +162,7 @@ pub(super) fn access_hazard(cmd: &str, args: &[String]) -> bool {
         return false;
     }
     args.iter().any(|a| {
-        let s = a.rsplit_once('=').map_or(a.as_str(), |(_, v)| v);
+        let s = super::paths::operand(a);
         let s = if matches!(cmd, "curl" | "wget") {
             s.strip_prefix("-o")
                 .or_else(|| s.strip_prefix("-O"))
@@ -143,7 +182,7 @@ pub(super) fn access_hazard(cmd: &str, args: &[String]) -> bool {
                     "/var/spool/cron/",
                 ]
                 .iter()
-                .any(|p| s.starts_with(p))
+                .any(|p| super::paths::lexical(s).starts_with(p))
     })
 }
 
@@ -152,10 +191,7 @@ pub(super) fn access_hazard(cmd: &str, args: &[String]) -> bool {
 pub(super) fn disposable(args: &[String]) -> bool {
     let mut found = false;
     for arg in args {
-        if matches!(
-            arg.as_str(),
-            "--" | "-f" | "-rf" | "-fr" | "-r" | "--recursive" | "--force"
-        ) {
+        if matches!(arg.as_str(), "--" | "-f" | "--force") {
             continue;
         }
         if !arg.is_ascii()
@@ -171,18 +207,14 @@ pub(super) fn disposable(args: &[String]) -> bool {
         };
         if !(dir == "/tmp"
             || dir.starts_with("/tmp/")
-            || dir.starts_with("/opt/")
-            || dir.starts_with("/srv/")
-            || dir.starts_with("/var/www/"))
+            || dir == "/var/tmp"
+            || dir.starts_with("/var/tmp/"))
+            || found
             || name.is_empty()
         {
             return false;
         }
-        if !(name.ends_with(".tmp")
-            || name.ends_with(".bak")
-            || name.contains(".bls-bak.")
-            || name.ends_with(".part"))
-        {
+        if !(name.ends_with(".tmp") || name.ends_with(".part")) {
             return false;
         }
         found = true;
@@ -190,61 +222,175 @@ pub(super) fn disposable(args: &[String]) -> bool {
     found
 }
 
+/// A find expression can have several actions. Do not stop after the first
+/// write, since a later action may terminate a process or invoke another tool.
+pub(super) fn find(args: &[String]) -> super::CommandRisk {
+    use super::{classify_segment, severe_write, unknown, write, CommandRisk};
+    let mut risk = CommandRisk::ReadOnly;
+    let mut skip_until = 0;
+    for (i, opt) in args.iter().enumerate() {
+        if i < skip_until {
+            continue;
+        }
+        match opt.as_str() {
+            "-delete" => return severe_write("find -delete 会批量删除匹配的路径，请核对范围。"),
+            "-exec" | "-execdir" | "-ok" | "-okdir" => {
+                let rest = &args[i + 1..];
+                let n = rest
+                    .iter()
+                    .enumerate()
+                    .position(|(j, v)| v == ";" || (v == "+" && j > 0 && rest[j - 1] == "{}"))
+                    .unwrap_or(rest.len());
+                // The child command owns its operands. Re-parsing them as outer
+                // actions duplicates recursive work for nested find commands.
+                skip_until = i + 2 + n;
+                match classify_segment(&rest[..n]) {
+                    severe @ CommandRisk::Write { severe: true, .. } => return severe,
+                    CommandRisk::ReadOnly if !matches!(risk, CommandRisk::Unknown { .. }) => {
+                        risk = write("find 将按匹配结果执行外部程序。");
+                    }
+                    _ => risk = unknown("find 的执行目标由匹配结果决定，请核对实际操作。"),
+                }
+            }
+            "-fprint" | "-fprint0" | "-fprintf" | "-fls" => {
+                if args.get(i + 1).is_some_and(|s| critical_path(s)) {
+                    return severe_write("find 的输出会写入系统关键路径。");
+                }
+                if risk == CommandRisk::ReadOnly {
+                    risk = write("find 将写入查询结果。");
+                }
+            }
+            _ => (),
+        }
+    }
+    risk
+}
+
 /// Check service actions, not service names or strings printed by a command.
 pub(super) fn stops_service(cmd: &str, args: &[String]) -> bool {
-    use super::{first_positional, flags_with_value};
+    use super::{first_positional, flags_with_value, verb_and_rest};
     let is_stop = |verb: &str| {
         matches!(
             verb,
             "stop" | "kill" | "down" | "pause" | "shutdown" | "quit"
         )
     };
-    let compose = [
-        "-f",
-        "--file",
-        "-p",
-        "--project-name",
-        "--env-file",
-        "--project-directory",
-        "--profile",
-        "--ansi",
-        "--progress",
-    ];
+    let forced = |rest: &[String]| {
+        rest.iter().take_while(|v| *v != "--").any(|opt| {
+            opt == "--force"
+                || opt.strip_prefix("--force=").is_some_and(|v| {
+                    !matches!(v.to_ascii_lowercase().as_str(), "false" | "0" | "f")
+                })
+                || opt
+                    .strip_prefix('-')
+                    .is_some_and(|cluster| !cluster.starts_with('-') && cluster.contains('f'))
+        })
+    };
+    let compose_stops = |args: &[String]| {
+        verb_and_rest(args, flags_with_value("compose")).is_some_and(|(verb, tail)| {
+            is_stop(verb)
+                || (verb == "rm"
+                    && (forced(tail)
+                        || tail.iter().any(|o| {
+                            o == "--stop"
+                                || o.strip_prefix('-')
+                                    .is_some_and(|s| !s.starts_with('-') && s.contains('s'))
+                        })))
+        })
+    };
     match cmd {
         "systemctl" => first_positional(args, flags_with_value(cmd)).is_some_and(|v| {
-            is_stop(v) || v == "mask" || (v == "disable" && args.iter().any(|f| f == "--now"))
+            is_stop(v)
+                || matches!(v, "mask" | "freeze")
+                || (v == "disable" && args.iter().any(|f| f == "--now"))
         }),
         "service" => args.get(1).is_some_and(|s| is_stop(s)),
-        "docker" | "podman" | "nerdctl" => {
-            let Some(verb) = first_positional(args, flags_with_value(cmd)) else {
+        "docker" | "podman" | "nerdctl" | "crictl" => {
+            let Some((verb, rest)) = verb_and_rest(args, flags_with_value(cmd)) else {
                 return false;
             };
-            if !matches!(verb, "compose" | "container" | "service") {
-                return is_stop(verb);
+            match verb {
+                "compose" => compose_stops(rest),
+                "rm" | "remove" => forced(rest),
+                "container" | "service" | "network" | "pod" | "stack" => verb_and_rest(rest, &[])
+                    .is_some_and(|(sub, tail)| {
+                        is_stop(sub)
+                            || (sub == "disconnect" && verb == "network")
+                            || (matches!(sub, "rm" | "remove")
+                                && (matches!(verb, "service" | "stack") || forced(tail)))
+                            || (sub == "scale" && tail.iter().any(|a| a.ends_with("=0")))
+                    }),
+                _ => is_stop(verb),
             }
-            let start = args.iter().position(|v| v == verb).unwrap() + 1;
-            first_positional(&args[start..], &compose).is_some_and(|v| {
-                is_stop(v)
-                    || (verb == "service" && v == "rm")
-                    || (verb == "container"
-                        && v == "rm"
-                        && args.iter().any(|o| o == "-f" || o == "--force"))
+        }
+        "docker-compose" | "podman-compose" => compose_stops(args),
+        "kubectl" => {
+            verb_and_rest(args, flags_with_value(cmd)).is_some_and(|(verb, tail)| match verb {
+                "delete" | "drain" => true,
+                "replace" => forced(tail),
+                "scale" => tail.iter().enumerate().any(|(i, a)| {
+                    let count = a.strip_prefix("--replicas=").or_else(|| {
+                        (a == "--replicas")
+                            .then(|| tail.get(i + 1).map(String::as_str))
+                            .flatten()
+                    });
+                    count.is_some_and(|s| s.parse::<u64>().unwrap_or_default() == 0)
+                }),
+                "apply" => tail.iter().any(|f| f == "--prune" || f == "--prune=true"),
+                _ => false,
             })
         }
-        "docker-compose" | "podman-compose" => {
-            first_positional(args, &compose).is_some_and(is_stop)
-        }
-        "nginx" | "openresty" => args
-            .windows(2)
-            .any(|pair| pair[0] == "-s" && is_stop(&pair[1])),
-        "pm2" | "supervisorctl" | "apachectl" | "apache2ctl" | "caddy" => {
-            first_positional(args, &[]).is_some_and(|s| is_stop(s) || s == "delete")
-        }
-        "kill" | "killall" | "pkill" => {
-            !args.is_empty()
-                && !args
+        "helm" => first_positional(
+            args,
+            &[
+                "-n",
+                "--namespace",
+                "--kube-context",
+                "--kubeconfig",
+                "--kube-apiserver",
+            ],
+        )
+        .is_some_and(|s| matches!(s, "delete" | "uninstall")),
+        "nginx" | "openresty" => {
+            args.windows(2)
+                .any(|pair| pair[0] == "-s" && is_stop(&pair[1]))
+                || args
                     .iter()
-                    .any(|v| matches!(v.as_str(), "-0" | "-l" | "--list"))
+                    .any(|s| matches!(s.as_str(), "-squit" | "-sstop"))
+        }
+        "pm2" | "supervisorctl" | "caddy" => first_positional(args, flags_with_value(cmd))
+            .is_some_and(|s| is_stop(s) || matches!(s, "delete" | "killDaemon")),
+        "apachectl" | "apache2ctl" | "httpd" | "apache2" => {
+            first_positional(args, &["-f", "-d", "-C", "-D", "-c"])
+                .is_some_and(|s| is_stop(s) || s == "graceful-stop")
+                || args
+                    .iter()
+                    .any(|a| matches!(a.as_str(), "-kstop" | "-kgraceful-stop"))
+        }
+        "loginctl" => first_positional(args, flags_with_value(cmd)).is_some_and(|s| {
+            matches!(
+                s,
+                "terminate-user"
+                    | "terminate-session"
+                    | "terminate-seat"
+                    | "kill-user"
+                    | "kill-session"
+            )
+        }),
+        "redis-cli" => first_positional(args, flags_with_value(cmd)).is_some_and(|s| {
+            matches!(
+                s.to_ascii_lowercase().as_str(),
+                "shutdown" | "flushdb" | "flushall" | "replicaof" | "slaveof"
+            )
+        }),
+        "fuser" => args.iter().take_while(|v| *v != "--").any(|o| {
+            o == "--kill"
+                || o.strip_prefix('-')
+                    .is_some_and(|s| !s.starts_with('-') && s.contains('k'))
+        }),
+        "kill" => !args.is_empty() && !signal_query(args),
+        "killall" | "pkill" => {
+            !args.is_empty() && !matches!(args,[list] if matches!(list.as_str(), "-l"|"--list"))
         }
         _ => false,
     }

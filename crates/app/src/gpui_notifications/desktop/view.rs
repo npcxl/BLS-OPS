@@ -10,6 +10,7 @@ impl Alert {
         match self.target {
             Destination::Approval(..) => l.pick("有操作等待确认", "Approval required"),
             Destination::Question(..) => l.pick("任务等待你的答复", "A task needs your input"),
+            Destination::Review(_, _, finish) => finish.label(l),
             Destination::Reply(..) if self.level == NoticeLevel::Success => {
                 l.pick("回复已完成", "Reply ready")
             }
@@ -36,7 +37,7 @@ impl Alert {
         match self.target {
             Destination::Approval(..) => l.pick("查看审批", "Review"),
             Destination::Question(..) => l.pick("去答复", "Reply"),
-            Destination::Reply(..) => l.pick("查看对话", "Open chat"),
+            Destination::Reply(..) | Destination::Review(..) => l.pick("查看对话", "Open chat"),
             Destination::Job(_) => l.pick("查看报告", "View report"),
             Destination::Background(_) => l.pick("查看任务", "View task"),
             Destination::Inbox => l.pick("通知中心", "Notifications"),

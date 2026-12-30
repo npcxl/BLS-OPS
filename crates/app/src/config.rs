@@ -29,7 +29,7 @@ pub const UI_STATE_FILE: &str = "ui-state.json";
 /// Default left sidebar width in logical points.
 pub const DEFAULT_SIDEBAR_WIDTH: f32 = 240.0;
 /// Default right auxiliary panel width in logical points.
-pub const DEFAULT_RIGHT_PANEL_WIDTH: f32 = 454.0;
+pub const DEFAULT_RIGHT_PANEL_WIDTH: f32 = 400.0;
 /// Minimum/maximum font scale accepted from configuration.
 pub const MIN_FONT_SCALE: f32 = 0.85;
 /// Maximum font scale accepted from configuration.

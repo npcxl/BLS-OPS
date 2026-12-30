@@ -1,6 +1,6 @@
 //! Antigravity-style inline review cards for implementation plans, file diffs, and commands.
 use super::*;
-use gpui::{Animation, AnimationExt, FontWeight};
+use gpui::FontWeight;
 use rust_ops_ui::icons::Icon;
 
 impl DesktopApp {
@@ -12,11 +12,11 @@ impl DesktopApp {
         let l = self.lang();
         let p = self.palette();
         let inbox = &self.workspace.native.approvals;
-        if let Some((session, server, id, receipt)) = inbox
+        if let Some((_, _, _, receipt)) = inbox
             .receipt
             .filter(|(s, v, _, _)| (*s, *v) == key && !self.pending_approval())
         {
-            let _ = (session, server);
+            let motion = self.motion_enabled(cx);
             let ok = matches!(
                 receipt,
                 Decision::Approved | Decision::Batch | Decision::Git
@@ -30,7 +30,13 @@ impl DesktopApp {
                 .gap(px(6.))
                 .text_size(p.text(12.))
                 .text_color(color)
-                .child(if ok { Icon::Check } else { Icon::Close }.tinted(14., color))
+                .child(rust_ops_ui::motion::pop_icon(
+                    format!("receipt-icon-{}-{receipt:?}", key.0),
+                    if ok { Icon::Check } else { Icon::Close },
+                    14.,
+                    color,
+                    motion,
+                ))
                 .child(match receipt {
                     Decision::Batch => l.pick("已允许本组操作", "Batch approved"),
                     Decision::Git => l.pick(
@@ -41,28 +47,12 @@ impl DesktopApp {
                     Decision::Declined => l.pick("已取消", "Declined"),
                     Decision::Stale => l.pick("确认请求已失效", "Request no longer active"),
                 });
-            if cx.reduce_motion() {
-                return Some(note.into_any_element());
-            }
-            return Some(
-                note.with_animation(
-                    format!("reviewed-{id}"),
-                    Animation::new(Duration::from_millis(700)),
-                    move |el, t| {
-                        let offset = if ok { (1. - t) * (1. - t) * 15. } else { 0. };
-                        let shake = if ok {
-                            0.
-                        } else {
-                            (t * std::f32::consts::TAU * 3.).sin() * (1. - t) * 5.
-                        };
-                        el.relative()
-                            .top(px(offset))
-                            .left(px(shake))
-                            .opacity(((1. - t) * 2.5).min(1.))
-                    },
-                )
-                .into_any_element(),
-            );
+            return Some(rust_ops_ui::motion::enter_fade(
+                format!("receipt-fade-{}-{receipt:?}", key.0),
+                rust_ops_ui::motion::FAST,
+                motion,
+                note,
+            ));
         }
         let r = self
             .workspace
@@ -71,10 +61,6 @@ impl DesktopApp {
             .pending
             .iter()
             .find(|r| (r.session, r.server) == key && r.live())?;
-        let seconds = r
-            .expires
-            .saturating_duration_since(std::time::Instant::now())
-            .as_secs();
         let id = r.id;
         let name = self
             .servers
@@ -112,7 +98,7 @@ impl DesktopApp {
                         l.pick("应用已选", "Apply selected"),
                         inbox.count(r.id, files.len())
                     ),
-                    Review::Command => l.pick("允许本次", "Allow once").to_string(),
+                    Review::Command { .. } => l.pick("允许本次", "Allow once").to_string(),
                 },
             ),
         ];
@@ -128,7 +114,9 @@ impl DesktopApp {
                 format!("{} ({n})", l.pick("全部允许", "Allow all")),
             ));
         }
-        if git_checkout(&r.command).is_some() {
+        if matches!(r.review, Review::Command { reusable: true })
+            && git_checkout(&r.command).is_some()
+        {
             actions.push((
                 Decision::Git,
                 l.pick("本任务允许该仓库 Git 查询", "Allow repo Git checks")
@@ -210,9 +198,9 @@ impl DesktopApp {
             .border_color(p.hairline)
             .text_size(p.text(12.5))
             .child(match &r.review {
-                Review::Plan(_) => Icon::Tasks.tinted(15., p.accent),
+                Review::Plan(_) => Icon::Tasks.tinted(14., p.accent),
                 Review::Files(_) => Icon::Pencil.tinted(14., p.accent),
-                Review::Command => Icon::Terminal.tinted(14.5, p.warning),
+                Review::Command { .. } => Icon::Terminal.tinted(14., p.warning),
             })
             .child(
                 div()
@@ -221,7 +209,7 @@ impl DesktopApp {
                     .child(match &r.review {
                         Review::Files(_) => l.pick("审阅文件变更", "Review changes"),
                         Review::Plan(_) => l.pick("实施计划", "Implementation Plan"),
-                        Review::Command => l.pick("等待你的确认", "Review command"),
+                        Review::Command { .. } => l.pick("等待你的确认", "Review command"),
                     }),
             )
             .when(is_plan, |h| {
@@ -264,18 +252,20 @@ impl DesktopApp {
                     })),
             );
         }
-        header = header.child(
-            div()
-                .flex_none()
-                .text_size(p.text(11.5))
-                .text_color(if seconds <= 60 { p.danger } else { p.fg_subtle })
-                .child(format!(
-                    "{} {}:{:02}",
-                    l.pick("剩余", "Left"),
-                    seconds / 60,
-                    seconds % 60
-                )),
-        );
+        if let Some(seconds) = r.countdown() {
+            header = header.child(
+                div()
+                    .flex_none()
+                    .text_size(p.text(11.5))
+                    .text_color(p.danger)
+                    .child(format!(
+                        "{} {}:{:02}",
+                        l.pick("剩余", "Left"),
+                        seconds / 60,
+                        seconds % 60
+                    )),
+            );
+        }
 
         let footer_note = match &r.review {
             Review::Plan(plan) => {
@@ -303,7 +293,7 @@ impl DesktopApp {
                 inbox.count(id, files.len()),
                 files.len()
             ),
-            Review::Command => l
+            Review::Command { .. } => l
                 .pick("批准后仅执行当前列出的操作", "Runs only the listed command")
                 .to_owned(),
         };
@@ -333,7 +323,7 @@ impl DesktopApp {
                 )
                 .child(self.plan_review(id, plan, cx))
                 .into_any_element(),
-            Review::Command => div()
+            Review::Command { .. } => div()
                 .flex()
                 .flex_col()
                 .gap(px(8.))
@@ -406,6 +396,15 @@ impl DesktopApp {
             .child(header)
             .child(content)
             .child(footer);
+        let motion = self.motion_enabled(cx);
+        let card = rust_ops_ui::motion::enter_slide(
+            format!("approval-in-{id}"),
+            0.,
+            8.,
+            rust_ops_ui::motion::NORMAL,
+            motion,
+            card,
+        );
         Some(
             div()
                 .flex()

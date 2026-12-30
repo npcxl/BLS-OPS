@@ -73,7 +73,8 @@ impl DesktopApp {
             .child(
                 button(p, ButtonKind::Primary)
                     .id("new-server")
-                    .child(lang.pick("＋ 新增", "＋ Add"))
+                    .child(Icon::Plus.tinted(14., p.on_accent))
+                    .child(lang.pick("新增", "Add"))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.open_new_server(window, cx);
                     })),

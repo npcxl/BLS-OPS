@@ -321,7 +321,7 @@ impl DesktopApp {
                     .rounded(px(6.))
                     .flex_none()
                     .when(action == Find && s.finding, |d| d.bg(p.active))
-                    .motion_icon(icon, 15., p.icon())
+                    .motion_icon(icon, 14., p.icon())
                     .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
                         a.shell_action(id, generation, action, w, cx)
                     })),

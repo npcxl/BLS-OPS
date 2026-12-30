@@ -28,7 +28,7 @@ impl DesktopApp {
             AuxTab::Launcher => self.launcher(cx),
             AuxTab::Terminal => self.terminal_pane(cx),
             AuxTab::Monitor => self.monitor_pane(width, cx),
-            AuxTab::Services => self.services_pane(cx),
+            AuxTab::Services => self.services_pane(width, cx),
             AuxTab::Docker => self.docker_pane(cx),
             AuxTab::Sql => self.sql_pane(cx),
             AuxTab::Browser => self.browser_pane(cx),
@@ -44,6 +44,36 @@ impl DesktopApp {
             AuxTab::System => self.render_system_tab(&p, &lang).into_any_element(),
         };
 
+        let scroll_key = format!(
+            "aux-scroll-{:?}-{:?}-{:?}-{}",
+            self.aux_tab,
+            if self.aux_tab == AuxTab::Services {
+                self.selected_service()
+            } else {
+                None
+            },
+            self.panel_server(),
+            if self.aux_tab == AuxTab::Tasks {
+                format!("{:?}", self.workspace.notices.focused_task)
+            } else if self.aux_tab == AuxTab::Files {
+                self.workspace.files.scroll_key()
+            } else {
+                String::new()
+            }
+        );
+        let fade_content = self.motion_enabled(cx) && self.aux_tab != AuxTab::Browser;
+        let content = rust_ops_ui::motion::enter_fade(
+            SharedString::from(format!("fade-{scroll_key}")),
+            std::time::Duration::from_millis(100),
+            fade_content,
+            div()
+                .w_full()
+                .flex_1()
+                .min_h(px(0.))
+                .flex()
+                .flex_col()
+                .child(content),
+        );
         div()
             .relative()
             .w(px(width))
@@ -66,17 +96,10 @@ impl DesktopApp {
                 el.border_l_1().border_color(p.hairline)
             })
             .child(
-                div()
-                    .h(px(42.))
-                    .border_b_1()
-                    .border_color(p.hairline)
+                crate::gpui_views::surfaces::toolbar(&p)
                     .bg(p.content)
-                    .flex_none()
                     .px(px(6.))
                     .gap(px(2.))
-                    .flex()
-                    .flex_row()
-                    .items_center()
                     .justify_between()
                     .when_some(node, |row, (control, _)| row.child(control))
                     .child(self.workspace_tabs(tab_width, cx))
@@ -101,7 +124,7 @@ impl DesktopApp {
                                 } else {
                                     Icon::Expand
                                 },
-                                14.5,
+                                14.,
                                 p.icon(),
                             )
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -120,7 +143,7 @@ impl DesktopApp {
                                 &p,
                                 lang.pick("关闭面板", "Close panel"),
                             ))
-                            .motion_icon(Icon::Close, 14.5, p.icon())
+                            .motion_icon(Icon::Close, 14., p.icon())
                             .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
                                 if this.aux_tab == AuxTab::Logs {
                                     if let Some(id) = this.chat.current_session {
@@ -136,23 +159,7 @@ impl DesktopApp {
             )
             .child(
                 div()
-                    .id(format!(
-                        "aux-scroll-{:?}-{:?}-{:?}-{}",
-                        self.aux_tab,
-                        if self.aux_tab == AuxTab::Services {
-                            self.selected_service()
-                        } else {
-                            None
-                        },
-                        self.panel_server(),
-                        if self.aux_tab == AuxTab::Tasks {
-                            format!("{:?}", self.workspace.notices.focused_task)
-                        } else if self.aux_tab == AuxTab::Files {
-                            self.workspace.files.scroll_key()
-                        } else {
-                            String::new()
-                        }
-                    ))
+                    .id(scroll_key)
                     .flex_1()
                     .min_h(px(0.))
                     .when(
@@ -631,17 +638,17 @@ impl AuxTab {
             Self::Terminal => (Icon::Terminal, l.pick("终端", "Terminal")),
             Self::Monitor => (Icon::Pulse, l.pick("实时监控", "Live monitor")),
             Self::Services => (Icon::Network, l.pick("服务列表", "Services")),
-            Self::Docker => (Icon::Server, l.pick("Docker 容器", "Docker containers")),
-            Self::Sql => (Icon::Disk, "SQL"),
+            Self::Docker => (Icon::Container, l.pick("Docker 容器", "Docker containers")),
+            Self::Sql => (Icon::Database, "SQL"),
             Self::Browser => (Icon::Globe, l.pick("浏览器", "Browser")),
-            Self::Overview => (Icon::Home, l.pick("任务总览", "Overview")),
-            Self::Tasks => (Icon::Tasks, l.pick("后台任务", "Tasks")),
+            Self::Overview => (Icon::Tasks, l.pick("任务总览", "Overview")),
+            Self::Tasks => (Icon::Workflow, l.pick("后台任务", "Tasks")),
             Self::Files => (Icon::Folder, l.pick("远程文件", "Remote files")),
             Self::Logs => (Icon::Journal, l.pick("实时日志", "Live logs")),
             Self::Changes => (Icon::Diff, l.pick("文件变更", "File changes")),
             Self::Output => (Icon::Output, l.pick("执行输出", "Output")),
             Self::Server => (Icon::Server, l.pick("服务详情", "Server details")),
-            Self::System => (Icon::Disk, l.pick("系统信息", "System")),
+            Self::System => (Icon::Cpu, l.pick("系统信息", "System")),
             Self::Attachments => (Icon::Paperclip, l.pick("附件", "Attachments")),
             Self::Access => (Icon::Shield, l.pick("权限", "Permissions")),
         }

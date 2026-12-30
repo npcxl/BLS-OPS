@@ -110,6 +110,8 @@ pub struct ChatState {
     /// Finished replies kept in memory for session switching (`cancelled`,
     /// `failed` or completed-before-persist messages).
     ephemeral: HashMap<(SessionId, MessageId), ChatMessageView>,
+    /// A load started before the current reply was saved may return a stale snapshot.
+    loading_messages: Option<SessionId>,
     /// Last applied chat event sequence, guarding against duplicate delivery.
     last_chat_seq: u64,
 }
@@ -118,6 +120,14 @@ impl ChatState {
     /// Loads sessions for `workspace_id`, creates a first session when the
     /// workspace is empty, and selects the most recent session.
     pub fn load(store: &Store, workspace_id: WorkspaceId) -> Self {
+        Self::load_preferred(store, workspace_id, None)
+    }
+
+    pub(crate) fn load_preferred(
+        store: &Store,
+        workspace_id: WorkspaceId,
+        preferred: Option<SessionId>,
+    ) -> Self {
         let mut state = Self {
             workspace_id: Some(workspace_id),
             ..Self::default()
@@ -133,7 +143,10 @@ impl ChatState {
                     }
                 }
                 state.sessions = sessions;
-                if let Some(first) = state.sessions.first().map(|session| session.id) {
+                if let Some(first) = preferred
+                    .filter(|id| state.sessions.iter().any(|s| s.id == *id))
+                    .or_else(|| state.sessions.first().map(|session| session.id))
+                {
                     state.select_session(store, first);
                 }
             }
@@ -147,6 +160,7 @@ impl ChatState {
     /// Selects a session and loads its persisted messages plus any in-memory
     /// streaming or ephemeral replies belonging to it.
     pub fn select_session(&mut self, store: &Store, id: SessionId) {
+        self.loading_messages = None;
         self.current_session = Some(id);
         self.current_title = self
             .sessions
@@ -169,6 +183,25 @@ impl ChatState {
     }
 
     fn overlay_messages(&mut self, session_id: SessionId) {
+        // A completion can race an older history read. Keep the overlay until
+        // SQLite actually returns the same reply AND its tool receipts. Missing
+        // steps and interrupted replies still need the in-memory fallback.
+        if !self.ephemeral.is_empty() {
+            for saved in &self.messages {
+                let key = (session_id, saved.id);
+                if self.ephemeral.get(&key).is_some_and(|live| {
+                    !live.cancelled
+                        && live.error.is_none()
+                        && !saved.cancelled
+                        && saved.error.is_none()
+                        && saved.content == live.content
+                        && saved.model == live.model
+                        && saved.steps == live.steps
+                }) {
+                    self.ephemeral.remove(&key);
+                }
+            }
+        }
         let mut overlays: Vec<(i64, ChatMessageView)> = Vec::new();
         for ((_, _), view) in self
             .drafts
@@ -299,6 +332,7 @@ impl ChatState {
     /// Switches the visible session selection immediately (messages load in
     /// the background).
     pub(crate) fn begin_select_session(&mut self, id: SessionId) {
+        self.loading_messages = Some(id);
         self.current_session = Some(id);
         self.current_title = self
             .sessions
@@ -319,6 +353,7 @@ impl ChatState {
         if self.current_session != Some(id) {
             return;
         }
+        self.loading_messages = None;
         match result {
             Ok(messages) => {
                 self.messages = messages;
@@ -525,95 +560,50 @@ impl ChatState {
                 outcome,
             } => {
                 let key = (*session_id, *message_id);
+                // A receipt can be delivered after resync, cancellation, or deletion.
+                // Only the matching live draft owns this completion.
+                let Some(mut final_view) = self.drafts.remove(&key) else {
+                    return true;
+                };
                 if self
-                    .active_replies
-                    .get(session_id)
-                    .is_some_and(|reply| reply.message_id == *message_id)
+                    .active_for(*session_id)
+                    .is_some_and(|r| r.message_id == *message_id)
                 {
                     self.active_replies.remove(session_id);
                 }
-                let draft = self.drafts.remove(&key);
-                let created_at = draft
-                    .as_ref()
-                    .map_or_else(Store::now, |view| view.created_at);
-                let model = draft
-                    .as_ref()
-                    .map(|view| view.model.clone())
-                    .unwrap_or_default();
-
-                let final_view = match outcome {
-                    ChatOutcome::Completed { content, model } => {
-                        let mut view = draft.unwrap_or(ChatMessageView {
-                            id: *message_id,
-                            role: "assistant".to_owned(),
-                            content: String::new(),
-                            model: model.clone(),
-                            created_at,
-                            streaming: false,
-                            cancelled: false,
-                            error: None,
-                            steps: Vec::new(),
-                            sent_access: None,
-                            previews: Default::default(),
-                            history_layout: Default::default(),
-                        });
-                        view.content = content.clone();
+                final_view.streaming = false;
+                final_view.cancelled = matches!(outcome, ChatOutcome::Cancelled { .. });
+                final_view.error = None;
+                match outcome {
+                    ChatOutcome::Completed { content, model, .. } => {
+                        final_view.content.clone_from(content);
                         if !model.is_empty() {
-                            view.model = model.clone();
+                            final_view.model.clone_from(model);
                         }
-                        view.streaming = false;
-                        view.cancelled = false;
-                        view.error = None;
-                        view
                     }
                     ChatOutcome::Cancelled { partial } => {
-                        let mut view = draft.unwrap_or(ChatMessageView {
-                            id: *message_id,
-                            role: "assistant".to_owned(),
-                            content: String::new(),
-                            model,
-                            created_at,
-                            streaming: false,
-                            cancelled: true,
-                            error: None,
-                            steps: Vec::new(),
-                            sent_access: None,
-                            previews: Default::default(),
-                            history_layout: Default::default(),
-                        });
                         if !partial.is_empty() {
-                            view.content.clone_from(partial);
+                            final_view.content.clone_from(partial);
                         }
-                        view.streaming = false;
-                        view.cancelled = true;
-                        view.error = None;
-                        view
                     }
                     ChatOutcome::Failed { message } => {
-                        let mut view = draft.unwrap_or(ChatMessageView {
-                            id: *message_id,
-                            role: "assistant".to_owned(),
-                            content: String::new(),
-                            model,
-                            created_at,
-                            streaming: false,
-                            cancelled: false,
-                            error: None,
-                            steps: Vec::new(),
-                            sent_access: None,
-                            previews: Default::default(),
-                            history_layout: Default::default(),
-                        });
-                        // The error has its own card. Keep any streamed explanation
-                        // and the original offsets of the operations above it.
-                        view.streaming = false;
-                        view.cancelled = false;
-                        view.error = Some(message.clone());
-                        view
+                        // Keep the explanation and original offsets of the operations.
+                        final_view.error = Some(message.clone());
                     }
-                };
-
-                self.ephemeral.insert(key, final_view.clone());
+                }
+                if self.loading_messages == Some(*session_id)
+                    || !matches!(
+                        outcome,
+                        ChatOutcome::Completed {
+                            persisted: true,
+                            ..
+                        }
+                    )
+                {
+                    self.ephemeral.insert(key, final_view.clone());
+                } else {
+                    self.ephemeral.remove(&key);
+                }
                 if self.current_session == Some(*session_id) {
                     if let Some(entry) = self
                         .messages
@@ -635,25 +625,24 @@ impl ChatState {
             } => {
                 let key = (*session_id, *message_id);
                 if let Some(draft) = self.drafts.get_mut(&key) {
-                    merge_step(&mut draft.steps, step);
+                    let index = merge_step(&mut draft.steps, step);
                     if self.current_session == Some(*session_id) {
-                        if let Some(message) = self
-                            .messages
-                            .iter_mut()
-                            .rev()
-                            .find(|item| item.id == *message_id)
+                        if let Some(message) =
+                            self.messages.iter_mut().rev().find(|m| m.id == *message_id)
                         {
-                            message.steps = draft.steps.clone();
+                            if index == message.steps.len() && draft.steps.len() == index + 1 {
+                                message.steps.push(step.clone());
+                            } else if message.steps.len() == draft.steps.len()
+                                && message
+                                    .steps
+                                    .get(index)
+                                    .is_some_and(|old| old.step_id == step.step_id)
+                            {
+                                message.steps[index].clone_from(step);
+                            } else {
+                                message.steps.clone_from(&draft.steps);
+                            }
                         }
-                    }
-                } else if self.current_session == Some(*session_id) {
-                    if let Some(message) = self
-                        .messages
-                        .iter_mut()
-                        .rev()
-                        .find(|item| item.id == *message_id)
-                    {
-                        merge_step(&mut message.steps, step);
                     }
                 }
                 true
@@ -662,10 +651,14 @@ impl ChatState {
         }
     }
 
-    pub(crate) fn reply_requests_input(&self, session: SessionId, turn: MessageId) -> bool {
-        self.drafts.get(&(session, turn)).is_some_and(|draft| {
-            rust_ops_agent::question::Question::from_steps(&draft.steps).is_some()
-        })
+    pub(crate) fn reply_steps(
+        &self,
+        session: SessionId,
+        turn: MessageId,
+    ) -> Option<&[AgentToolStep]> {
+        self.drafts
+            .get(&(session, turn))
+            .map(|draft| draft.steps.as_slice())
     }
 
     /// Running reply for a specific session.
@@ -705,74 +698,62 @@ impl ChatState {
             .any(|session| Some(*session) != self.current_session)
     }
 
-    /// Reconciles running replies after an event-lag resync. A reply whose task
-    /// is no longer active but never produced `ChatCompleted` must not stay in
-    /// the streaming state forever.
-    /// Returns only the replies retired by this snapshot, so their queues can
-    /// stop waiting without guessing whether the missing completion succeeded.
-    pub fn reconcile_with_snapshot(
-        &mut self,
-        snapshot: &TaskSnapshot,
-        store: &Store,
-    ) -> Vec<ActiveReply> {
-        let active_tasks: HashSet<TaskId> = snapshot.active.iter().map(|info| info.id).collect();
-        let orphaned: Vec<ActiveReply> = self
-            .active_replies
+    /// Snapshot only the identities. SQLite lookup runs on the background executor.
+    pub(crate) fn missing_receipts(&self, snapshot: &TaskSnapshot) -> Vec<ActiveReply> {
+        let active: HashSet<_> = snapshot.active.iter().map(|t| t.id).collect();
+        self.active_replies
             .values()
-            .filter(|reply| !active_tasks.contains(&reply.task_id))
+            .filter(|r| !active.contains(&r.task_id))
             .cloned()
-            .collect();
-        for reply in &orphaned {
-            if self
-                .active_replies
-                .get(&reply.session_id)
-                .is_some_and(|current| current.message_id == reply.message_id)
-            {
-                self.active_replies.remove(&reply.session_id);
-            }
-            let draft = self.drafts.remove(&(reply.session_id, reply.message_id));
-            let persisted = load_session_messages(store, reply.session_id).unwrap_or_default();
-            let persisted_has = persisted
-                .iter()
-                .any(|message| message.id == reply.message_id);
-            let mut unknown = draft.unwrap_or(ChatMessageView {
-                id: reply.message_id,
-                role: "assistant".to_owned(),
-                content: String::new(),
-                model: String::new(),
-                created_at: Store::now(),
-                streaming: false,
-                cancelled: false,
-                error: None,
-                steps: Vec::new(),
-                sent_access: None,
-                previews: Default::default(),
-                history_layout: Default::default(),
-            });
-            if !persisted_has {
-                unknown.streaming = false;
-                unknown.error = Some(
-                    "回复状态未知：任务已结束但未收到完成事件，请检查会话记录后重试".to_owned(),
-                );
-                self.ephemeral
-                    .insert((reply.session_id, reply.message_id), unknown.clone());
-            }
-            if self.current_session == Some(reply.session_id) {
-                self.messages = persisted;
-                self.overlay_messages(reply.session_id);
-                if !persisted_has
-                    && !self
-                        .messages
-                        .iter()
-                        .any(|message| message.id == reply.message_id)
-                {
-                    self.messages.push(unknown);
-                }
-            }
-        }
-        orphaned
+            .collect()
     }
 
+    /// A late completion, deletion or replacement can win while the lookup is
+    /// running. Reconcile just that one turn, never replace a session's history.
+    pub(crate) fn reconcile_receipt(
+        &mut self,
+        reply: &ActiveReply,
+        saved: Option<ChatMessageView>,
+    ) -> bool {
+        let key = (reply.session_id, reply.message_id);
+        if self.active_replies.get(&reply.session_id) != Some(reply) {
+            return false;
+        }
+        self.active_replies.remove(&reply.session_id);
+        let mut draft = self.drafts.remove(&key);
+        let mut recovered = saved.filter(|m| m.id == reply.message_id);
+        if let Some(view) = &mut recovered {
+            if let Some(live) = draft.take() {
+                if view.steps.is_empty() {
+                    view.steps = live.steps;
+                }
+                if view.error.is_some() || view.cancelled {
+                    view.content = live.content;
+                }
+            }
+        } else if let Some(mut view) = draft {
+            view.streaming = false;
+            view.error =
+                Some("回复状态未知：任务已结束但未收到完成事件，请检查会话记录后重试".into());
+            recovered = Some(view);
+        }
+        if let Some(view) = recovered {
+            if self.current_session == Some(reply.session_id) {
+                if let Some(current) = self
+                    .messages
+                    .iter_mut()
+                    .rev()
+                    .find(|m| m.id == reply.message_id)
+                {
+                    *current = view.clone();
+                } else {
+                    self.messages.push(view.clone());
+                }
+            }
+            self.ephemeral.insert(key, view);
+        }
+        true
+    }
     /// Builds request turns from persisted/visible history, excluding streaming
     /// placeholders and cancelled in-memory fragments.
     pub fn prompt_turns(&self) -> Vec<ChatTurn> {
@@ -843,6 +824,21 @@ impl ChatState {
     }
 }
 
+pub(crate) fn load_receipt(store: &Store, reply: &ActiveReply) -> Option<ChatMessageView> {
+    match store.reply_receipt(reply.session_id, reply.message_id) {
+        Ok(Some((record, steps))) => {
+            let mut view = ChatMessageView::from(record);
+            view.steps = steps;
+            Some(view)
+        }
+        Ok(None) => None,
+        Err(_) => {
+            log::warn!("无法恢复本轮记录 {}", reply.message_id);
+            None
+        }
+    }
+}
+
 pub(crate) fn load_session_messages(
     store: &Store,
     session_id: SessionId,
@@ -850,7 +846,7 @@ pub(crate) fn load_session_messages(
     let records = store
         .list_messages(session_id)
         .map_err(|error| format!("加载消息失败：{error}"))?;
-    let steps = store.list_message_steps(session_id).unwrap_or_default();
+    let mut steps = store.list_message_steps(session_id).unwrap_or_default();
     let labels = store.request_labels(session_id).unwrap_or_default();
     let mut previews = store.previews(session_id).unwrap_or_default();
     let mut history = crate::legacy::cards::for_session(store, session_id).unwrap_or_default();
@@ -867,22 +863,23 @@ pub(crate) fn load_session_messages(
             if let Some(cards) = history.remove(&view.id) {
                 view.history_layout = cards;
             }
-            if let Some(stored) = steps.get(&view.id) {
-                view.steps = stored.clone();
+            if let Some(stored) = steps.remove(&view.id) {
+                view.steps = stored;
             }
             view
         })
         .collect())
 }
 
-fn merge_step(steps: &mut Vec<AgentToolStep>, step: &AgentToolStep) {
-    if let Some(existing) = steps.iter_mut().find(|item| item.step_id == step.step_id) {
-        *existing = step.clone();
+fn merge_step(steps: &mut Vec<AgentToolStep>, step: &AgentToolStep) -> usize {
+    if let Some(i) = steps.iter().rposition(|s| s.step_id == step.step_id) {
+        steps[i].clone_from(step);
+        i
     } else {
         steps.push(step.clone());
+        steps.len() - 1
     }
 }
-
 #[cfg(test)]
 #[path = "chat_state_tests.rs"]
 mod tests;

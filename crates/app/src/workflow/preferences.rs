@@ -1,4 +1,6 @@
 use super::*;
+mod trial;
+pub(crate) use trial::Trial;
 fn split(s: String) -> Vec<String> {
     s.split([',', '，'])
         .map(str::trim)
@@ -17,6 +19,7 @@ impl DesktopApp {
             .unwrap_or_else(|| self.defaults())
     }
     pub(crate) fn load_work_fields(&mut self, cx: &mut Context<Self>) {
+        self.workspace.work.trial = None;
         if self.workspace.work.scope != self.work_id() {
             self.workspace.work.scope = None;
         }
@@ -48,6 +51,7 @@ impl DesktopApp {
             if v.threshold == 0 { 100 } else { v.threshold }.to_string(),
             budget,
             prices,
+            String::new(),
         ]
         .into_iter()
         .enumerate()
@@ -163,6 +167,7 @@ impl DesktopApp {
                 }
             }
             self.save_overrides(scope, v);
+            self.retire_stale_turns(cx);
         }
         self.load_work_fields(cx);
         self.persist_config();
@@ -386,6 +391,7 @@ impl DesktopApp {
                         .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
                             if let Some(id) = a.workspace.work.scope.take() {
                                 a.config.ui.work.by_server.remove(&id);
+                                a.retire_stale_turns(cx);
                             }
                             a.load_work_fields(cx);
                             a.persist_config();
@@ -437,6 +443,7 @@ impl DesktopApp {
                                 v.always_review = n == 2;
                                 v.policy.review = n > 0;
                                 a.save_overrides(a.workspace.work.scope.clone(), v);
+                                a.retire_stale_turns(cx);
                                 a.persist_config();
                                 cx.notify();
                             },
@@ -444,6 +451,8 @@ impl DesktopApp {
                     );
                 }
                 page = page
+                    .child(rust_ops_ui::widgets::h_line(p.hairline))
+                    .child(self.policy_trial(cx))
                     .child(rust_ops_ui::widgets::h_line(p.hairline))
                     .child(crate::gpui_settings::setting_block(
                         &p,
@@ -470,7 +479,7 @@ impl DesktopApp {
                             .child(field(3, l.pick("始终询问", "Always ask")))
                             .child(field(
                                 4,
-                                l.pick("允许 · 仅影响风险明确的普通操作", "Allow · low-risk read-only commands"),
+                                l.pick("允许 · 仅影响风险明确的普通操作", "Allow · routine operations only"),
                             ))
                             .child(field(
                                 5,

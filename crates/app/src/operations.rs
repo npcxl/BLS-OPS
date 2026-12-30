@@ -1,5 +1,6 @@
 //! Automation and defensive monitoring. Uses existing trusted SSH connections only.
 pub(crate) use crate::job_store::Page;
+mod authorization;
 #[path = "job_drafts.rs"]
 mod drafts;
 #[path = "job_editor.rs"]
@@ -81,7 +82,33 @@ impl AgentObserver for Observer {
     }
 }
 
-async fn perform(ssh: ServerService, j: &Job) -> Result<String> {
+// No approval dialog exists in a background inspection. Never turn an
+// explicit "always ask" into silent approval or a fabricated healthy report.
+fn unattended_probe(rules: &rust_ops_agent::rules::Policy, cmd: &str) -> Result<()> {
+    match rules.inspection(cmd) {
+        rust_ops_agent::Decision::Allow => Ok(()),
+        rust_ops_agent::Decision::Confirm(_) => Err(anyhow::anyhow!(
+            "巡检命中始终询问规则，未执行。请在对话中手动核对。"
+        )),
+        rust_ops_agent::Decision::Deny(reason) => Err(anyhow::anyhow!("{reason}")),
+    }
+}
+
+#[test]
+fn scheduled_inspection_cannot_acknowledge_mandatory_checks() {
+    let mut rules = rust_ops_agent::rules::Policy::default();
+    assert!(unattended_probe(&rules, CHECKS).is_ok());
+    rules.ask.push("uptime".into());
+    assert!(unattended_probe(&rules, CHECKS).is_err());
+    rules.deny.push("df".into());
+    assert!(unattended_probe(&rules, crate::data_tools::METRICS).is_err());
+}
+
+async fn perform(
+    ssh: ServerService,
+    j: &Job,
+    rules: rust_ops_agent::rules::Policy,
+) -> Result<String> {
     ensure!(
         ssh.is_connected(j.server).await,
         "未连接到指定服务器，请连接后重试"
@@ -103,6 +130,7 @@ async fn perform(ssh: ServerService, j: &Job) -> Result<String> {
         crate::data_tools::METRICS
     };
     if !j.ai {
+        unattended_probe(&rules, cmd)?;
         let r = ssh.exec(j.server, cmd, Duration::from_secs(30)).await?;
         ensure!(
             r.exit_code == Some(0) && !r.truncated,
@@ -135,7 +163,7 @@ async fn perform(ssh: ServerService, j: &Job) -> Result<String> {
         cluster: false,
         inspectors: Default::default(),
         planning: false,
-        rules: Default::default(),
+        rules,
         reviewed_files: Default::default(),
         hints: String::new(),
         server_id: j.server,
@@ -167,6 +195,8 @@ pub struct Jobs {
     items: Vec<Job>,
     archive: crate::legacy::archive::Archive,
     busy: HashSet<String>,
+    holds: std::collections::HashMap<String, String>,
+    renewal: Option<(String, String)>,
     pub editing: Option<String>,
     target: Option<ServerId>,
     pub(crate) name: Entity<TextInput>,
@@ -204,6 +234,8 @@ impl Jobs {
             items: vec![],
             archive: Default::default(),
             busy: HashSet::new(),
+            holds: Default::default(),
+            renewal: None,
             editing: None,
             target: None,
             name: field("任务名称"),
@@ -296,11 +328,19 @@ impl DesktopApp {
                         .items
                         .iter()
                         .filter(|j| j.due(now) && !jobs.busy.contains(&j.id))
-                        .take(available)
+                        .filter(|j| j.authority.is_some())
                         .cloned()
                         .collect::<Vec<_>>();
+                    let mut slots = available;
                     for j in due {
-                        a.run_job(j, cx)
+                        if slots == 0 {
+                            break;
+                        }
+                        let before = a.workspace.native.jobs.busy.len();
+                        a.run_job(j, cx);
+                        if a.workspace.native.jobs.busy.len() > before {
+                            slots -= 1;
+                        }
                     }
                 })
                 .is_err()
@@ -328,30 +368,40 @@ impl DesktopApp {
         let Some(rt) = self.runtime.handle() else {
             return;
         };
+        let Some(pinned) = self.dispatch_ready(&j, cx) else {
+            return;
+        };
         if !self.workspace.native.jobs.busy.insert(j.id.clone()) {
             return;
         }
         let path = self.paths.config_file("jobs.db");
-        let ssh = self.server_service.clone();
         let id = j.id.clone();
-        let authorized = j.publication.as_ref().is_none_or(|p| {
-            p.bundle
-                .as_ref()
-                .is_none_or(|b| self.grant_current(j.server, &p.source, b))
-        });
-        let task = rt.spawn(async move {
-            job_store::claim(&path, &j)?;
-            let result = if authorized {
-                perform(ssh, &j).await
-            } else {
-                Err(anyhow::anyhow!(
-                    "Git 授权已取消或账户已变化，请重新安排发布"
-                ))
-            };
-            job_store::finish(&path, j, result)
+        let claim = rt.spawn({
+            let j = j.clone();
+            let path = path.clone();
+            async move { job_store::claim(&path, &j) }
         });
         cx.spawn(async move |weak, cx| {
-            let r = task.await.map_err(anyhow::Error::from).and_then(|v| v);
+            let r = match claim.await.map_err(anyhow::Error::from).and_then(|v| v) {
+                Err(e) => Err(e),
+                Ok(()) => {
+                    // The database lock may have waited for seconds. Recheck
+                    // authorization, but never switch away from the original transport.
+                    let context = weak
+                        .update(cx, |app, _| app.job_context(&j))
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("工作台已关闭，未执行")));
+                    rt.spawn(async move {
+                        let result = match context {
+                            Ok((_, rules)) => perform(pinned, &j, rules).await,
+                            Err(e) => Err(e),
+                        };
+                        job_store::finish(&path, j, result)
+                    })
+                    .await
+                    .map_err(anyhow::Error::from)
+                    .and_then(|v| v)
+                }
+            };
             let _ = weak.update(cx, |a, cx| {
                 let jobs = &mut a.workspace.native.jobs;
                 jobs.busy.remove(&id);
@@ -402,7 +452,14 @@ impl DesktopApp {
         self.refresh_schedule_cards();
         cx.notify();
     }
-    fn store_job(&mut self, job: Job, remove: bool, cx: &mut Context<Self>) {
+    fn store_job(&mut self, mut job: Job, remove: bool, cx: &mut Context<Self>) {
+        if !remove && self.workspace.native.jobs.editing.is_some() {
+            if let Err(e) = self.authorize_job(&mut job) {
+                self.workspace.native.jobs.error = Some(e.to_string());
+                cx.notify();
+                return;
+            }
+        }
         let id = job.id.clone();
         let jobs = &mut self.workspace.native.jobs;
         if !jobs.loaded || !jobs.busy.insert(id.clone()) {
@@ -437,6 +494,8 @@ impl DesktopApp {
                 }
                 match r {
                     Ok(()) => {
+                        jobs.holds.remove(&id);
+                        jobs.renewal = None;
                         jobs.items.retain(|j| j.id != id);
                         if !remove {
                             jobs.items.insert(0, job);
@@ -611,14 +670,10 @@ impl DesktopApp {
         } else {
             l.pick("新建任务", "New task")
         };
-        let mut panel = div()
-            .id(format!("jobs-{}", jobs.details.as_deref().unwrap_or_default())).bg(p.surface2).rounded_tl(px(8.))
-            .size_full()
-            .flex_1()
-            .min_w(px(0.))
-            .overflow_y_scroll()
-            .px(px(32.))
-            .py(px(24.))
+        let mut inner = div()
+            .w_full()
+            .max_w(px(980.))
+            .mx_auto()
             .flex()
             .flex_col()
             .gap(px(16.))
@@ -646,16 +701,16 @@ impl DesktopApp {
                     }),
             )
             .child(div().text_color(p.fg_muted).text_size(p.text(13.)).child(
-                 l.pick("客户端运行且服务器已连接时才会执行任务。报告保存在本机，执行结果会在通知中心显示。",
-                 "Tasks run while the app is open and the server is connected. Reports are saved locally. Results appear in Notifications.")))
+                 l.pick("客户端运行且服务器已连接时才会执行任务。报告保存在本机，执行结果会在后台任务与通知中显示。",
+                 "Tasks run while the app is open and the server is connected. Reports are saved locally. Results appear in Tasks & Notifications.")))
             .when_some(jobs.error.clone(), |el, s| {
                 el.child(div().text_color(p.danger).child(s))
             });
         if jobs.count(page) == 0 && jobs.archive.count(page) == 0 && jobs.loaded {
-            panel = panel.child(
+            inner = inner.child(
                 div()
                     .h(px(240.))
-                    .rounded(px(8.)).bg(p.surface1)
+                    .rounded(px(10.)).bg(p.surface1)
                     .border_1()
                     .border_color(p.hairline)
                     .flex()
@@ -663,7 +718,7 @@ impl DesktopApp {
                     .justify_center()
                     .items_center()
                     .gap(px(10.))
-                    .child(div().size(px(44.)).rounded(px(8.)).flex().items_center().justify_center().bg(p.ai_soft)
+                    .child(div().size(px(44.)).rounded(px(10.)).flex().items_center().justify_center().bg(p.ai_soft)
                         .child(if sec {Icon::Shield} else {Icon::Workflow}.symbol(24.,p.ai)))
                     .child(div().font_weight(FontWeight::SEMIBOLD).text_size(p.text(17.)).child(
                         if sec {l.pick("还没有安全值守","No security watches")} else {l.pick("还没有自动化任务","No automations yet")}))
@@ -690,6 +745,10 @@ impl DesktopApp {
                 .unwrap_or_else(|| "服务器已移除".into());
             let status = if busy {
                 "处理中".into()
+            } else if jobs.holds.contains_key(&j.id)
+                || (j.authority.is_none() && (j.updated == 0 || j.recurring()))
+            {
+                "待核对".into()
             } else if j.enabled {
                 format!(
                     "{}下次 {}",
@@ -797,6 +856,7 @@ impl DesktopApp {
                 card = card.child(self.history_body(width - 124., cx));
             }
             if !busy {
+                card = self.renewal_control(card, j, cx);
                 let mut row = div()
                     .border_t_1()
                     .border_color(p.hairline)
@@ -833,8 +893,9 @@ impl DesktopApp {
                         },
                     ),
                 ] {
-                    if (j.publication.is_some()
-                        && (action == "run" || (action == "toggle" && !j.enabled)))
+                    if (matches!(action, "run" | "toggle") && j.authority.is_none())
+                        || (j.publication.is_some()
+                            && (action == "run" || (action == "toggle" && !j.enabled)))
                         || (action == "edit"
                             && j.publication.as_ref().is_some_and(|p| {
                                 p.test_id.is_some() || p.verify_url.is_some() || p.bundle.is_some()
@@ -894,12 +955,24 @@ impl DesktopApp {
                 }
                 card = card.child(row)
             }
-            panel = panel.child(card)
+            inner = inner.child(card)
         }
-        panel
-            .when_some(jobs.archive.panel(page, &p, cx), |el, archive| {
-                el.child(archive)
-            })
+        let inner = inner.when_some(jobs.archive.panel(page, &p, cx), |el, archive| {
+            el.child(archive)
+        });
+        div()
+            .id(format!(
+                "jobs-{}",
+                jobs.details.as_deref().unwrap_or_default()
+            ))
+            .bg(p.surface2)
+            .size_full()
+            .flex_1()
+            .min_w(px(0.))
+            .overflow_y_scroll()
+            .px(px(28.))
+            .py(px(24.))
+            .child(inner)
             .into_any_element()
     }
 }

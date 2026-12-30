@@ -150,7 +150,7 @@ pub(super) fn valid_unit(id: &str) -> bool {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"_.@-:+\\".contains(&c))
 }
-fn command((_, kind, id, name): &Identity) -> Option<String> {
+pub(super) fn command((_, kind, id, name): &Identity) -> Option<String> {
     match kind.as_str(){
         "Docker" if id.len()==64 && id.bytes().all(|c|c.is_ascii_hexdigit())=>{
             // Only selected labels, host mappings and configured port bindings.

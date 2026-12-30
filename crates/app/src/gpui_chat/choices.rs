@@ -32,6 +32,7 @@ impl timeline::Timeline<'_> {
         let active = self.app.chat.messages.last().is_some_and(|m| m.id == id)
             && !self.app.chat.active_in_current();
         let open = self.app.workspace.expanded_text.contains(&id);
+        let motion = self.app.config.ui.interface_motion && !self.reduce;
         let owner = self.owner.clone();
         let mut card = div().flex().flex_col().min_w(px(0.)).w_full().gap(px(7.));
         if !active {
@@ -57,7 +58,13 @@ impl timeline::Timeline<'_> {
                                 .child(q.question.clone()),
                         )
                     })
-                    .child(if open { Icon::Down } else { Icon::Next }.tinted(12., p.fg_muted))
+                    .child(rust_ops_ui::motion::AnimatedChevron::new(
+                        format!("ask-ch-{id}"),
+                        open,
+                        12.,
+                        p.fg_muted,
+                        motion,
+                    ))
                     .on_click(move |_: &ClickEvent, w, cx| {
                         let _ = owner.update(cx, |a, cx| {
                             if let Some(i) = a.chat.messages.iter().position(|m| m.id == id) {
@@ -80,7 +87,12 @@ impl timeline::Timeline<'_> {
             q.transcript()
         };
         if !active {
-            return card.child(
+            return card.child(rust_ops_ui::motion::enter_slide(
+                format!("ask-open-{id}"),
+                0.,
+                -4.,
+                rust_ops_ui::motion::FAST,
+                motion,
                 div()
                     .text_size(p.text(13.5))
                     .line_height(relative(1.65))
@@ -89,7 +101,7 @@ impl timeline::Timeline<'_> {
                         gpui_kit::base::SelectableText::new(format!("question-{id}"), transcript)
                             .in_paint_order(),
                     ),
-            );
+            ));
         }
         let hover = p.hover;
         let len = q.options.len();
@@ -135,6 +147,7 @@ impl timeline::Timeline<'_> {
                     .text_size(p.text(13.))
                     .cursor_pointer()
                     .hover(move |e| e.bg(hover).border_color(p.accent.opacity(0.4)))
+                    .active(|e| e.relative().top(px(0.5)).opacity(0.84))
                     .child(
                         div()
                             .flex_none()
@@ -245,7 +258,7 @@ impl timeline::Timeline<'_> {
                         .text_color(p.fg_muted)
                         .focus(|e| e.bg(p.hover).text_color(p.accent))
                         .on_key_down(self.choice_keys(len, len))
-                        .motion_icon(Icon::Compose, 13., p.icon())
+                        .motion_icon(Icon::Compose, 14., p.icon())
                         .child(if q.options.is_empty() {
                             l.pick("输入回答", "Type an answer")
                         } else {
@@ -258,7 +271,7 @@ impl timeline::Timeline<'_> {
             );
         }
 
-        div()
+        let shell = div()
             .w_full()
             .min_w(px(0.))
             .rounded(px(12.))
@@ -278,7 +291,7 @@ impl timeline::Timeline<'_> {
                     .bg(p.accent.opacity(0.05))
                     .border_b_1()
                     .border_color(p.hairline)
-                    .child(Icon::Chat.tinted(13.5, p.accent))
+                    .child(Icon::Chat.tinted(14., p.accent))
                     .child(
                         div()
                             .flex_1()
@@ -296,7 +309,18 @@ impl timeline::Timeline<'_> {
                         )
                     }),
             )
-            .child(inner)
+            .child(inner);
+        div()
+            .w_full()
+            .min_w(px(0.))
+            .child(rust_ops_ui::motion::enter_slide(
+                format!("ask-card-{id}"),
+                0.,
+                8.,
+                rust_ops_ui::motion::NORMAL,
+                motion,
+                shell,
+            ))
     }
     fn choice_keys(
         &self,

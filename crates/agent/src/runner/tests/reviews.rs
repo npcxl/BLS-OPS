@@ -1,4 +1,5 @@
 use super::*;
+mod discovery;
 
 struct ReviewExecutor {
     approved: bool,

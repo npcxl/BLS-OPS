@@ -1,19 +1,86 @@
 //! Exactly one waiting state, driven by the current request rather than a pause in text.
 use super::{AgentToolStatus, Language, Part, Timeline};
 use crate::gpui_events::MODEL_WAIT_DELAY;
+use gpui::{div, prelude::*, px, Animation, AnimationExt, Div};
 use rust_ops_agent::plan::{Plan, Status};
+use rust_ops_ui::theme::OpsPalette;
 use std::time::Duration;
+
+pub(crate) fn activity(p: &OpsPalette, reduce: bool) -> Div {
+    activity_ring(14., p.fg_muted, reduce)
+}
+
+pub(crate) fn activity_ring(side: f32, color: gpui::Rgba, reduce: bool) -> Div {
+    const ARC: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round"><path d="M12 2a10 10 0 1 1-9.4 6.58"/></svg>"#;
+    let frame = div().size(px(side)).flex_none();
+    let arc = gpui::svg().data(ARC).size_full().text_color(color);
+    if reduce {
+        return frame.child(arc);
+    }
+    frame.child(arc.with_animation(
+        "task-progress-ring",
+        Animation::new(Duration::from_millis(1050)).repeat(),
+        |e, t| {
+            e.with_transformation(
+                gpui::Transformation::alpha(1.)
+                    .with_rotation(gpui::radians(std::f32::consts::TAU * t)),
+            )
+        },
+    ))
+}
+
+pub(in crate::gpui_chat) fn elapsed(ms: u64) -> String {
+    if ms == 0 {
+        return "<1 ms".into();
+    }
+    if ms < 1000 {
+        return format!("{ms} ms");
+    }
+    let seconds = ms / 1000;
+    let rest = ms % 1000;
+    if rest == 0 {
+        return format!("{seconds} s");
+    }
+    format!("{seconds}.{} s", format!("{rest:03}").trim_end_matches('0'))
+}
+
+#[test]
+fn command_duration_keeps_millisecond_precision() {
+    for (ms, value) in [
+        (0, "<1 ms"),
+        (57, "57 ms"),
+        (999, "999 ms"),
+        (1000, "1 s"),
+        (1001, "1.001 s"),
+        (1250, "1.25 s"),
+        (61700, "61.7 s"),
+    ] {
+        assert_eq!(elapsed(ms), value);
+    }
+}
 
 impl Timeline<'_> {
     pub(super) fn wait_title(&self) -> Option<String> {
-        let m = self.message;
+        let label = self.app.model_wait_label(self.message, self.lang)?;
+        Some(match self.app.workspace.model_retry.get(&self.message.id) {
+            Some((attempt, limit)) => format!("{label} · {attempt}/{limit}"),
+            None => label.to_owned(),
+        })
+    }
+}
+
+impl crate::gpui_app::DesktopApp {
+    pub(in crate::gpui_chat) fn model_wait_label(
+        &self,
+        m: &crate::gpui_chat::RenderMessage,
+        l: Language,
+    ) -> Option<&'static str> {
         if !m.streaming
-            || self.app.stopping_reply()
+            || self.stopping_reply()
             || m.question.is_some()
-            || self.app.pending_approval()
-            || self.app.connecting()
+            || self.pending_approval()
+            || self.connecting()
             || !self
-                .app
                 .chat
                 .current_active()
                 .is_some_and(|r| r.message_id == m.id)
@@ -21,16 +88,12 @@ impl Timeline<'_> {
         {
             return None;
         }
-        let ui = &self.app.workspace;
-        let l = self.lang;
-        if let Some((attempt, limit)) = ui.model_retry.get(&m.id) {
-            return Some(format!(
-                "{} · {attempt}/{limit}",
-                l.pick("正在重连模型", "Reconnecting to model")
-            ));
+        let ui = &self.workspace;
+        if ui.model_retry.contains_key(&m.id) {
+            return Some(l.pick("正在重连模型", "Reconnecting to model"));
         }
         if ui.compacting.contains(&m.id) {
-            return Some(l.pick("正在压缩上下文", "Compacting context").to_owned());
+            return Some(l.pick("正在压缩上下文", "Compacting context"));
         }
         request_label(
             ui.model_wait.get(&m.id).map(|t| t.elapsed()),
@@ -39,7 +102,6 @@ impl Timeline<'_> {
             !m.steps.is_empty(),
             l,
         )
-        .map(str::to_owned)
     }
 }
 

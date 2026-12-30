@@ -17,13 +17,23 @@ pub(crate) use messages::MessageSearch;
 
 const SEARCH_WIDTH: f32 = 448.;
 
-fn search_width(viewport: f32, active: bool) -> f32 {
-    let max = (viewport - 704.).max(160.);
-    if active {
-        max.min(SEARCH_WIDTH)
+fn search_bounds(viewport: f32, left_edge: f32, right_edge: f32, active: bool) -> (f32, f32) {
+    let margin = 12.;
+    let span = (viewport - left_edge - right_edge - margin * 2.).max(140.);
+    let width = if active {
+        span.min(SEARCH_WIDTH)
     } else {
-        (viewport * 0.15).clamp(156., 216.).min(max)
-    }
+        (viewport * 0.24).clamp(200., 336.).min(span)
+    };
+    let min_left = left_edge + margin;
+    let max_left = (viewport - right_edge - margin - width).max(min_left);
+    let left = ((viewport - width) * 0.5).clamp(min_left, max_left).round();
+    (left, width)
+}
+
+#[cfg(test)]
+fn search_width(viewport: f32, active: bool) -> f32 {
+    search_bounds(viewport, 272., 156., active).1
 }
 
 fn expansion(open: bool, transition: Option<(Instant, f32)>, now: Instant) -> f32 {
@@ -31,7 +41,7 @@ fn expansion(open: bool, transition: Option<(Instant, f32)>, now: Instant) -> f3
     let Some((started, from)) = transition else {
         return end;
     };
-    let t = (now.saturating_duration_since(started).as_secs_f32() / 0.18).min(1.);
+    let t = (now.saturating_duration_since(started).as_secs_f32() / 0.15).min(1.);
     end + (from - end) * (1. - t).powi(3)
 }
 
@@ -148,13 +158,20 @@ impl DesktopApp {
         }
     }
 
-    pub(crate) fn title_search(&self, window: &gpui::Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn title_search(
+        &self,
+        left_edge: f32,
+        right_edge: f32,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = self.palette();
         let l = self.lang();
         let viewport = f32::from(window.viewport_size().width);
-        let resting = search_width(viewport, false);
+        let (rest_left, resting) = search_bounds(viewport, left_edge, right_edge, false);
+        let (open_left, open_width) = search_bounds(viewport, left_edge, right_edge, true);
         let end = if self.palette_open { 1. } else { 0. };
-        let t = if cx.reduce_motion() {
+        let t = if cx.reduce_motion() || !self.config.ui.interface_motion {
             end
         } else {
             expansion(self.palette_open, self.palette_transition, Instant::now())
@@ -162,7 +179,8 @@ impl DesktopApp {
         if t != end {
             window.request_animation_frame();
         }
-        let width = resting + (search_width(viewport, true) - resting) * t;
+        let width = resting + (open_width - resting) * t;
+        let left = (rest_left + (open_left - rest_left) * t).round();
         let label = l.pick(
             "搜索命令、消息或服务器",
             "Search commands, messages or servers",
@@ -172,20 +190,16 @@ impl DesktopApp {
             // Keep the native caption drag hitbox behind the whole field out of hit testing.
             .occlude()
             .absolute()
-            .left(px(((viewport - width) / 2.).round()))
+            .left(px(left))
             .top(px(7. - 1.5 * t))
             .w(px(width))
             .h(px(28. + 3. * t))
             .px(px(10.))
-            .rounded(px(8. - 1.5 * t))
+            .rounded(px(8.))
             .flex()
             .items_center()
             .gap(px(7.))
-            .bg(if self.palette_open {
-                p.surface1
-            } else {
-                p.fg.opacity(0.04)
-            })
+            .bg(p.surface1)
             .border_1()
             .border_color(if self.palette_open {
                 p.line_strong
@@ -238,13 +252,13 @@ impl DesktopApp {
                 .hover(move |s| s.bg(p.fg.opacity(0.105)).text_color(p.fg))
                 .active(move |s| s.bg(p.fg.opacity(0.14)))
                 .tooltip(crate::gpui_chrome::hint(&p, label))
-                .child(
-                    div()
-                        .min_w(px(0.))
-                        .flex_1()
-                        .truncate()
-                        .child(l.pick("搜索", "Search")),
-                )
+                .child(div().min_w(px(0.)).flex_1().truncate().child(
+                    if resting >= 295. * p.scale {
+                        l.pick("搜索命令、消息或服务器", "Search commands or chats")
+                    } else {
+                        l.pick("搜索", "Search")
+                    },
+                ))
                 .when(resting >= 188., |b| {
                     b.child(
                         div()
@@ -261,8 +275,10 @@ impl DesktopApp {
 
     pub(crate) fn render_palette(
         &self,
+        sidebar: f32,
         viewport: f32,
         height: f32,
+        window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.palette();
@@ -382,21 +398,23 @@ impl DesktopApp {
             .into_any_element()
         };
 
-        let width = SEARCH_WIDTH.min(viewport - 24.);
-        let t = if cx.reduce_motion() {
+        let (left_edge, right_edge) = crate::gpui_chrome::topbar_search_edges(sidebar, window);
+        let (left, width) = search_bounds(viewport, left_edge, right_edge, true);
+        let t = if cx.reduce_motion() || !self.config.ui.interface_motion {
             1.
         } else {
             expansion(true, self.palette_transition, Instant::now())
         };
         let panel = div()
-            .relative()
-            .top(px(-5. * (1. - t)))
+            .absolute()
+            .left(px(left))
+            .top(px(2. - 5. * (1. - t)))
             .opacity(0.55 + 0.45 * t)
             .occlude()
             .w(px(width))
             .flex()
             .flex_col()
-            .rounded(px(8.))
+            .rounded(px(12.))
             .bg(p.surface1)
             .border_1()
             .border_color(p.line)
@@ -508,12 +526,17 @@ mod tests {
     }
     #[test]
     fn centered_search_reserves_space_for_window_controls() {
-        for width in [980., 1080., 1280., 1440., 1920.] {
-            let active = search_width(width, true);
-            assert!(active > search_width(width, false));
-            assert!(search_width(width, false) <= 216.);
+        for width in [860., 980., 1080., 1280., 1440., 1920.] {
+            let (rest_left, rest) = search_bounds(width, 272., 156., false);
+            let (active_left, active) = search_bounds(width, 272., 156., true);
+            assert!(active >= rest);
+            assert!(rest <= 336.);
             assert!(active <= 448.);
-            assert!((width - active) * 0.5 >= 352.);
+            assert!(rest_left >= 272. + 12. - 0.5);
+            assert!(rest_left + rest <= width - 156. - 12. + 0.5);
+            assert!(active_left >= 272. + 12. - 0.5);
+            assert!(active_left + active <= width - 156. - 12. + 0.5);
         }
+        assert!(search_width(1280., true) > search_width(1280., false));
     }
 }

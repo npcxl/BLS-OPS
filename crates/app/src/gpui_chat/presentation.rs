@@ -4,11 +4,47 @@ use super::*;
 use crate::resources::Snapshot;
 use gpui::Div;
 
-#[derive(Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(super) struct Presentation {
     pub deployment: bool,
     pub service: Option<String>,
     rows: Vec<usize>,
+}
+
+impl Presentation {
+    pub(super) fn compute(
+        request: &str,
+        id: MessageId,
+        steps: &[AgentToolStep],
+        service_cards: &std::collections::HashMap<rust_ops_common::ids::ToolCallId, Snapshot>,
+        history_cards: &[Snapshot],
+    ) -> Self {
+        let mut view = Self {
+            // A request may end at a version check without a deployment.
+            deployment: steps
+                .iter()
+                .any(|s| s.context.as_ref().is_some_and(|c| c.deployment.is_some())),
+            ..Default::default()
+        };
+        for step in steps.iter().rev() {
+            let Some(data) = service_cards.get(&step.step_id) else {
+                continue;
+            };
+            if let Some(rows) = request_rows(request, data) {
+                view.service = Some(step.step_id.to_string());
+                view.rows = rows;
+                return view;
+            }
+        }
+        for (i, snapshot) in history_cards.iter().enumerate().rev() {
+            if let Some(rows) = request_rows(request, snapshot) {
+                view.service = Some(format!("archive-{id}-{i}"));
+                view.rows = rows;
+                break;
+            }
+        }
+        view
+    }
 }
 
 // Keep original row indices. The inspector and every action resolve these
@@ -108,39 +144,8 @@ fn request_rows(prompt: &str, data: &Snapshot) -> Option<Vec<usize>> {
 }
 
 impl timeline::Timeline<'_> {
-    pub(super) fn presentation(&self) -> Presentation {
-        let m = self.message;
-        let request = self
-            .index
-            .checked_sub(1)
-            .and_then(|i| self.app.chat.messages.get(i))
-            .filter(|msg| matches!(msg.role.as_str(), "user" | "work_request"))
-            .map_or("", |msg| msg.content.as_str());
-        let mut view = Presentation {
-            deployment: rust_ops_agent::delivery::requested(request)
-                || m.steps
-                    .iter()
-                    .any(|s| s.context.as_ref().is_some_and(|c| c.deployment.is_some())),
-            ..Default::default()
-        };
-        for step in m.steps.iter().rev() {
-            let Some(data) = m.service_cards.get(&step.step_id) else {
-                continue;
-            };
-            if let Some(rows) = request_rows(request, data) {
-                view.service = Some(step.step_id.to_string());
-                view.rows = rows;
-                return view;
-            }
-        }
-        for (i, snapshot) in m.history_layout.cards.iter().enumerate().rev() {
-            if let Some(rows) = request_rows(request, snapshot) {
-                view.service = Some(format!("archive-{}-{i}", m.id));
-                view.rows = rows;
-                break;
-            }
-        }
-        view
+    pub(super) fn presentation(&self) -> &Presentation {
+        &self.message.presentation
     }
 
     pub(super) fn requested_services(
@@ -165,7 +170,14 @@ impl timeline::Timeline<'_> {
             let Some(row) = snapshot.items.get(i) else {
                 continue;
             };
-            card = card.child(self.service_row(&key, i, row, snapshot.server, history, None));
+            card = card.child(self.service_row(
+                ServiceSurface::Chat(&key),
+                i,
+                row,
+                snapshot.server,
+                history,
+                None,
+            ));
         }
         if total > 6 {
             let label = if expanded {
@@ -190,6 +202,29 @@ impl timeline::Timeline<'_> {
 mod tests {
     use super::*;
     use crate::resources::Observed;
+    #[test]
+    fn large_inventories_keep_the_original_remote_identity() {
+        let data = Snapshot {
+            docker_only: false,
+            server: rust_ops_common::ids::ServerId::new(),
+            label: "fixture".into(),
+            partial: false,
+            count: 100,
+            items: (0..100)
+                .map(|i| Observed {
+                    name: format!("zephyr-{i}.service"),
+                    kind: "systemd".into(),
+                    identity: format!("observed-{i}"),
+                    ..Default::default()
+                })
+                .collect(),
+        };
+        let rows = request_rows("查看 zephyr-9 和 zephyr-99 服务状态", &data).unwrap();
+        assert_eq!(rows, vec![9, 99]);
+        assert_eq!(data.items[rows[1]].identity, "observed-99");
+        assert_eq!(request_rows("查看所有服务", &data), Some(vec![]));
+    }
+
     #[test]
     fn service_requests_keep_observed_indices_and_never_promote_background_probes() {
         let data = Snapshot {

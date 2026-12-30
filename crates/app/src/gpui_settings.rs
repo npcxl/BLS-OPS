@@ -141,44 +141,60 @@ impl DesktopApp {
         options: &[(&'static str, bool, usize)],
         apply: fn(&mut Self, usize),
     ) -> Div {
+        let active_pos = options.iter().position(|(_, s, _)| *s).unwrap_or(0);
+        let count = options.len().max(1);
+        let item_w = if count <= 2 { 104. } else { 112. } * p.scale;
+        let motion = self.motion_enabled(cx);
         div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.))
-            .children(options.iter().map(|(label, selected, index)| {
-                let selected = *selected;
-                let index = *index;
+            .relative()
+            .self_start()
+            .w(px(item_w * count as f32 + 6.))
+            .h(px(34.))
+            .p(px(3.))
+            .rounded(px(8.))
+            .bg(p.surface2)
+            .border_1()
+            .border_color(p.hairline)
+            .child(rust_ops_ui::motion::SlidingSegmentedPill::new(
+                format!("seg-pill-{key}"),
+                active_pos,
+                count,
+                p.content,
+                p.hairline,
+                6.,
+                motion,
+            ))
+            .child(
                 div()
-                    .id(format!("segment-{key}-{index}"))
-                    .active(|s| s.opacity(0.68))
-                    .px(px(12.))
-                    .py(px(6.))
-                    .rounded_md()
-                    .bg(if selected { p.accent } else { p.surface1 })
-                    .border_1()
-                    .border_color(if selected { p.accent } else { p.line })
-                    .text_color(if selected { p.on_accent } else { p.fg_muted })
-                    .text_size(p.text(12.))
-                    .font_weight(if selected {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .cursor_pointer()
-                    .hover(move |s| {
-                        if selected {
-                            s.bg(p.accent_hover)
-                        } else {
-                            s.bg(p.hover)
-                        }
-                    })
-                    .child(*label)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        apply(this, index);
-                        cx.notify();
-                    }))
-            }))
+                    .relative()
+                    .size_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .children(options.iter().map(|(label, selected, index)| {
+                        let selected = *selected;
+                        let index = *index;
+                        div()
+                            .id(format!("segment-{key}-{index}"))
+                            .active(|s| s.opacity(0.72))
+                            .flex_1()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+                            .when(!selected, |d| d.hover(move |s| s.text_color(p.fg)))
+                            .text_color(if selected { p.fg } else { p.fg_muted })
+                            .text_size(p.text(12.5))
+                            .cursor_pointer()
+                            .child(*label)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                apply(this, index);
+                                cx.notify();
+                            }))
+                    })),
+            )
     }
 
     fn settings_model(&self, p: &OpsPalette, lang: &Language, cx: &mut Context<Self>) -> Div {
@@ -264,16 +280,16 @@ impl DesktopApp {
                 .w_full()
                 .px(px(12.))
                 .py(px(10.))
-                .rounded_lg()
-                .bg(p.app)
+                .rounded(px(10.))
+                .bg(p.surface1)
                 .border_1()
-                .border_color(p.line)
+                .border_color(p.hairline)
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
                 .gap(px(10.))
-                .child(crate::brands::ai(&provider.base_url, "", 32.))
+                .child(crate::brands::ai(&p, &provider.base_url, "", 32.))
                 .child(
                     div()
                         .flex_1()
@@ -519,8 +535,8 @@ pub(crate) fn label_input(p: &OpsPalette, label: &str, input: Entity<TextInput>)
                 .px(px(10.))
                 .flex()
                 .items_center()
-                .rounded_md()
-                .bg(p.app)
+                .rounded(px(6.))
+                .bg(p.surface1)
                 .border_1()
                 .border_color(p.line)
                 .child(input),

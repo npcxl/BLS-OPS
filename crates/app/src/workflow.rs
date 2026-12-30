@@ -20,7 +20,9 @@ mod extras;
 mod intent;
 pub(crate) use intent::requests_plan;
 mod preferences;
+mod target;
 mod usage;
+pub(crate) use target::PanelPolicy;
 use usage::history_budget;
 #[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -63,6 +65,7 @@ struct Report {
     usage: Vec<(String, [u64; 3])>,
 }
 pub(crate) struct State {
+    pub(super) trial: Option<preferences::Trial>,
     fields: Vec<Entity<TextInput>>,
     pub cursor: usize,
     pub suggesting: bool,
@@ -89,12 +92,14 @@ impl State {
             "85",
             "留空继承预算",
             "输入、缓存输入、输出，如 2,0.5,6",
+            "输入命令，只在本机判断，不执行",
         ]
         .into_iter()
         .map(|name| cx.new(|cx| TextInput::new(name, false, p.fg.into(), p.text(13.), cx)))
         .collect();
         Self {
             fields,
+            trial: None,
             cursor: 0,
             suggesting: false,
             dismissed: None,
@@ -165,18 +170,10 @@ impl DesktopApp {
             .unwrap_or_else(|| self.defaults())
     }
     pub(crate) fn effective_rules(&self) -> Policy {
-        let mut v = self.active_work().policy;
-        let global = &self.config.ui.work.policy;
-        if self
-            .work_id()
-            .is_some_and(|id| self.config.ui.work.by_server.contains_key(&id))
-        {
-            v.deny.extend(global.deny.clone());
-            v.ask.extend(global.ask.clone());
-            v.paths.extend(global.paths.clone());
-            v.review |= global.review;
-        }
-        v
+        self.config
+            .ui
+            .work
+            .rules_for_identity(self.work_id().as_deref())
     }
     pub(crate) fn requires_review(&self) -> bool {
         self.config.ui.work.always_review || self.active_work().always_review
@@ -245,6 +242,15 @@ impl DesktopApp {
         }
         self.persist_config()
     }
+    pub(crate) fn has_thinking_note(&self, id: MessageId) -> bool {
+        self.workspace
+            .work
+            .report
+            .lock()
+            .ok()
+            .is_some_and(|report| report.notes.contains_key(&id))
+    }
+
     pub(crate) fn thinking_note(&self, id: MessageId) -> Option<String> {
         let text = self
             .workspace

@@ -52,7 +52,12 @@ impl AccessPreferences {
         self.tasks.retain(|_, v| v.server != id);
         self.servers.remove(&id);
     }
-    fn lookup(&self, session: SessionId, server: ServerId, identity: &str) -> PermissionMode {
+    pub(crate) fn lookup(
+        &self,
+        session: SessionId,
+        server: ServerId,
+        identity: &str,
+    ) -> PermissionMode {
         self.tasks
             .get(&session)
             .filter(|m| m.server == server)
@@ -162,6 +167,7 @@ impl DesktopApp {
                             },
                         );
                         a.persist_config();
+                        a.retire_stale_turns(cx);
                         cx.notify();
                     })),
             );

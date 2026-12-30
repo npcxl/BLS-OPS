@@ -5,15 +5,21 @@
 
 use std::collections::hash_map::DefaultHasher;
 mod paths;
+mod prepared;
 pub use paths::{OpenPath, PathLinks};
+pub use prepared::{
+    render_prepared_block, render_prepared_block_with_motion, render_prepared_code_chunk,
+    render_prepared_markdown, render_prepared_slice, PreparedBlock, PreparedCodeChunk,
+    PreparedInline, PreparedItem, PreparedMarkdown,
+};
 type Navigation<'a> = Option<(&'a PathLinks, &'a OpenPath)>;
 
 use std::hash::{Hash, Hasher};
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, relative, ClipboardItem, Div, FontStyle, FontWeight, HighlightStyle, SharedString,
-    StyleRefinement, UnderlineStyle,
+    div, px, relative, Div, FontStyle, FontWeight, HighlightStyle, SharedString, StyleRefinement,
+    UnderlineStyle,
 };
 use gpui_base::text::{TextView, TextViewStyle};
 
@@ -50,13 +56,13 @@ pub fn markdown_with_paths(
                 matches!(v, MarkdownBlock::Bullet(_) | MarkdownBlock::Ordered { .. })
             };
             let gap = if list_item(last) && list_item(block) {
-                9.
+                6.
             } else if matches!(last, MarkdownBlock::Heading { .. }) {
-                10.
+                8.
             } else if matches!(block, MarkdownBlock::Heading { .. }) {
-                20.
+                18.
             } else {
-                16.
+                13.
             };
             column = column.child(div().flex_none().h(p.text(gap)));
         }
@@ -65,8 +71,8 @@ pub fn markdown_with_paths(
             MarkdownBlock::Heading { level, text } => {
                 let size = match level {
                     1 => 18.0,
-                    2 => 15.5,
-                    _ => 14.5,
+                    2 => 16.0,
+                    _ => 15.0,
                 };
                 column = column.child(
                     inline_text(("md", index), p, text, navigation, size, p.fg)
@@ -247,7 +253,7 @@ fn inline_text(
         .w_full()
         .min_w(px(0.))
         .text_size(p.text(base))
-        .line_height(relative(2.0))
+        .line_height(relative(1.75))
         .text_color(color);
     // A text highlight fills the entire line height. TextView measures each
     // inline box when wrapping and keeps its padding out of copied text.
@@ -277,7 +283,7 @@ fn inline_text(
                 .style(style)
                 .w_full()
                 .min_w(px(0.))
-                .markdown_raw_html(false)
+                .markdown_extensions(prepared::NO_RAW_HTML.clone())
                 // Rendering never fetches resources. Only explicit clicks can navigate.
                 .image_source(|_| gpui::ImageSource::Custom(std::sync::Arc::new(|_, _| None)))
                 .on_link_click(move |url, event, w, cx| {
@@ -339,7 +345,11 @@ fn code_block(index: usize, p: &OpsPalette, language: &str, code: &str, copy_lab
     code.hash(&mut hasher);
     let key = hasher.finish();
 
-    let payload = code.to_owned();
+    let copied_label = if copy_label == "复制" {
+        "已复制"
+    } else {
+        "Copied"
+    };
     let header =
         div()
             .w_full()
@@ -358,21 +368,14 @@ fn code_block(index: usize, p: &OpsPalette, language: &str, code: &str, copy_lab
                     language.to_owned()
                 },
             ))
-            .child(
-                div()
-                    .id(SharedString::from(format!("copy-code-{index}-{key}")))
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded_md()
-                    .text_size(p.text(11.))
-                    .text_color(p.fg_muted)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(p.hover).text_color(p.fg))
-                    .child(copy_label.to_owned())
-                    .on_click(move |_: &gpui::ClickEvent, _window, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(payload.clone()));
-                    }),
-            );
+            .child(crate::motion::CopyActionButton::text(
+                SharedString::from(format!("copy-code-{index}-{key}")),
+                code.to_owned(),
+                copy_label.to_owned(),
+                copied_label,
+                p,
+                true,
+            ));
 
     let ranges = highlight_code(p, language, code);
     // Include fenced code in drag selection, even when two blocks are identical.

@@ -4,6 +4,7 @@
 mod editor;
 mod materials;
 mod paste;
+mod scroll;
 pub use materials::{Draft, Material};
 pub use paste::PasteAttachment;
 use std::ops::Range;
@@ -116,7 +117,7 @@ pub struct TextArea {
     wrap_width: Pixels,
     last_bounds: Option<Bounds<Pixels>>,
     last_wrapped: Option<Rc<WrappedSnapshot>>,
-    scroll_line: usize,
+    scroll: scroll::TextScroll,
 }
 
 impl TextArea {
@@ -146,7 +147,7 @@ impl TextArea {
             wrap_width: px(520.),
             last_bounds: None,
             last_wrapped: None,
-            scroll_line: 0,
+            scroll: Default::default(),
         }
     }
 
@@ -183,7 +184,7 @@ impl TextArea {
         self.selected_range = self.content.len()..self.content.len();
         self.selection_reversed = false;
         self.marked_range = None;
-        self.scroll_line = 0;
+        self.scroll = Default::default();
         window.notify_text_input_changed(&self.focus_handle);
         if changed {
             cx.emit(TextInputEvent::Changed);
@@ -203,7 +204,7 @@ impl TextArea {
         self.selected_range = self.content.len()..self.content.len();
         self.selection_reversed = false;
         self.marked_range = None;
-        self.scroll_line = 0;
+        self.scroll = Default::default();
         cx.emit(TextInputEvent::Changed);
         cx.notify();
     }
@@ -215,6 +216,7 @@ impl TextArea {
         self.materials.clear();
         self.content = SharedString::default();
         self.selected_range = 0..0;
+        self.scroll = Default::default();
         self.selection_reversed = false;
         self.marked_range = None;
         if changed {
@@ -326,7 +328,7 @@ impl TextArea {
     fn move_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
         self.selected_range = offset..offset;
         self.selection_reversed = false;
-        self.follow_editor_cursor();
+        self.follow_cursor();
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
     }
@@ -341,7 +343,7 @@ impl TextArea {
             self.selection_reversed = !self.selection_reversed;
             self.selected_range = self.selected_range.end..self.selected_range.start;
         }
-        self.follow_editor_cursor();
+        self.follow_cursor();
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
     }
@@ -410,7 +412,7 @@ impl TextArea {
     fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
         self.selected_range = 0..self.content.len();
         self.selection_reversed = false;
-        self.follow_editor_cursor();
+        self.follow_cursor();
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
     }
@@ -530,6 +532,7 @@ impl TextArea {
                 self.selected_range =
                     crate::editing::selection(&self.content, pos, event.click_count);
                 self.selection_reversed = false;
+                self.follow_cursor();
                 self.is_selecting = false;
                 window.notify_text_input_changed(&self.focus_handle);
                 cx.notify();
@@ -571,7 +574,7 @@ impl TextArea {
             return 0;
         }
         let local = position - bounds.origin;
-        let y = local.y + px(self.scroll_line as f32 * f32::from(snapshot.line_height));
+        let y = local.y + px(self.scroll.first as f32 * f32::from(snapshot.line_height));
         let index = snapshot.index_for_point(point(local.x, y));
         clamp_utf8_range(&self.content, index..index).end
     }
@@ -738,7 +741,7 @@ impl EntityInputHandler for TextArea {
     ) {
         self.selected_range = self.range_from_utf16(&range_utf16);
         self.selection_reversed = false;
-        self.follow_editor_cursor();
+        self.follow_cursor();
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
     }
@@ -760,7 +763,7 @@ impl EntityInputHandler for TextArea {
     ) -> Option<Bounds<Pixels>> {
         let snapshot = self.last_wrapped.as_ref()?;
         let range = self.range_from_utf16(&range_utf16);
-        let scroll = px(self.scroll_line as f32 * f32::from(snapshot.line_height));
+        let scroll = px(self.scroll.first as f32 * f32::from(snapshot.line_height));
         let start = snapshot.position_for_index(range.start.min(snapshot.text.len()));
         let end = snapshot.position_for_index(range.end.min(snapshot.text.len()));
         Some(Bounds::from_corners(
@@ -793,7 +796,7 @@ impl EntityInputHandler for TextArea {
         let bounds = self.last_bounds?;
         let local = bounds.localize(&position)?;
         let snapshot = self.last_wrapped.as_ref()?;
-        let y = local.y + px(self.scroll_line as f32 * f32::from(snapshot.line_height));
+        let y = local.y + px(self.scroll.first as f32 * f32::from(snapshot.line_height));
         let index = snapshot.index_for_point(point(local.x, y));
         Some(self.offset_to_utf16(index.min(self.content.len())))
     }
@@ -818,8 +821,8 @@ impl Render for TextArea {
                 el.on_action(cx.listener(Self::undo_edit))
                     .on_action(cx.listener(Self::redo_edit))
                     .on_action(cx.listener(Self::review_edit))
-                    .on_scroll(cx.listener(Self::scroll_editor))
             })
+            .on_scroll(cx.listener(Self::scroll_text))
             .when_some(
                 self.editor.as_ref().and_then(|e| e.syntax.as_ref()),
                 |el, (_, p)| el.pl(p.text(48.)),

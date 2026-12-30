@@ -16,6 +16,7 @@ use rust_ops_ui::widgets::icon_button;
 use crate::gpui_app::DesktopApp;
 use crate::gpui_server_view::connection_status;
 mod session_row;
+pub(crate) mod surfaces;
 use session_row::render_session_row;
 
 const SIDEBAR_ITEM_GAP: f32 = 2.0;
@@ -40,7 +41,7 @@ impl ResizeDrag {
     fn reset_width(self) -> f32 {
         match self {
             Self::Sidebar => crate::config::DEFAULT_SIDEBAR_WIDTH,
-            Self::RightPanel => 360.,
+            Self::RightPanel => crate::config::DEFAULT_RIGHT_PANEL_WIDTH,
         }
     }
 
@@ -64,67 +65,8 @@ impl Render for ResizeGhost {
     }
 }
 
-/// A single opaque canvas reaches the bottom and right edges of the window.
-/// The left inset belongs to the sidebar. The divider is inside the inspector.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct PaneLayout {
-    pub sidebar: f32,
-    pub inset: f32,
-    pub chat: f32,
-    pub inspector: f32,
-    pub overlay: bool,
-}
-
-impl PaneLayout {
-    pub fn new(viewport: f32, ui: &crate::config::UiConfig, expanded: bool) -> Self {
-        if expanded && ui.right_panel_visible {
-            return Self {
-                sidebar: 0.,
-                inset: 0.,
-                chat: 0.,
-                inspector: viewport,
-                overlay: false,
-            };
-        }
-        let inset = if ui.sidebar_visible {
-            crate::gpui_workspace::GUTTER
-        } else {
-            0.
-        };
-        let left_border = if ui.sidebar_visible { 1. } else { 0. };
-        let space = viewport - inset - left_border;
-        let sidebar = if ui.sidebar_visible {
-            ui.sidebar_width
-                .clamp(190., 440.)
-                .min((space - 380.).max(0.))
-        } else {
-            0.
-        };
-        let available = (space - sidebar).max(0.);
-        let overlay = ui.right_panel_visible && available < 620.;
-        let inspector = if ui.right_panel_visible {
-            let room = available - if overlay { 80. } else { 320. };
-            ui.right_panel_width
-                .round()
-                .clamp(300., room.max(300.))
-                .min(available)
-        } else {
-            0.
-        };
-        let chat = if overlay {
-            available
-        } else {
-            available - inspector
-        };
-        Self {
-            sidebar,
-            inset,
-            chat,
-            inspector,
-            overlay,
-        }
-    }
-}
+mod layout;
+pub(crate) use layout::PaneLayout;
 
 impl DesktopApp {
     pub(crate) fn resize_pane(
@@ -240,29 +182,55 @@ impl DesktopApp {
             .child(self.sidebar_navigation(cx))
             .child(
                 div()
-                    .id("session-list")
-                    .on_mouse_down(
-                        gpui::MouseButton::Right,
-                        cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
-                            this.workspace_menu_at(e.position, cx)
-                        }),
-                    )
+                    .id("session-list-wrap")
+                    .relative()
                     .flex_1()
                     .min_h(px(60.))
-                    .overflow_y_scroll()
+                    .w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(SIDEBAR_ITEM_GAP))
-                    .when(!folded && sessions.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .p(px(10.))
-                                .text_size(p.text(12.))
-                                .text_color(p.fg_subtle)
-                                .child(lang.pick("暂无对话", "No conversations")),
-                        )
-                    })
-                    .children(sessions),
+                    .overflow_hidden()
+                    .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                        if this.workspace.sidebar_hovered != *over {
+                            this.workspace.sidebar_hovered = *over;
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .id("session-list")
+                            .on_mouse_down(
+                                gpui::MouseButton::Right,
+                                cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
+                                    this.workspace_menu_at(e.position, cx)
+                                }),
+                            )
+                            .flex_1()
+                            .min_h(px(0.))
+                            .w_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.workspace.sidebar_scroll)
+                            .flex()
+                            .flex_col()
+                            .gap(px(SIDEBAR_ITEM_GAP))
+                            .when(!folded && sessions.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .p(px(10.))
+                                        .text_size(p.text(12.))
+                                        .text_color(p.fg_subtle)
+                                        .child(lang.pick("暂无对话", "No conversations")),
+                                )
+                            })
+                            .children(sessions),
+                    )
+                    .child(surfaces::hover_scrollbar(
+                        "session-list-scrollbar",
+                        &self.workspace.sidebar_scroll,
+                        self.workspace.sidebar_hovered,
+                        &p,
+                        self.motion_enabled(cx),
+                    )),
             )
             .child(div().flex_none().h(px(1.)).mx(px(5.)).bg(p.hairline))
             .child(self.settings_button(cx))
@@ -277,7 +245,7 @@ impl DesktopApp {
             rows.push(
                 icon_button(&p)
                     .id("expand-task-list")
-                    .motion_icon(Icon::Next, 13., p.icon())
+                    .motion_icon(Icon::Next, 14., p.icon())
                     .child(l.pick("展开任务列表", "Show all chats"))
                     .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
                         a.config.ui.tasks_collapsed = false;
@@ -337,6 +305,26 @@ impl DesktopApp {
                 groups.entry(key).or_default().push(s);
             }
         }
+        if clusters.is_empty() {
+            rows.push(
+                icon_button(&p)
+                    .id("cluster-empty")
+                    .mb(px(9.))
+                    .flex_none()
+                    .w_full()
+                    .h(px(32.))
+                    .px(px(10.))
+                    .gap(px(9.))
+                    .text_size(p.text(13.))
+                    .text_color(p.fg_muted)
+                    .motion_icon(Icon::Cluster, 14., p.icon())
+                    .child(l.pick("新增集群", "New cluster"))
+                    .on_click(
+                        cx.listener(|app, _: &ClickEvent, w, cx| app.open_cluster(false, w, cx)),
+                    )
+                    .into_any_element(),
+            );
+        }
         if !pinned.is_empty() {
             rows.push(
                 div()
@@ -344,7 +332,7 @@ impl DesktopApp {
                     .px(px(10.))
                     .pt(px(4.))
                     .pb(px(3.))
-                    .text_size(p.text(11.5))
+                    .text_size(p.text(12.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.fg_subtle)
                     .child(l.pick("置顶", "Pinned"))
@@ -371,7 +359,7 @@ impl DesktopApp {
                     .flex_none()
                     .px(px(10.))
                     .mt(px(if rows.is_empty() { 2. } else { 10. }))
-                    .text_size(p.text(11.5))
+                    .text_size(p.text(12.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.fg_subtle)
                     .child(l.pick("对话", "Conversations"))
@@ -381,12 +369,12 @@ impl DesktopApp {
                             .size(px(22.))
                             .px(px(0.))
                             .justify_center()
-                            .rounded(px(5.))
+                            .rounded(px(6.))
                             .tooltip(crate::gpui_chrome::hint(
                                 &p,
                                 l.pick("任务历史", "Task history"),
                             ))
-                            .motion_icon(Icon::History, 13., p.icon())
+                            .motion_icon(Icon::History, 14., p.icon())
                             .on_click(cx.listener(|a, _: &ClickEvent, w, cx| {
                                 a.execute_command(CommandAction::TaskHistory, w, cx)
                             })),
@@ -394,54 +382,36 @@ impl DesktopApp {
                     .into_any_element(),
             );
         }
-        rows.push(
-            div()
-                .id("cluster-heading")
-                .flex()
-                .items_center()
-                .justify_between()
-                .h(px(24.))
-                .flex_none()
-                .px(px(10.))
-                .mt(px(if rows.is_empty() { 2. } else { 10. }))
-                .text_size(p.text(11.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(p.fg_subtle)
-                .child(l.pick("集群", "Clusters"))
-                .child(
-                    icon_button(&p)
-                        .id("cluster-new")
-                        .size(px(22.))
-                        .px(px(0.))
-                        .justify_center()
-                        .rounded(px(5.))
-                        .tooltip(crate::gpui_chrome::hint(
-                            &p,
-                            l.pick("新增集群", "New cluster"),
-                        ))
-                        .motion_icon(Icon::Plus, 14., p.icon())
-                        .on_click(
-                            cx.listener(|app, _: &ClickEvent, w, cx| {
-                                app.open_cluster(false, w, cx)
-                            }),
-                        ),
-                )
-                .into_any_element(),
-        );
-        if clusters.is_empty() {
+        if !clusters.is_empty() {
             rows.push(
-                icon_button(&p)
-                    .id("cluster-empty")
-                    .w_full()
-                    .h(px(30.))
+                div()
+                    .id("cluster-heading")
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(24.))
+                    .flex_none()
                     .px(px(10.))
-                    .gap(px(7.))
+                    .mt(px(if rows.is_empty() { 2. } else { 10. }))
                     .text_size(p.text(12.))
-                    .text_color(p.fg_muted)
-                    .motion_icon(Icon::Network, 14., p.icon())
-                    .child(l.pick("新增集群", "New cluster"))
-                    .on_click(
-                        cx.listener(|app, _: &ClickEvent, w, cx| app.open_cluster(false, w, cx)),
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.fg_subtle)
+                    .child(l.pick("集群", "Clusters"))
+                    .child(
+                        icon_button(&p)
+                            .id("cluster-new")
+                            .size(px(22.))
+                            .px(px(0.))
+                            .justify_center()
+                            .rounded(px(6.))
+                            .tooltip(crate::gpui_chrome::hint(
+                                &p,
+                                l.pick("新增集群", "New cluster"),
+                            ))
+                            .motion_icon(Icon::Plus, 14., p.icon())
+                            .on_click(cx.listener(|app, _: &ClickEvent, w, cx| {
+                                app.open_cluster(false, w, cx)
+                            })),
                     )
                     .into_any_element(),
             );
@@ -465,6 +435,7 @@ impl DesktopApp {
                 *key,
             )
         });
+        let motion = self.motion_enabled(cx);
         for (key, mut entries) in groups {
             if matches!(key, TaskGroup::Cluster(_)) {
                 entries.sort_by_key(|s| !ui.pinned.contains(&s.id));
@@ -477,24 +448,28 @@ impl DesktopApp {
                 TaskGroup::Server(id) => {
                     let state = self.server_states.get(&id);
                     let (status, color) = connection_status(state, l, &p);
+                    let connecting = matches!(state, Some(ServerConnectionState::Connecting));
                     let ink = match state {
-                        None
-                        | Some(
-                            ServerConnectionState::Disconnected
-                            | ServerConnectionState::Connected { .. },
-                        ) => p.fg_muted,
+                        None | Some(ServerConnectionState::Disconnected) => p.fg_muted,
                         _ => color,
-                    };
-                    let folder = if folded {
-                        Icon::Folder
-                    } else {
-                        Icon::FolderOpen
                     };
                     div()
                         .id(format!("server-folder-{id}"))
                         .flex_none()
                         .size(px(16.))
-                        .child(folder.tinted(16., ink))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(if connecting {
+                            rust_ops_ui::motion::pulse_dot(
+                                format!("srv-conn-{id}"),
+                                6.,
+                                color,
+                                motion,
+                            )
+                        } else {
+                            Icon::Server.tinted(14., ink).into_any_element()
+                        })
                         .tooltip(crate::gpui_chrome::hint(&p, status))
                         .into_any_element()
                 }
@@ -503,15 +478,9 @@ impl DesktopApp {
                     .iter()
                     .find(|v| v.group_label().0 == id)
                     .map(|v| v.badge(&p))
-                    .unwrap_or_else(|| Icon::Disk.tinted(13., p.fg_subtle).into_any_element()),
-                TaskGroup::Cluster(_) => if folded {
-                    Icon::Folder
-                } else {
-                    Icon::FolderOpen
-                }
-                .tinted(16., p.fg_muted)
-                .into_any_element(),
-                TaskGroup::Local => Icon::Chat.tinted(12.5, p.fg_subtle).into_any_element(),
+                    .unwrap_or_else(|| Icon::Database.tinted(14., p.fg_subtle).into_any_element()),
+                TaskGroup::Cluster(_) => Icon::Cluster.tinted(14., p.fg_muted).into_any_element(),
+                TaskGroup::Local => Icon::Chat.tinted(14., p.fg_subtle).into_any_element(),
             };
             let header = icon_button(&p)
                 .id(format!("task-group-{key:?}"))
@@ -525,15 +494,21 @@ impl DesktopApp {
                 })
                 .h(px(28.))
                 .px(px(8.))
-                .rounded(px(7.))
+                .rounded(px(8.))
                 .gap(px(6.))
-                .text_size(p.text(12.))
+                .text_size(p.text(13.))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(p.fg_muted)
+                .text_color(p.fg)
                 .active(move |s| s.bg(p.active))
                 .flex_1()
                 .min_w(px(0.))
-                .child(if folded { Icon::Next } else { Icon::Down }.tinted(11., p.fg_subtle))
+                .child(rust_ops_ui::motion::AnimatedChevron::new(
+                    format!("grp-chev-{key:?}"),
+                    !folded,
+                    12.,
+                    p.fg_subtle,
+                    motion,
+                ))
                 .child(
                     div()
                         .size(px(16.))
@@ -613,18 +588,31 @@ impl DesktopApp {
                             &p,
                             l.pick("在此新建对话", "New chat here"),
                         ))
-                        .motion_icon(Icon::Plus, 13., p.icon())
+                        .motion_icon(Icon::Plus, 14., p.icon())
                         .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                             this.create_group_task(key, w, cx);
                         })),
                 );
             rows.push(group.into_any_element());
             if !folded {
-                rows.extend(
-                    entries
-                        .into_iter()
-                        .map(|s| render_session_row(&p, &l, self, s, cx)),
-                );
+                let items = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(SIDEBAR_ITEM_GAP))
+                    .children(
+                        entries
+                            .into_iter()
+                            .map(|s| render_session_row(&p, &l, self, s, cx)),
+                    );
+                rows.push(rust_ops_ui::motion::enter_slide(
+                    format!("grp-open-{key:?}"),
+                    0.,
+                    -4.,
+                    rust_ops_ui::motion::FAST,
+                    motion,
+                    items,
+                ));
             }
         }
         rows
@@ -649,7 +637,7 @@ impl DesktopApp {
             .cursor_pointer()
             .hover(move |s| s.bg(p.hover).text_color(p.fg))
             .active(move |s| s.bg(p.active))
-            .motion_icon(Icon::Settings, 15., p.icon())
+            .motion_icon(Icon::Settings, 16., p.icon())
             .child(l.pick("设置", "Settings"))
             .when(self.workspace.native.updates.available(), |row| {
                 row.child(Icon::Download.tinted(14., p.accent))
@@ -682,7 +670,10 @@ pub(crate) fn render_server_row(
 ) -> AnyElement {
     let selected = app.selected_server == Some(server.id);
     let server_id = server.id;
-    let (_, status_color) = connection_status(app.server_states.get(&server_id), app.lang(), p);
+    let state = app.server_states.get(&server_id);
+    let (_, status_color) = connection_status(state, app.lang(), p);
+    let connecting = matches!(state, Some(ServerConnectionState::Connecting));
+    let motion = app.motion_enabled(cx);
     div()
         .id(SharedString::from(format!("server-{}", server.id)))
         .border_1()
@@ -710,7 +701,19 @@ pub(crate) fn render_server_row(
                 .justify_center()
                 .relative()
                 .child(Icon::Server.tinted(16., p.fg_muted))
-                .child(
+                .child(if connecting {
+                    div()
+                        .absolute()
+                        .bottom(px(-2.))
+                        .right(px(-2.))
+                        .child(rust_ops_ui::motion::pulse_dot(
+                            format!("srv-row-conn-{server_id}"),
+                            7.,
+                            status_color,
+                            motion,
+                        ))
+                        .into_any_element()
+                } else {
                     div()
                         .absolute()
                         .bottom(px(-1.))
@@ -719,8 +722,9 @@ pub(crate) fn render_server_row(
                         .rounded_full()
                         .border_1()
                         .border_color(p.surface1)
-                        .bg(status_color),
-                ),
+                        .bg(status_color)
+                        .into_any_element()
+                }),
         )
         .child(
             div()
@@ -789,7 +793,10 @@ mod layout_tests {
         assert_eq!(right.nudge("left", true), Some(64.));
         assert_eq!(right.nudge("right", false), Some(-16.));
         assert_eq!(right.nudge("tab", false), None);
-        assert_eq!(right.reset_width(), 360.);
+        assert_eq!(
+            right.reset_width(),
+            crate::config::DEFAULT_RIGHT_PANEL_WIDTH
+        );
     }
     use crate::config::{UiConfig, MIN_WIDTH};
 
@@ -800,7 +807,7 @@ mod layout_tests {
             ..Default::default()
         };
         let p = PaneLayout::new(1440., &ui, false);
-        assert_eq!((p.sidebar, p.chat, p.inspector), (240., 737., 454.));
+        assert_eq!((p.sidebar, p.chat, p.inspector), (240., 791., 400.));
         assert_eq!(p.inset + p.sidebar + 1. + p.chat + p.inspector, 1440.);
     }
 
@@ -852,11 +859,11 @@ mod layout_tests {
             ..Default::default()
         };
         for (available, right) in [
-            (1000., 650.),
-            (620., 300.),
-            (619., 539.),
+            (1000., 580.),
+            (720., 300.),
+            (719., 639.),
             (390., 310.),
-            (1000., 650.),
+            (1000., 580.),
         ] {
             assert_eq!(PaneLayout::new(available, &ui, false).inspector, right);
         }

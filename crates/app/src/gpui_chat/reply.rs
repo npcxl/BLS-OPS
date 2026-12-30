@@ -26,9 +26,9 @@ impl timeline::Timeline<'_> {
         let lang = self.lang;
         let msg = self.message;
         let copy = if user {
-            crate::attachments::sent::clean_text(&msg.content)
+            Arc::<str>::from(crate::attachments::sent::clean_text(&msg.content))
         } else {
-            msg.content.to_string()
+            msg.content.clone()
         };
         let text = copy.clone();
         let owner = self.owner.clone();
@@ -54,14 +54,21 @@ impl timeline::Timeline<'_> {
                 .when(!self.app.config.ui.hide_timestamps, |el| el.child(time()));
         }
         if !copy.is_empty() {
+            let copy_tip = lang.pick("复制", "Copy");
+            let copied_tip = lang.pick("已复制", "Copied");
             tools = tools.child(
-                icon_button(p)
-                    .id(format!("copy-msg-{}", msg.id))
-                    .tooltip(crate::gpui_chrome::hint(p, lang.pick("复制", "Copy")))
-                    .motion_icon(Icon::Copy, 13., p.icon())
-                    .on_click(move |_: &ClickEvent, _, cx: &mut App| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()))
-                    }),
+                div()
+                    .id(format!("copy-msg-wrap-{}", msg.id))
+                    .tooltip(crate::gpui_chrome::hint(p, copy_tip))
+                    .aria_label(copy_tip)
+                    .child(rust_ops_ui::motion::CopyActionButton::icon_only(
+                        format!("copy-msg-{}", msg.id),
+                        copy.to_string(),
+                        copied_tip,
+                        14.,
+                        p,
+                        self.app.config.ui.interface_motion,
+                    )),
             );
             let id = msg.id;
             let action = icon_button(p)
@@ -84,7 +91,7 @@ impl timeline::Timeline<'_> {
                     });
                 });
             tools = if user {
-                tools.child(action.motion_icon(Icon::Compose, 13., p.icon()))
+                tools.child(action.motion_icon(Icon::Compose, 14., p.icon()))
             } else {
                 tools.child(action.motion_icon(Icon::Quote, 14., p.icon()))
             };
@@ -92,22 +99,15 @@ impl timeline::Timeline<'_> {
         if !user {
             if !msg.steps.is_empty() {
                 let count = msg.steps.len();
-                let issues = msg
-                    .steps
-                    .iter()
-                    .filter(|s| {
-                        matches!(
-                            s.status,
-                            rust_ops_common::events::AgentToolStatus::Failed
-                                | rust_ops_common::events::AgentToolStatus::Unapproved
-                        )
-                    })
-                    .count();
                 let id = msg.id;
                 let owner = self.owner.clone();
-                let review = issues > 0;
+                let review =
+                    msg.finish == progress::Finish::Review && !msg.cancelled && msg.error.is_none();
                 let hint = if review {
-                    lang.pick("查看本轮异常操作", "Review failed actions in this turn")
+                    lang.pick(
+                        "查看失败、未执行或未完成的操作",
+                        "Review failed, skipped or unfinished actions",
+                    )
                 } else {
                     lang.pick("查看本轮操作", "View actions in this turn")
                 };
@@ -127,7 +127,7 @@ impl timeline::Timeline<'_> {
                             div()
                                 .text_color(if review { p.warning } else { p.fg_muted })
                                 .child(if review {
-                                    format!("{} {issues}", lang.pick("异常", "Issues"))
+                                    msg.finish.label(lang).to_owned()
                                 } else {
                                     format!("{} {count}", lang.pick("操作", "Actions"))
                                 }),
@@ -202,7 +202,8 @@ impl timeline::Timeline<'_> {
         let owner = self.owner.clone();
         let reading = self.app.workspace.reading;
         let outer = reading.inner(self.app.workspace.center_width);
-        let wrap = px((outer * bubble::MAX_FRACTION - 2. * (bubble::PADDING_X + 1.)).max(48.));
+        let wrap_px = (outer * bubble::MAX_FRACTION - 2. * (bubble::PADDING_X + 1.)).max(48.);
+        let wrap = px(wrap_px);
         let (body, attachments) = crate::attachments::sent::render(
             &m.content,
             &m.previews,
@@ -216,6 +217,17 @@ impl timeline::Timeline<'_> {
         let file = rust_ops_ai::message_file::unpack(&m.content);
         let long = file.is_some()
             || body.as_deref().is_some_and(|text| {
+                // Short single-line messages can never exceed 5 wrapped lines.
+                if text.len() < 40 && !text.contains('\n') {
+                    return false;
+                }
+                let font_px: f32 = p.text(14.).into();
+                let key = ((wrap_px.round() as u64).min(0xFFFF) << 17)
+                    | (((font_px * 10.).round() as u64).min(0xFFFF) << 1);
+                let cached = m.user_long_cache.load(std::sync::atomic::Ordering::Relaxed);
+                if cached != 0 && (cached & !1) == key {
+                    return (cached & 1) != 0;
+                }
                 let run = gpui::TextRun {
                     len: text.len(),
                     font: rust_ops_ui::theme::ui_font(),
@@ -224,7 +236,7 @@ impl timeline::Timeline<'_> {
                     underline: None,
                     strikethrough: None,
                 };
-                window
+                let is_long = window
                     .text_system()
                     .shape_text(
                         text.to_owned().into(),
@@ -239,7 +251,12 @@ impl timeline::Timeline<'_> {
                             .map(|l| l.wrap_boundaries.len() + 1)
                             .sum::<usize>()
                             > 5
-                    })
+                    });
+                m.user_long_cache.store(
+                    key | u64::from(is_long),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                is_long
             });
         let open = self.app.workspace.expanded_text.contains(&id);
         let body = match file {
@@ -527,6 +544,11 @@ fn error_title(detail: &str, l: Language) -> &str {
             "模型接口与工具调用不兼容",
             "Model endpoint incompatible with tools",
         )
+    } else if msg.contains("insufficient_balance")
+        || msg.contains("insufficient balance")
+        || msg.contains("余额不足")
+    {
+        l.pick("模型账户余额不足", "Insufficient model account balance")
     } else if msg.contains("http 401") || msg.contains("http 403") {
         l.pick(
             "请检查密钥和模型访问权限",
@@ -562,4 +584,6 @@ fn interrupted_titles_distinguish_model_transport_from_server_failures() {
     );
     assert!(error_title(&AiError::IncompleteStream.user_message(), l).contains("Partial"));
     assert!(!error_title("SSH 连接超时", l).contains("Model"));
+    assert!(error_title("HTTP 402 insufficient_balance", l).contains("balance"));
+    assert!(!error_title("HTTP 429", l).contains("balance"));
 }

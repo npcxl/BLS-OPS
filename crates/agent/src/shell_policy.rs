@@ -2,76 +2,14 @@
 
 use super::permission::{CommandRisk, UnknownCause};
 
-/// Classifies a shell command as read-only or not.
-///
-/// Commands are split into pipeline/list segments. Every segment must be a
-/// known read-only executable with safe arguments; shell redirection into
-/// files, background jobs, command substitution, nested shells and unknown
-/// executables are rejected with a specific reason.
+mod ast;
+pub(crate) mod paths;
+pub(crate) use ast::command_words;
+
+/// Resolve Bash syntax before classifying individual operations. A parse
+/// error never falls back to trusting the first program in a pipeline.
 pub fn classify_command(command: &str) -> CommandRisk {
-    let trimmed = command.trim();
-    if trimmed.is_empty() {
-        return CommandRisk::Unknown {
-            cause: UnknownCause::Uncertain,
-            reason: "命令为空".to_owned(),
-        };
-    }
-    let parsed = match split::split_command(trimmed) {
-        Ok(parsed) => parsed,
-        Err(reason) => return unknown(reason),
-    };
-    if parsed.segments.is_empty() && parsed.substitutions.is_empty() {
-        return CommandRisk::Unknown {
-            cause: UnknownCause::Uncertain,
-            reason: "没有可判定的命令".to_owned(),
-        };
-    }
-    let mut first_failure: Option<CommandRisk> = None;
-    let merge =
-        |risk: CommandRisk, first_failure: &mut Option<CommandRisk>| -> Option<CommandRisk> {
-            if matches!(risk, CommandRisk::Write { severe: true, .. }) {
-                return Some(risk);
-            }
-            if risk != CommandRisk::ReadOnly
-                && (first_failure.is_none() || matches!(risk, CommandRisk::Unknown { .. }))
-            {
-                *first_failure = Some(risk);
-            }
-            None
-        };
-    for (index, segment) in parsed.segments.iter().enumerate() {
-        // A standalone shell assignment is a step, not an executable. The
-        // splitter records its command substitutions for the recursive pass below.
-        let risk = if !segment.is_empty() && segment_without_env(segment).is_none() {
-            assignments::classify(segment)
-        } else if parsed
-            .segments
-            .get(index + 1)
-            .is_some_and(|next| impact::replace_build_output(segment, next))
-        {
-            write("替换应用的构建产物目录。")
-        } else {
-            classify_segment(segment)
-        };
-        if let Some(severe) = merge(risk, &mut first_failure) {
-            return severe;
-        }
-    }
-    for sub in &parsed.substitutions {
-        if let Some(severe) = merge(classify_command(sub), &mut first_failure) {
-            return severe;
-        }
-    }
-    if let Some(failure) = first_failure {
-        return failure;
-    }
-    if !parsed.substitutions.is_empty() {
-        return write("命令包含命令替换 $(...)，请核对展开结果。");
-    }
-    if parsed.has_heredoc {
-        return write("命令包含 heredoc 或 here-string 输入。");
-    }
-    CommandRisk::ReadOnly
+    ast::classify(command)
 }
 
 pub(super) fn write(reason: impl Into<String>) -> CommandRisk {
@@ -156,6 +94,62 @@ fn base_name(command: &str) -> &str {
 
 fn flags_with_value(name: &str) -> &'static [&'static str] {
     match name {
+        "supervisorctl" => &[
+            "-c",
+            "--configuration",
+            "-s",
+            "--serverurl",
+            "-u",
+            "--username",
+            "-p",
+            "--password",
+        ],
+        "pm2" => &[
+            "-n",
+            "--name",
+            "--namespace",
+            "--only",
+            "--env",
+            "--lines",
+            "--cwd",
+            "--interpreter",
+            "-i",
+            "--instances",
+        ],
+        "redis-cli" => &[
+            "-h",
+            "-p",
+            "-n",
+            "-a",
+            "--user",
+            "--pass",
+            "-u",
+            "-s",
+            "--cacert",
+            "--cacertdir",
+            "--sni",
+            "--cert",
+            "--key",
+            "--tls-ciphers",
+            "--tls-ciphersuites",
+            "-r",
+            "-i",
+            "-d",
+            "-D",
+            "--pattern",
+            "--count",
+        ],
+        "loginctl" => &[
+            "-H",
+            "--host",
+            "-M",
+            "--machine",
+            "-p",
+            "--property",
+            "--signal",
+            "--kill-whom",
+            "-s",
+        ],
         "systemctl" => &[
             "-H",
             "--host",
@@ -169,8 +163,51 @@ fn flags_with_value(name: &str) -> &'static [&'static str] {
             "--output",
             "--state",
             "--signal",
+            "--machine",
+            "-M",
+            "--root",
+            "--image",
+            "--job-mode",
+            "--kill-whom",
+            "--output-fields",
         ],
-        "docker" | "podman" => &["-H", "--host", "--context", "--config", "--log-level", "-c"],
+        "docker" | "podman" | "nerdctl" => &[
+            "-H",
+            "--host",
+            "--context",
+            "--config",
+            "--log-level",
+            "-c",
+            "-l",
+            "--tlscacert",
+            "--tlscert",
+            "--tlskey",
+            "--url",
+            "--connection",
+            "--root",
+            "--runroot",
+            "--namespace",
+            "-n",
+            "--address",
+            "--runtime",
+            "--storage-driver",
+            "--network-config-dir",
+        ],
+        "compose" => &[
+            "-f",
+            "--file",
+            "-p",
+            "--project-name",
+            "--env-file",
+            "--project-directory",
+            "--profile",
+            "--ansi",
+            "--progress",
+            "--parallel",
+            "--log-level",
+            "--host",
+            "-H",
+        ],
         "kubectl" => &[
             "-n",
             "--namespace",
@@ -181,23 +218,44 @@ fn flags_with_value(name: &str) -> &'static [&'static str] {
             "--token",
             "--user",
             "--cluster",
+            "--as",
+            "--as-group",
+            "--as-uid",
+            "--cache-dir",
+            "--certificate-authority",
+            "--client-certificate",
+            "--client-key",
+            "--request-timeout",
+            "--tls-server-name",
+            "--profile",
+            "--profile-output",
+            "--v",
+            "-v",
+            "--vmodule",
+            "--password",
+            "--username",
             "-o",
             "--output",
             "-l",
             "--selector",
         ],
-        "ip" => &["-n", "-netns", "-f", "-family"],
         _ => &[],
     }
 }
 
 /// Returns the first positional argument, skipping flags and their values.
 pub(super) fn first_positional<'a>(args: &'a [String], flags: &[&str]) -> Option<&'a str> {
+    verb_and_rest(args, flags).map(|(v, _)| v)
+}
+
+// Return the real position, not the first occurrence of the verb's spelling:
+// e.g. "--context container container rm -f app".
+fn verb_and_rest<'a>(args: &'a [String], flags: &[&str]) -> Option<(&'a str, &'a [String])> {
     let mut index = 0;
     while index < args.len() {
         let arg = args[index].as_str();
         if arg == "--" {
-            return args.get(index + 1).map(String::as_str);
+            return Some((args.get(index + 1)?.as_str(), &args[index + 2..]));
         }
         if arg.starts_with('-') {
             if flags.contains(&arg) {
@@ -207,7 +265,7 @@ pub(super) fn first_positional<'a>(args: &'a [String], flags: &[&str]) -> Option
             }
             continue;
         }
-        return Some(arg);
+        return Some((arg, &args[index + 1..]));
     }
     None
 }
@@ -233,15 +291,37 @@ fn disrupts_access(args: &[String]) -> bool {
     };
     if matches!(
         verb,
-        "poweroff" | "reboot" | "halt" | "suspend" | "hibernate" | "isolate"
+        "poweroff"
+            | "reboot"
+            | "halt"
+            | "suspend"
+            | "hibernate"
+            | "isolate"
+            | "kexec"
+            | "soft-reboot"
+            | "exit"
+            | "emergency"
+            | "rescue"
+            | "hybrid-sleep"
+            | "suspend-then-hibernate"
     ) {
         return true;
     }
     matches!(
         verb,
-        "stop" | "restart" | "try-restart" | "reload-or-restart" | "kill" | "mask" | "disable"
+        "stop"
+            | "restart"
+            | "try-restart"
+            | "reload-or-restart"
+            | "kill"
+            | "mask"
+            | "disable"
+            | "reload"
+            | "reload-or-try-restart"
+            | "freeze"
+            | "start"
     ) && args.iter().any(|a| {
-        if a.contains('$') || a.is_empty() {
+        if a.contains(['$', '*', '?', '[']) || a.is_empty() {
             return true; // The target could be the service holding this SSH connection.
         }
         let name = a.split(['.', '@']).next().unwrap_or_default();
@@ -254,32 +334,109 @@ fn disrupts_access(args: &[String]) -> bool {
                 | "networking"
                 | "systemd-networkd"
                 | "sshd-keygen"
+                | "systemd-resolved"
+                | "network-manager"
+                | "connman"
+                | "firewalld"
+                | "nftables"
+                | "iptables"
+                | "ip6tables"
+                | "ufw"
+                | "poweroff"
+                | "halt"
+                | "reboot"
+                | "shutdown"
+                | "rescue"
+                | "emergency"
         )
     })
 }
 
+mod archives;
 mod assignments;
+#[cfg(test)]
+mod command_tests;
 mod devops;
 mod git;
 mod impact;
+#[cfg(test)]
+mod matrix;
+mod network;
 mod readonly;
 use impact::access_hazard;
 pub(crate) use impact::critical_path;
 
-pub(super) fn classify_segment(tokens: &[String]) -> CommandRisk {
-    let Some(tokens) = segment_without_env(tokens) else {
+pub(super) fn classify_segment(words: &[String]) -> CommandRisk {
+    // Limit command wrappers independently of Bash syntax depth. A sequence
+    // of wrappers is a single flat node to the shell grammar.
+    thread_local! {static WRAPPERS: std::cell::Cell<u8>=const{ std::cell::Cell::new(0) };}
+    WRAPPERS.with(|depth| {
+        let previous = depth.get();
+        if previous >= 12 {
+            return unknown("命令包装层数过多，无法核实实际执行程序。");
+        }
+        depth.set(previous + 1);
+        let risk = classify_argv(words);
+        depth.set(previous);
+        risk
+    })
+}
+
+fn classify_argv(words: &[String]) -> CommandRisk {
+    let Some(tokens) = segment_without_env(words) else {
         return unknown("只有环境变量赋值，没有可判定的命令");
     };
+    if let Some(risk) = assignments::review(&words[..words.len() - tokens.len()]) {
+        return risk;
+    }
     let Some(first) = tokens.first() else {
         return unknown("空命令段");
     };
     let executable = base_name(first);
     let args = &tokens[1..];
+    if first.contains('/')
+        && !matches!(
+            first.rsplit_once('/'),
+            Some((
+                "/usr/bin" | "/bin" | "/sbin" | "/usr/sbin" | "/usr/local/bin" | "/usr/local/sbin",
+                _
+            ))
+        )
+    {
+        return unknown("程序来自自定义路径，不能根据文件名推断实际行为。请核实程序来源。");
+    }
+    if matches!(
+        executable,
+        "systemctl"
+            | "service"
+            | "docker"
+            | "docker-compose"
+            | "podman"
+            | "kubectl"
+            | "pm2"
+            | "supervisorctl"
+    ) && first_positional(args, flags_with_value(executable))
+        .is_some_and(|v| v.contains(['$', '`', '*', '?', '{', '[']) || v.is_empty())
+    {
+        return unknown("服务操作包含动态子命令或目标，请先核实具体操作。");
+    }
+    if readonly::is_version_only(executable, args) {
+        return CommandRisk::ReadOnly;
+    }
+    if let Some(risk) = network::classify(executable, args) {
+        return risk;
+    }
     if impact::stops_service(executable, args) {
         return severe_write("此操作会停止服务或中断正在运行的进程，请核对目标和影响范围。");
     }
     if access_hazard(executable, args) {
         return severe_write("操作可能影响系统磁盘、关键配置、网络或 SSH 连接，请核对目标。");
+    }
+    if let Some(risk) = readonly::review_options(executable, args) {
+        return risk;
+    }
+    if let Some(risk) = archives::classify(executable, args) {
+        return risk;
     }
     match executable {
         "cat" | "tac" | "head" | "tail" | "nl" | "ls" | "stat" | "file" | "readlink"
@@ -319,25 +476,8 @@ pub(super) fn classify_segment(tokens: &[String]) -> CommandRisk {
                 CommandRisk::ReadOnly
             }
         }
-        "find" => {
-            for arg in args {
-                if matches!(
-                    arg.as_str(),
-                    "-delete"
-                        | "-exec"
-                        | "-execdir"
-                        | "-ok"
-                        | "-okdir"
-                        | "-fprint"
-                        | "-fprint0"
-                        | "-fprintf"
-                        | "-fls"
-                ) {
-                    return write(format!("find 参数 {arg} 会修改文件或执行命令"));
-                }
-            }
-            CommandRisk::ReadOnly
-        }
+        "find" => impact::find(args),
+        "systemctl" if readonly::systemctl_listing(args) => CommandRisk::ReadOnly,
         "systemctl" if disrupts_access(args) => severe_write("操作可能中断 SSH 或服务器网络连接"),
         "systemctl" => classify_subcommand(
             "systemctl",
@@ -396,32 +536,36 @@ pub(super) fn classify_segment(tokens: &[String]) -> CommandRisk {
             ],
         ),
         "service" => {
-            let positional: Vec<&str> = args
-                .iter()
-                .map(String::as_str)
-                .filter(|arg| !arg.starts_with('-'))
-                .collect();
-            if positional == ["--status-all"]
-                || (positional.len() == 2 && positional[1] == "status")
+            if matches!(args, [flag] if flag == "--status-all")
+                || matches!(args, [name, verb] if !name.starts_with('-') && !name.contains('/') && verb == "status")
             {
                 CommandRisk::ReadOnly
             } else {
                 write("service 只允许 `--status-all` 或 `<name> status` 查询")
             }
         }
+        "docker-compose" | "podman-compose"
+            if first_positional(args, flags_with_value("compose"))
+                .is_some_and(|verb| compose_query(verb, args)) =>
+        {
+            CommandRisk::ReadOnly
+        }
         "docker" | "podman" => classify_container_cli(executable, args),
         "kubectl" => {
-            let action = first_positional(args, flags_with_value("kubectl")).unwrap_or("");
+            let (action, rest) =
+                verb_and_rest(args, flags_with_value("kubectl")).unwrap_or(("", &[]));
+            if args
+                .iter()
+                .any(|s| s == "--profile-output" || s.starts_with("--profile-output="))
+                || (action == "cluster-info" && rest.iter().any(|s| s == "dump"))
+            {
+                return write("kubectl 指定了可能写入本地的输出。");
+            }
             match action {
                 "get" | "describe" | "logs" | "top" | "version" | "api-resources"
                 | "api-versions" | "explain" | "cluster-info" => CommandRisk::ReadOnly,
                 "auth" => {
-                    let rest_start = args
-                        .iter()
-                        .position(|arg| arg == "auth")
-                        .map(|i| i + 1)
-                        .unwrap_or(0);
-                    if first_positional(&args[rest_start..], &[])
+                    if first_positional(rest, flags_with_value("kubectl"))
                         .is_some_and(|sub| sub == "can-i" || sub == "whoami")
                     {
                         CommandRisk::ReadOnly
@@ -430,12 +574,7 @@ pub(super) fn classify_segment(tokens: &[String]) -> CommandRisk {
                     }
                 }
                 "config" => {
-                    let rest_start = args
-                        .iter()
-                        .position(|arg| arg == "config")
-                        .map(|i| i + 1)
-                        .unwrap_or(0);
-                    if first_positional(&args[rest_start..], &[]).is_some_and(|sub| {
+                    if first_positional(rest, flags_with_value("kubectl")).is_some_and(|sub| {
                         matches!(
                             sub,
                             "view"
@@ -458,67 +597,9 @@ pub(super) fn classify_segment(tokens: &[String]) -> CommandRisk {
                 other => write(format!("kubectl {other} 可能修改集群状态")),
             }
         }
-        "ip" => {
-            let flags = flags_with_value("ip");
-            let mut positional = Vec::new();
-            let mut index = 0;
-            while index < args.len() {
-                let arg = args[index].as_str();
-                if flags.contains(&arg) {
-                    index += 2;
-                } else if arg.starts_with('-') {
-                    index += 1;
-                } else {
-                    positional.push(arg);
-                    index += 1;
-                }
-            }
-            let action = positional.get(1).copied().unwrap_or("");
-            match positional.first().copied() {
-                Some(
-                    "addr" | "address" | "a" | "link" | "l" | "route" | "r" | "neigh" | "neighbour"
-                    | "n" | "rule" | "ru" | "maddr" | "mroute" | "tunnel" | "tun" | "netns"
-                    | "tuntap",
-                ) => {
-                    if matches!(action, "" | "show" | "list" | "ls" | "get" | "help")
-                        || positional.first() == Some(&"address")
-                        || positional.first() == Some(&"route")
-                        || positional.first() == Some(&"neigh")
-                        || positional.first() == Some(&"rule")
-                        || positional.first() == Some(&"tunnel")
-                        || positional.first() == Some(&"link")
-                    {
-                        if matches!(
-                            action,
-                            "set"
-                                | "add"
-                                | "del"
-                                | "delete"
-                                | "change"
-                                | "replace"
-                                | "flush"
-                                | "append"
-                                | "prepend"
-                        ) {
-                            write(format!("ip {action} 会修改网络配置"))
-                        } else {
-                            CommandRisk::ReadOnly
-                        }
-                    } else {
-                        write(format!("ip 子操作 {action} 可能修改网络配置"))
-                    }
-                }
-                _ => unknown("无法判定该 ip 子命令为只读"),
-            }
-        }
-        "mount" => {
-            let has_positional = args.iter().any(|arg| !arg.starts_with('-'));
-            if has_positional {
-                write("mount 带设备或挂载点参数会挂载文件系统")
-            } else {
-                CommandRisk::ReadOnly
-            }
-        }
+        // impact::access_hazard already rejected all non-listing forms.
+        "mount" => CommandRisk::ReadOnly,
+        "kill" if impact::signal_query(args) => CommandRisk::ReadOnly,
         "hostname" => {
             let safe_flags = [
                 "-f",
@@ -618,45 +699,6 @@ pub(super) fn classify_segment(tokens: &[String]) -> CommandRisk {
                 other => write(format!("timedatectl {other} 可能修改系统配置")),
             }
         }
-        "iptables" | "ip6tables" => {
-            let list = args
-                .iter()
-                .any(|arg| matches!(arg.as_str(), "-L" | "--list" | "-S" | "--list-rules"));
-            let mutate = args.iter().any(|arg| {
-                matches!(
-                    arg.as_str(),
-                    "-A" | "-I"
-                        | "-D"
-                        | "-R"
-                        | "-F"
-                        | "-Z"
-                        | "-N"
-                        | "-X"
-                        | "-P"
-                        | "-E"
-                        | "--append"
-                        | "--insert"
-                        | "--delete"
-                        | "--flush"
-                        | "--policy"
-                )
-            });
-            if list && !mutate {
-                CommandRisk::ReadOnly
-            } else {
-                write("iptables 只允许列表查询（-L/-S），其他操作会修改防火墙")
-            }
-        }
-        "nft" => {
-            let action = first_positional(args, &[]).unwrap_or("");
-            if action == "list" {
-                CommandRisk::ReadOnly
-            } else if matches!(action, "add" | "delete" | "flush" | "insert" | "replace") {
-                write(format!("nft {action} 会修改防火墙规则"))
-            } else {
-                unknown("nft 只允许 list 查询")
-            }
-        }
         "nginx" => {
             let mut index = 0;
             let mut has_check = false;
@@ -697,37 +739,26 @@ pub(super) fn classify_segment(tokens: &[String]) -> CommandRisk {
                 unknown("command 仅支持 -v/-V 查询")
             }
         }
-        "tar" => {
-            let listing = args.iter().any(|arg| {
-                arg == "-t" || arg == "-tf" || arg == "--list" || arg.starts_with("--list")
-            });
-            let mutate = args.iter().any(|arg| {
-                arg == "-x"
-                    || arg == "-c"
-                    || arg == "-C"
-                    || arg.starts_with("--extract")
-                    || arg.starts_with("--create")
-            });
-            if listing && !mutate {
-                CommandRisk::ReadOnly
-            } else {
-                write("tar 只允许列表查看（-t/--list）")
-            }
+        "tar" | "unzip" => write("压缩包操作可能提取文件或更改归档内容。"),
+        "rm" if impact::disposable(args) => write("清理指定的临时文件。"),
+        "cd" if matches!(args, [dir] if dir.starts_with('/') && !dir.contains(['$', '*', '?'])) => {
+            CommandRisk::ReadOnly
         }
-        "unzip" => {
-            if args.iter().any(|arg| arg == "-l" || arg == "-Z") {
-                CommandRisk::ReadOnly
-            } else {
-                write("unzip 只允许列表查看（-l/-Z）")
-            }
+        "hash" if matches!(args,[flag,name] if flag=="-t" && !name.starts_with('-')) => {
+            CommandRisk::ReadOnly
         }
-        "rm" if impact::disposable(args) => write("清理指定的临时文件或备份。"),
-        exe if readonly::classify(exe, args).is_some() => {
-            readonly::classify(exe, args).expect("checked is_some")
-        }
-        exe if devops::classify(exe, args).is_some() => {
-            devops::classify(exe, args).expect("checked is_some")
-        }
+        _ => classify_remaining(executable, args),
+    }
+}
+
+fn classify_remaining(executable: &str, args: &[String]) -> CommandRisk {
+    // Some wrappers recursively classify another command. Evaluate them once.
+    if let Some(risk) =
+        readonly::classify(executable, args).or_else(|| devops::classify(executable, args))
+    {
+        return risk;
+    }
+    match executable {
         "rm" | "rmdir" | "mv" | "cp" | "ln" | "install" | "touch" | "mkdir" | "truncate"
         | "shred" | "tee" | "dd" | "chmod" | "chown" | "chgrp" | "chattr" | "setfacl" | "kill"
         | "pkill" | "killall" | "apt" | "apt-get" | "yum" | "dnf" | "apk" | "pacman" | "pip"
@@ -767,42 +798,39 @@ pub(super) fn classify_segment(tokens: &[String]) -> CommandRisk {
         ),
         other => CommandRisk::Unknown {
             cause: UnknownCause::UnknownProgram,
-            reason: format!("命令 `{other}` 不在只读安全清单内，无法确认不会修改系统或数据"),
+            reason: format!("暂时无法判断 `{other}` 的行为，请核对程序来源、参数和操作目标。"),
         },
     }
 }
 
+fn compose_query(verb: &str, args: &[String]) -> bool {
+    matches!(
+        verb,
+        "ps" | "logs" | "config" | "ls" | "top" | "version" | "images"
+    ) && !args.iter().any(|opt| {
+        opt.starts_with("--output")
+            || opt.starts_with("-o")
+            || opt.starts_with("--lock-image-digests")
+    })
+}
+
 fn classify_container_cli(executable: &str, args: &[String]) -> CommandRisk {
-    let action = match first_positional(args, flags_with_value(executable)) {
-        Some(action) => action,
-        None => return unknown(format!("{executable} 缺少子命令")),
+    let Some((action, rest)) = verb_and_rest(args, flags_with_value(executable)) else {
+        return unknown(format!("{executable} 缺少子命令"));
     };
-    let rest_start = args
-        .iter()
-        .position(|arg| arg == action)
-        .map(|index| index + 1)
-        .unwrap_or(0);
-    let rest = &args[rest_start..];
     match action {
         "ps" | "images" | "inspect" | "logs" | "stats" | "version" | "info" | "top" | "port"
         | "diff" | "history" | "events" => CommandRisk::ReadOnly,
+        "context"
+            if matches!(
+                rest.first().map(String::as_str),
+                Some("ls" | "list" | "show" | "inspect")
+            ) =>
+        {
+            CommandRisk::ReadOnly
+        }
         "image" | "container" | "network" | "volume" | "system" | "compose" | "service" => {
-            let sub_flags: &[&str] = if action == "compose" {
-                &[
-                    "-f",
-                    "--file",
-                    "-p",
-                    "--project-name",
-                    "--env-file",
-                    "--project-directory",
-                    "--profile",
-                    "--ansi",
-                    "--progress",
-                ]
-            } else {
-                &[]
-            };
-            let sub = first_positional(rest, sub_flags).unwrap_or("");
+            let sub = first_positional(rest, flags_with_value(action)).unwrap_or("");
             let safe = match action {
                 "image" | "container" => {
                     matches!(
@@ -819,7 +847,7 @@ fn classify_container_cli(executable: &str, args: &[String]) -> CommandRisk {
                 }
                 "network" | "volume" => matches!(sub, "ls" | "list" | "inspect"),
                 "system" => matches!(sub, "df" | "info" | "events"),
-                "compose" => matches!(sub, "ps" | "logs" | "config" | "ls" | "top" | "version"),
+                "compose" => compose_query(sub, rest),
                 "service" => matches!(sub, "ls" | "logs"),
                 _ => false,
             };

@@ -281,12 +281,51 @@ impl DesktopApp {
         if self.settings_tab == SettingsTab::Connections {
             return body.child(self.connections_ui(cx));
         }
-        body=body.child(div().flex().items_center().gap(px(10.))
-            .child(div().flex_1().min_w(px(0.)).flex().items_center().gap(px(8.)).px(px(11.)).h(px(36.)).border_1().border_color(p.line).rounded(px(9.))
-                .child(Icon::Search.tinted(16.,p.fg_subtle)).child(div().flex_1().min_w(px(0.)).child(m.query.clone())))
-            .child(button(&p,ButtonKind::Primary).id("mcp-search").child(if m.loading{l.pick("搜索中…","Searching…")}else{l.pick("搜索","Search")})
-                .on_click(cx.listener(|this,_:&ClickEvent,_,cx|this.search_registry(cx)))))
-            .child(note(&p,l.pick("搜索词会发送至 MCP 官方目录。浏览不会安装或启动服务。","Queries go to the official MCP Registry. Browsing never installs or runs a service.")));
+        body = body
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(10.))
+                            .h(px(34.))
+                            .bg(p.surface1)
+                            .border_1()
+                            .border_color(p.line)
+                            .rounded(px(6.))
+                            .child(Icon::Search.tinted(14., p.fg_subtle))
+                            .child(div().flex_1().min_w(px(0.)).child(m.query.clone())),
+                    )
+                    .child(
+                        button(&p, ButtonKind::Primary)
+                            .id("mcp-search")
+                            .h(px(34.))
+                            .py(px(0.))
+                            .px(px(14.))
+                            .child(if m.loading {
+                                l.pick("搜索中…", "Searching…")
+                            } else {
+                                l.pick("搜索", "Search")
+                            })
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.search_registry(cx)
+                            })),
+                    ),
+            )
+            .child(note(
+                &p,
+                l.pick(
+                    "搜索词会发送至 MCP 官方目录。浏览不会安装或启动服务。",
+                    "Queries go to the official MCP Registry. Browsing never installs or runs a service.",
+                ),
+            ));
         if m.error {
             body = body.child(div().text_color(p.danger).child(l.pick(
                 "目录请求失败，请重新搜索。",
@@ -315,7 +354,7 @@ impl DesktopApp {
                     .flex_col()
                     .gap(px(12.))
                     .py(px(65.))
-                    .child(Icon::Network.tinted(34., p.fg_subtle))
+                    .child(Icon::Network.tinted(32., p.fg_subtle))
                     .child("MCP Registry")
                     .child(note(
                         &p,

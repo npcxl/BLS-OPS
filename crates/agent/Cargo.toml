@@ -17,5 +17,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 futures-util.workspace = true
+tree-sitter = "=0.25.10"
+tree-sitter-bash = "=0.25.1"
 rust-ops-ai.workspace = true
 rust-ops-common.workspace = true

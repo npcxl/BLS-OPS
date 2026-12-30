@@ -126,7 +126,7 @@ pub(crate) fn render(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(icon.tinted(17., p.fg)),
+                        .child(icon.tinted(16., p.fg)),
                 )
                 .child(
                     div()

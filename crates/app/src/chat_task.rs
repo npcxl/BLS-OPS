@@ -227,7 +227,12 @@ async fn run_chat(
         });
     });
     let cancel = ctx.cancellation_token();
-    if let Some(binding) = request.server.clone() {
+    if let Some(mut binding) = request.server.clone() {
+        if !binding.cluster && !binding.service.pin_for_turn(binding.server_id).await {
+            return Err(reject(
+                "SSH 会话不可用或服务器身份已变化。请核实连接后重新发送。".into(),
+            ));
+        }
         return run_agent_reply(ctx, store, request, client, binding, cancel).await;
     }
     let mut accumulated = String::new();
@@ -332,26 +337,29 @@ fn finish_success(
     model: &str,
     steps: &[AgentToolStep],
 ) {
-    if let Err(error) =
-        store.append_message_with_id(message_id, session_id, "assistant", content, model)
-    {
+    let saved = store
+        .append_message_with_id(message_id, session_id, "assistant", content, model)
+        .and_then(|_| {
+            if steps.is_empty() {
+                Ok(())
+            } else {
+                store.save_message_steps(message_id, session_id, steps)
+            }
+        });
+    if let Err(error) = &saved {
         log::error!("保存助手回复失败: {error}");
         ctx.notice(
             NoticeLevel::Warning,
-            format!("回复已生成，但未能保存到本地数据库：{error}"),
+            "本轮记录未完整保存，请在关闭应用前核对。".to_owned(),
         );
     } else {
-        if !steps.is_empty() {
-            if let Err(error) = store.save_message_steps(message_id, session_id, steps) {
-                log::warn!("保存工具执行步骤失败: {error}");
-            }
-        }
         log::info!("AI 回复已保存: session={session_id} message={message_id} model={model}");
     }
     ctx.publish(AppEvent::ChatCompleted {
         session_id,
         message_id,
         outcome: ChatOutcome::Completed {
+            persisted: saved.is_ok(),
             content: content.to_owned(),
             model: model.to_owned(),
         },

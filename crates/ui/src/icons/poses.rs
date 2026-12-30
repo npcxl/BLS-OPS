@@ -1,4 +1,4 @@
-//! Per-layer movement in artwork units, independent of display scale.
+//! Subtle, restrained per-layer hover motion in 24x24 artwork units.
 use super::Icon;
 use std::f32::consts::{PI, TAU};
 
@@ -50,10 +50,9 @@ impl Icon {
     pub(super) fn duration_ms(self) -> u64 {
         use Icon::*;
         match self {
-            Globe | Journal | Output | Refresh | Terminal | Bell | Settings | History => 620,
-            Chat | More | Network | Tasks | Server | Memory | Pulse => 540,
-            Close | Next | Down | Up | Plus | Send | ArrowUp => 320,
-            _ => 440,
+            Refresh | History | Settings | Bell => 480,
+            Close | Next | Down | Up | Plus | Send | ArrowUp | ArrowDown => 280,
+            _ => 360,
         }
     }
 
@@ -63,93 +62,74 @@ impl Icon {
             return STILL;
         }
         let lift = pulse(t);
-        let wave = |i: usize| pulse((t - i as f32 * 0.17) / 0.64);
+        let wave = |i: usize| pulse((t - i as f32 * 0.16) / 0.68);
         let ease = t * t * (3. - 2. * t);
         let sway = (TAU * t).sin() * (PI * t).sin();
         match (self, layer) {
-            (Home, 0) => slide(0., -1.6 * lift),
-            (Home, 1) => slide(0., -0.6 * lift),
-            (Memory, 1 | 2) => dim(0.85 * wave(layer - 1)),
-            (Settings, 0) => turn(60. * ease),
-            (Settings, 1) => grow(0.18 * lift),
-            (Shield, 1) => grow(0.24 * lift),
-            (Plug, 0) => slide(0., 2. * lift),
-            (Plug, 1) => slide(0., -0.7 * lift),
-            (Bell, 0) => turn(19. * (TAU * 2. * t).sin() * (1. - t)),
-            (Bell, 1) => slide(-2. * sway, 0.),
-            (Sun, 0) => grow(0.12 * lift),
-            (Sun, _) => turn(90. * ease),
-            (Moon, _) => turn(-23. * lift),
-            (Languages, 0) => slide(0., -1.4 * sway),
-            (Languages, 1) => slide(0., 1.4 * sway),
-            (History, 1) => turn(-360. * ease),
-            (Search, _) => Pose {
-                x: 1.7 * sway,
-                y: -1.5 * lift,
-                ..grow(0.06 * lift)
-            },
-            (LeftPanel, 1) => slide(-2.7 * lift, 0.),
-            (RightPanel, 1) => slide(2.7 * lift, 0.),
-            (Expand, _) => grow(0.17 * lift),
-            (Restore, _) => grow(-0.17 * lift),
-            (More, i) => slide(0., -3. * wave(i)),
-            (Chat, i @ 1..=3) => slide(0., -2. * wave(i - 1)),
-            (Tasks, i @ 1..=2) => slide(1.8 * wave(i - 1), 0.),
-            (Server, i @ 1..=2) => slide(5. * wave(i - 1), 0.),
-            (Diff, 1) => slide(1.5 * wave(0), 0.),
-            (Diff, 2) => slide(-1.5 * wave(1), 0.),
-            (Disk, 1) => slide(4. * lift, 0.),
-            (Network, i @ 1..=3) => dim(0.70 * wave(i - 1)),
-            (Pulse, _) => grow(0.12 * pulse(2. * t) + 0.08 * pulse(2. * t - 1.)),
-            (File, 1) => slide(0., -1.5 * lift),
-            (Folder, 1) => Pose {
-                y: 1.3 * lift,
-                ..grow(-0.09 * lift)
-            },
-            (Download, 1) => slide(0., 2.7 * lift),
-            (Upload, 1) => slide(0., -2. * lift),
-            (Refresh, _) => turn(360. * ease),
-            (Globe, 1) => grow(-0.21 * lift),
-            (Journal, 1) => slide(1.6 * lift, 0.),
-            (Output, 1) => slide(1.5 * lift, 0.),
-            (Terminal, 0) => slide(2. * pulse(t * 1.6), 0.),
-            (Terminal, 1) => dim(0.94 * (TAU * t).sin().powi(2)),
-            (Display, 0) => slide(0., -1.5 * lift),
-            (Workflow, 1) => slide(1.6 * lift, 0.),
+            (Home, 0) => slide(0., -1.1 * lift),
+            (Memory, 1) => dim(0.55 * lift),
+            (Settings, 0) => turn(45. * ease),
+            (Settings, 1) => grow(0.1 * lift),
+            (Shield, 1) => grow(0.14 * lift),
+            (Plug, 0) => slide(0., 1.4 * lift),
+            (Bell, 0) => turn(12. * (TAU * 1.5 * t).sin() * (1. - t)),
+            (Bell, 1) => slide(-1.2 * sway, 0.),
+            (Sun, 0) => grow(0.08 * lift),
+            (Sun, 1) => turn(45. * ease),
+            (Moon, _) => turn(-14. * lift),
+            (Languages, 0) => slide(0., -0.9 * sway),
+            (Languages, 1) => slide(0., 0.9 * sway),
+            (History, 0) => turn(-360. * ease),
+            (Search, _) => grow(0.08 * lift),
+            (LeftPanel, 1) => slide(-1.8 * lift, 0.),
+            (RightPanel, 1) => slide(1.8 * lift, 0.),
+            (Expand, _) => grow(0.1 * lift),
+            (Restore, _) => grow(-0.1 * lift),
+            (More, i) => slide(0., -1.8 * wave(i)),
+            (Chat, _) => slide(0., -1.1 * lift),
+            (Tasks, 1) => slide(1.2 * lift, 0.),
+            (Server, i @ 1..=2) => dim(0.65 * wave(i - 1)),
+            (Diff, 1) => grow(0.08 * lift),
+            (Disk, 1) => dim(0.6 * lift),
+            (Network, 1) => grow(0.08 * lift),
+            (Pulse, _) => grow(0.1 * lift),
+            (File, 1) => slide(0., -1. * lift),
+            (Folder | FolderOpen, _) => slide(0., -1.1 * lift),
+            (Download, 1) => slide(0., 1.8 * lift),
+            (Upload, 1) => slide(0., -1.8 * lift),
+            (Refresh, _) => turn(180. * ease),
+            (Globe, 1) => grow(-0.12 * lift),
+            (Journal, 1) => slide(1.1 * lift, 0.),
+            (Output, 1) => slide(1.1 * lift, 0.),
+            (Terminal, 0) => slide(1.3 * lift, 0.),
+            (Terminal, 1) => dim(0.65 * lift),
+            (Display, 0) => slide(0., -1. * lift),
+            (Workflow, 1) => slide(1.2 * lift, 0.),
             (ContextRing, _) => turn(30. * ease),
-            (Pencil, _) | (Compose, 1) => slide(-2.4 * lift, 2.4 * lift),
-            (Copy, 1) => slide(1.8 * lift, 1.8 * lift),
-            (Paperclip, _) => turn(-17. * lift),
+            (Pencil, _) | (Compose, 1) => slide(-1.4 * lift, 1.4 * lift),
+            (Copy, 1) => slide(1.2 * lift, 1.2 * lift),
+            (Paperclip, _) => turn(-10. * lift),
             (Plus, _) => turn(90. * ease),
             (Close, _) => turn(-90. * ease),
-            (Send, _) => slide(1.8 * lift, -1.8 * lift),
-            (Model, _) => Pose {
-                y: -lift,
-                ..turn(11. * sway)
-            },
-            (Trash, 1) => Pose {
-                y: -1.2 * lift,
-                ..turn(-8. * lift)
-            },
-            (Star | Pin | Sparkles, _) => Pose {
-                rotation: 0.22 * sway,
-                ..grow(0.11 * lift)
-            },
-            (Cut | Paste | SelectAll, 1) => grow(0.12 * lift),
-            (Unpin, _) => slide(0., -1.5 * lift),
-            (Check, _) => grow(0.15 * lift),
-            (Undo, _) => slide(-2. * lift, 0.),
-            (Redo, _) => slide(2. * lift, 0.),
-            (Back, _) => slide(-2. * lift, 0.),
-            (Forward, _) => slide(2. * lift, 0.),
-            (Lock | FolderOpen | Git | Info, 1) => slide(0., -1.5 * lift),
-            (Clock, 1) => turn(22. * lift),
-            (Tune, 1) => slide(2. * lift, 0.),
-            (Next, _) => slide(2. * lift, 0.),
-            (Quote, _) => slide(-1.5 * lift, 0.),
-            (SortAscending, 0) | (Up | ArrowUp, _) => slide(0., -2. * lift),
-            (SortDescending, 0) => slide(0., 2. * lift),
-            (Down | ArrowDown, _) => slide(0., 2. * lift),
+            (Send, _) => slide(1.4 * lift, -1.4 * lift),
+            (Model | Container, _) => slide(0., -1.1 * lift),
+            (Trash, 1) => slide(0., -1.2 * lift),
+            (Star | Pin | Sparkles, _) => grow(0.1 * lift),
+            (Cut, 1) => grow(0.08 * lift),
+            (Paste, 1) => slide(1.4 * lift, 0.),
+            (SelectAll, _) => grow(0.08 * lift),
+            (Unpin, _) => slide(0., -1.1 * lift),
+            (Check, _) => grow(0.12 * lift),
+            (Undo | Back, _) => slide(-1.4 * lift, 0.),
+            (Redo | Forward | Next, _) => slide(1.4 * lift, 0.),
+            (Lock | Info | Database, 1) => slide(0., -1.1 * lift),
+            (Git | Cpu, 1) => grow(0.12 * lift),
+            (Cluster, i) => slide(0., -1.2 * wave(i)),
+            (Clock, 1) => turn(18. * lift),
+            (Tune, 1) => slide(1.4 * lift, 0.),
+            (Quote, _) => slide(-1.1 * lift, 0.),
+            (SortAscending, 0) | (Up | ArrowUp, _) => slide(0., -1.5 * lift),
+            (SortDescending, 0) | (Down | ArrowDown, _) => slide(0., 1.5 * lift),
             _ => STILL,
         }
     }
@@ -159,19 +139,25 @@ impl Icon {
 mod tests {
     use super::*;
 
+    fn inner_svg(bytes: &[u8]) -> &str {
+        let text = std::str::from_utf8(bytes).unwrap();
+        let start = text.find('>').unwrap() + 1;
+        text[start..].strip_suffix("</svg>").unwrap()
+    }
+
     #[test]
     fn layers_move_and_return_to_the_same_mask() {
         for &icon in Icon::ALL {
             let art = icon.art();
+            let full = inner_svg(art.full);
             let mut moved = false;
             for (layer, bytes) in art.layers.iter().enumerate() {
-                let path = std::str::from_utf8(bytes)
-                    .unwrap()
-                    .split("<path")
-                    .nth(1)
-                    .unwrap()
-                    .trim_end_matches("</svg>");
-                assert!(std::str::from_utf8(art.full).unwrap().contains(path));
+                let fragment = inner_svg(bytes);
+                assert!(!fragment.is_empty(), "{icon:?} layer {layer} is empty");
+                assert!(
+                    full.contains(fragment),
+                    "{icon:?} layer {layer} not in full"
+                );
                 assert_eq!(icon.pose(layer, 0.), STILL);
                 assert_eq!(icon.pose(layer, 1.), STILL);
                 for step in 1..100 {

@@ -11,12 +11,17 @@ mod overview;
 pub(crate) mod pending;
 mod plan;
 mod presentation;
+pub(crate) mod progress;
 mod reply;
 mod report;
 mod results;
 mod ruler;
 mod service_delta;
 mod service_preview;
+mod service_surface;
+mod snapshot;
+mod stream;
+use service_surface::ServiceSurface;
 mod suggestions;
 mod welcome;
 pub(crate) use service_preview::ServicePreview;
@@ -24,8 +29,11 @@ mod services;
 pub(crate) mod steering;
 mod timeline;
 mod turn;
+pub(crate) mod virtual_rows;
 pub(crate) use dock::bouncing_dots;
-use std::rc::Rc;
+use std::collections::BTreeSet;
+use std::sync::atomic::AtomicU64;
+use std::sync::Arc;
 pub(crate) use timeline::activity;
 
 use chrono::{Local, TimeZone};
@@ -55,13 +63,26 @@ pub(crate) struct RenderMessage {
     /// `user` or `assistant`.
     pub role: String,
     /// Plain text content (used for copy and change detection).
-    pub content: Rc<str>,
+    pub content: Arc<str>,
     /// Pre-parsed Markdown blocks for assistant replies.
-    parts: Rc<Vec<timeline::Part>>,
-    paths: Rc<PathLinks>,
-    plan: Option<Rc<rust_ops_agent::plan::Plan>>,
-    plan_snapshot: Option<Rc<str>>,
-    question: Option<Rc<rust_ops_agent::question::Question>>,
+    parts: Arc<Vec<timeline::Part>>,
+    /// Precompiled Markdown blocks parallel to `parts` (zero per-frame parsing).
+    prepared: Arc<Vec<Option<rust_ops_ui::markdown_gpui::PreparedMarkdown>>>,
+    paths: Arc<PathLinks>,
+    /// Precomputed last valid typed result indices per turn.
+    result_index: results::ResultIndex,
+    /// Precomputed presentation decision from the preceding user request.
+    presentation: presentation::Presentation,
+    /// Precomputed lowercase service kinds for `service_totals` table folding.
+    service_kinds: Arc<BTreeSet<String>>,
+    /// Previous user request content used to compute `presentation`.
+    prev_request: Arc<str>,
+    /// Lock-free cache for user bubble >5 wrapped lines check: `(wrap_key | bit)`.
+    user_long_cache: Arc<AtomicU64>,
+    plan: Option<Arc<rust_ops_agent::plan::Plan>>,
+    plan_snapshot: Option<Arc<str>>,
+    question: Option<Arc<rust_ops_agent::question::Question>>,
+    finish: progress::Finish,
     /// Model label.
     pub model: String,
     /// Creation timestamp in milliseconds.
@@ -73,33 +94,51 @@ pub(crate) struct RenderMessage {
     /// Failure summary for an inline error card.
     pub error: Option<String>,
     /// Visible agent tool steps.
-    pub steps: Rc<Vec<AgentToolStep>>,
+    pub steps: Arc<Vec<AgentToolStep>>,
     pub(crate) previews: crate::attachments::sent::Snapshot,
-    service_cards:
-        Rc<std::collections::HashMap<rust_ops_common::ids::ToolCallId, crate::resources::Snapshot>>,
+    service_cards: Arc<
+        std::collections::HashMap<rust_ops_common::ids::ToolCallId, crate::resources::Snapshot>,
+    >,
     history_layout: std::sync::Arc<crate::legacy::cards::Layout>,
 }
 
 impl RenderMessage {
-    fn is_user(&self) -> bool {
+    pub(super) fn is_user(&self) -> bool {
         matches!(self.role.as_str(), "user" | "work_request")
+    }
+
+    pub(super) fn prepared_text(
+        &self,
+        part_ix: usize,
+    ) -> Option<&rust_ops_ui::markdown_gpui::PreparedMarkdown> {
+        self.prepared.get(part_ix).and_then(|slot| slot.as_ref())
     }
 }
 
 // Keep identity checks in the model history and recovery receipts only.
 // Service and Docker inventories use service_snapshot and remain visible.
-fn visible_steps(message: &ChatMessageView) -> impl Iterator<Item = &AgentToolStep> {
-    message.steps.iter().filter(|s| {
-        !matches!(
-            s.tool.as_str(),
-            "server_info" | rust_ops_agent::plan::NAME | rust_ops_agent::question::NAME
-        )
-    })
+fn visible_step(s: &AgentToolStep) -> bool {
+    !matches!(
+        s.tool.as_str(),
+        "server_info" | rust_ops_agent::plan::NAME | rust_ops_agent::question::NAME
+    )
 }
 
-fn build_render_message(message: &ChatMessageView) -> RenderMessage {
-    let plan = plan::read(&message.steps).map(Rc::new);
-    let question = rust_ops_agent::question::Question::from_steps(&message.steps).map(Rc::new);
+fn visible_steps(message: &ChatMessageView) -> impl Iterator<Item = &AgentToolStep> {
+    message.steps.iter().filter(|s| visible_step(s))
+}
+
+#[cfg(test)]
+pub(crate) fn build_render_message(message: &ChatMessageView) -> RenderMessage {
+    build_render_message_with_request(message, "")
+}
+
+pub(crate) fn build_render_message_with_request(
+    message: &ChatMessageView,
+    prev_request: &str,
+) -> RenderMessage {
+    let plan = plan::read(&message.steps).map(Arc::new);
+    let question = rust_ops_agent::question::Question::from_steps(&message.steps).map(Arc::new);
     let mut steps = visible_steps(message).cloned().collect::<Vec<_>>();
     let parts = if matches!(message.role.as_str(), "assistant" | "work_response") {
         let text = question
@@ -116,37 +155,69 @@ fn build_render_message(message: &ChatMessageView) -> RenderMessage {
         Vec::new()
     };
     steps.retain(|s| !steering::is_receipt(s));
+    let paths = stream::paths(&parts);
+    let prepared = Arc::new(stream::compile_parts(&parts, &paths));
+    let service_cards: std::collections::HashMap<_, _> =
+        steps.iter().filter_map(services::from_step).collect();
+    let result_index = results::ResultIndex::compute(&steps, !service_cards.is_empty());
+    let presentation = presentation::Presentation::compute(
+        prev_request,
+        message.id,
+        &steps,
+        &service_cards,
+        &message.history_layout.cards,
+    );
+    let service_kinds = if service_cards.is_empty() {
+        Arc::new(BTreeSet::new())
+    } else {
+        Arc::new(
+            service_cards
+                .values()
+                .flat_map(|s| s.items.iter().map(|item| item.kind.to_lowercase()))
+                .collect(),
+        )
+    };
     RenderMessage {
         id: message.id,
         history_layout: message.history_layout.clone(),
         role: message.role.clone(),
-        content: Rc::from(message.content.as_str()),
+        content: Arc::from(message.content.as_str()),
+        finish: progress::Finish::assess(&message.steps, plan.as_deref(), question.is_some()),
         plan,
         question,
-        plan_snapshot: plan::snapshot(&message.steps).map(Rc::from),
-        paths: Rc::new(PathLinks::new(
-            parts
-                .iter()
-                .filter_map(|part| match part {
-                    timeline::Part::Text(blocks) => Some(blocks),
-                    _ => None,
-                })
-                .flatten(),
-        )),
-        parts: Rc::new(parts),
+        plan_snapshot: plan::snapshot(&message.steps).map(Arc::from),
+        paths,
+        prepared,
+        result_index,
+        presentation,
+        service_kinds,
+        prev_request: Arc::from(prev_request),
+        user_long_cache: Arc::new(AtomicU64::new(0)),
+        parts: Arc::new(parts),
         model: message.model.clone(),
         created_at: message.created_at,
         streaming: message.streaming,
         cancelled: message.cancelled,
         error: message.error.clone(),
-        service_cards: Rc::new(steps.iter().filter_map(services::from_step).collect()),
+        service_cards: Arc::new(service_cards),
         previews: message.previews.clone(),
-        steps: Rc::new(steps),
+        steps: Arc::new(steps),
     }
 }
 
-fn differs(cached: &RenderMessage, message: &ChatMessageView) -> bool {
-    cached.content.as_ref() != message.content
+fn prev_user_request(messages: &[ChatMessageView], index: usize) -> &str {
+    index
+        .checked_sub(1)
+        .and_then(|i| messages.get(i))
+        .filter(|msg| matches!(msg.role.as_str(), "user" | "work_request"))
+        .map_or("", |msg| msg.content.as_str())
+}
+
+fn differs(cached: &RenderMessage, message: &ChatMessageView, prev_request: &str) -> bool {
+    cached.id != message.id
+        || cached.role != message.role
+        || cached.content.as_ref() != message.content
+        || cached.prev_request.as_ref() != prev_request
         || cached.history_layout != message.history_layout
         || cached.previews != message.previews
         || cached.streaming != message.streaming
@@ -156,6 +227,13 @@ fn differs(cached: &RenderMessage, message: &ChatMessageView) -> bool {
         || cached.question.as_deref()
             != rust_ops_agent::question::Question::from_steps(&message.steps).as_ref()
         || cached.plan_snapshot.as_deref() != plan::snapshot(&message.steps)
+        // Background identity probes need no redraw during streaming. At rest,
+        // a corrected receipt may change the outcome without adding a visible row.
+        || (!message.streaming
+            && message.steps.iter().any(|s| !visible_step(s))
+            && cached.finish != progress::Finish::assess(
+                &message.steps, cached.plan.as_deref(), cached.question.is_some()
+            ))
         || !cached
             .steps
             .iter()
@@ -175,156 +253,44 @@ fn differs(cached: &RenderMessage, message: &ChatMessageView) -> bool {
 }
 
 impl DesktopApp {
-    // A disclosure can grow by several screens. Preserve the reader's top
-    // anchor so the newly revealed rows appear directly below the click.
-    fn resize_disclosure(&mut self, i: usize, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        self.chat_list.pause_following_tail();
-        self.chat_list.remeasure_items(i..i + 1);
-        cx.on_next_frame(window, |app, window, cx| {
-            // The first layout after remeasurement can still have unknown row
-            // heights. Re-read the final scroll range once, even without a wheel event.
-            cx.on_next_frame(window, |a, _, cx| {
-                a.following = a.chat_list.is_following_tail();
-                cx.notify();
-            });
-            // Short disclosures and collapsing back to the end can re-engage
-            // tail mode during layout without generating a wheel event.
-            app.following = app.chat_list.is_following_tail();
-            cx.notify();
-        });
-    }
-
-    /// Fully rebuilds the render snapshot after switching sessions or deleting.
-    pub(crate) fn reset_chat_snapshot(&mut self) {
-        self.snapshot_session = self.chat.current_session;
-        let mut guard = self.render_messages.borrow_mut();
-        guard.clear();
-        for message in &self.chat.messages {
-            guard.push(build_render_message(message));
-        }
-        let count = guard.len();
-        drop(guard);
-        self.chat_list.reset(count);
-        self.chat_list.set_follow_mode(gpui::FollowMode::Tail);
-        self.following = true;
-    }
-
-    /// Reconciles the snapshot after a completed/failed reply without yanking
-    /// the viewport when the user intentionally scrolled up.
-    pub(crate) fn sync_chat_after_completion(&mut self) {
-        if self.snapshot_session != self.chat.current_session {
-            self.reset_chat_snapshot();
-            return;
-        }
-        let message_count = self.chat.messages.len();
-        let snapshot_count = self.render_messages.borrow().len();
-        if message_count != snapshot_count {
-            self.reset_chat_snapshot();
-            return;
-        }
-        let mut changed: Option<(usize, usize)> = None;
-        {
-            let mut guard = self.render_messages.borrow_mut();
-            for (index, message) in self.chat.messages.iter().enumerate() {
-                if differs(&guard[index], message) {
-                    guard[index] = build_render_message(message);
-                    changed = Some(match changed {
-                        Some((start, end)) => (start.min(index), end.max(index + 1)),
-                        None => (index, index + 1),
-                    });
-                }
-            }
-        }
-        if let Some((start, end)) = changed {
-            self.chat_list.remeasure_items(start..end);
-        }
-    }
-
-    /// Updates one streaming message entry in place.
-    pub(crate) fn sync_message_snapshot(&mut self, message_id: MessageId) {
-        if self.snapshot_session != self.chat.current_session {
-            self.reset_chat_snapshot();
-            return;
-        }
-        let Some(index) = self
-            .chat
-            .messages
-            .iter()
-            .rposition(|message| message.id == message_id)
-        else {
-            return;
-        };
-        let mut guard = self.render_messages.borrow_mut();
-        if index >= guard.len() {
-            drop(guard);
-            self.sync_chat_after_completion();
-            return;
-        }
-        let message = &self.chat.messages[index];
-        if !differs(&guard[index], message) {
-            return;
-        }
-        guard[index] = build_render_message(message);
-        drop(guard);
-        self.chat_list.remeasure_items(index..index + 1);
-    }
-
-    /// Appends newly created messages (user turn + assistant placeholder).
-    pub(crate) fn sync_chat_appended(&mut self) {
-        if self.snapshot_session != self.chat.current_session {
-            self.reset_chat_snapshot();
-            return;
-        }
-        let old_len = self.render_messages.borrow().len();
-        let new_len = self.chat.messages.len();
-        if new_len < old_len {
-            self.reset_chat_snapshot();
-            return;
-        }
-        if new_len == old_len {
-            self.sync_chat_after_completion();
-            return;
-        }
-        {
-            let mut guard = self.render_messages.borrow_mut();
-            for message in &self.chat.messages[old_len..] {
-                guard.push(build_render_message(message));
-            }
-        }
-        let added = new_len - old_len;
-        self.chat_list.splice(old_len..old_len, added);
-        if old_len > 0 {
-            self.chat_list.remeasure_items(old_len - 1..old_len);
-        }
-        if self.chat_list.is_following_tail() {
-            self.chat_list.scroll_to_end();
-        }
-    }
-
     pub(crate) fn render_center(
         &self,
         width: f32,
         height: f32,
-        window: &gpui::Window,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.palette();
         let lang = self.lang();
         let has_messages = !self.chat.messages.is_empty();
         let loading = self.workspace.loading.is_some() && !has_messages;
-        let header = div()
-            .h(px(42.))
-            .flex_none()
-            .flex()
-            .items_center()
+        let failed = self.chat.load_error.is_some() && self.workspace.loading.is_none();
+        let id = self.chat.current_session;
+        let retry = |cx: &mut Context<Self>| {
+            button(&p, ButtonKind::Secondary)
+                .id("retry-history")
+                .child(lang.pick("重新加载记录", "Reload history"))
+                .on_click(cx.listener(move |a, _: &ClickEvent, window, cx| {
+                    if let Some(id) = id.filter(|id| a.chat.current_session == Some(*id)) {
+                        a.select_session(id, window, cx);
+                    }
+                }))
+        };
+        let header = crate::gpui_views::surfaces::toolbar(&p)
             .justify_end()
-            .pl(px(12.))
+            .pl(px(if width < 520. { 12. } else { 18. }))
             .pr(px(10.))
             .gap(px(4.))
+            .when(!has_messages && !loading, |bar| bar.border_color(p.content))
             .when(has_messages || loading, |bar| {
-                bar.border_b_1()
-                    .border_color(p.hairline)
-                    .child(bound_server_pill(self, &p, &lang, cx))
+                bar.child(crate::gpui_views::surfaces::conversation_heading(
+                    &p,
+                    crate::display::session_title(lang, &self.chat.current_title),
+                    bound_server_pill(self, &p, &lang, cx),
+                ))
+            })
+            .when(has_messages && failed && id.is_some(), |bar| {
+                bar.child(retry(cx))
             })
             .when(has_messages, |bar| {
                 let label = lang.pick("任务总览", "Task overview");
@@ -348,7 +314,15 @@ impl DesktopApp {
                 )
             })
             .child(self.chat_tools(cx));
-        if loading {
+        if loading || (failed && !has_messages) {
+            let hint = if failed {
+                lang.pick(
+                    "无法读取对话记录，草稿已保留",
+                    "Unable to load history. Draft preserved.",
+                )
+            } else {
+                lang.pick("正在加载对话…", "Loading conversation…")
+            };
             return div()
                 .flex_1()
                 .min_w(px(0.))
@@ -357,6 +331,17 @@ impl DesktopApp {
                 .flex_col()
                 .justify_between()
                 .child(header)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(8.))
+                        .text_size(p.text(13.))
+                        .text_color(p.fg_muted)
+                        .child(hint)
+                        .when(failed && id.is_some(), |d| d.child(retry(cx))),
+                )
                 .child(self.render_composer(&p, &lang, false, width, window, cx))
                 .into_any_element();
         }
@@ -366,13 +351,20 @@ impl DesktopApp {
         } else {
             let owner = cx.weak_entity();
             let messages = self.render_messages.clone();
-            let list_view = list(self.chat_list.clone(), move |index, window, cx| {
-                let item = messages.borrow().get(index).cloned();
-                match item {
-                    Some(message) if message.role == "work_plan" => {
+            let rows = self.chat_rows.clone();
+            let list_view = list(self.chat_list.clone(), move |row_ix, window, cx| {
+                let row = rows.borrow().get(row_ix).cloned();
+                let Some(row) = row else {
+                    return div().into_any_element();
+                };
+                let item = messages.borrow().get(row.msg_ix).cloned();
+                match (item, row.kind) {
+                    (Some(message), virtual_rows::ChatRowKind::Whole)
+                        if message.role == "work_plan" =>
+                    {
                         crate::operations::schedule::render(&p, &message, owner.clone(), cx)
                     }
-                    Some(message) => {
+                    (Some(message), virtual_rows::ChatRowKind::Whole) => {
                         if let Some(a) = owner.upgrade() {
                             let approval = if message.streaming
                                 && a.read(cx)
@@ -388,7 +380,7 @@ impl DesktopApp {
                                 &p,
                                 lang,
                                 &message,
-                                index,
+                                row.msg_ix,
                                 a.read(cx),
                                 owner.clone(),
                                 (window, cx.reduce_motion(), approval),
@@ -397,7 +389,36 @@ impl DesktopApp {
                             div().into_any_element()
                         }
                     }
-                    None => div().into_any_element(),
+                    (Some(message), kind) => {
+                        if let Some(a) = owner.upgrade() {
+                            let approval =
+                                if matches!(kind, virtual_rows::ChatRowKind::AssistantTail { .. })
+                                    && message.streaming
+                                    && a.read(cx)
+                                        .chat
+                                        .current_active()
+                                        .is_some_and(|r| r.message_id == message.id)
+                                {
+                                    a.update(cx, |a, cx| a.approval_card(cx))
+                                } else {
+                                    None
+                                };
+                            virtual_rows::render_split_row(
+                                &p,
+                                lang,
+                                &message,
+                                row.msg_ix,
+                                &kind,
+                                a.read(cx),
+                                owner.clone(),
+                                cx.reduce_motion(),
+                                approval,
+                            )
+                        } else {
+                            div().into_any_element()
+                        }
+                    }
+                    (None, _) => div().into_any_element(),
                 }
             })
             .size_full();
@@ -413,17 +434,40 @@ impl DesktopApp {
             let clipped_bottom =
                 !at_end || (max_scroll > 2. && !self.chat_list.is_following_tail());
             let mut container = div()
+                .id("chat-scroll-wrap")
                 .relative()
                 .flex_1()
                 .min_h(px(0.))
                 .w_full()
                 .overflow_hidden()
+                .on_hover(cx.listener(|a, over: &bool, _, cx| {
+                    if a.workspace.chat_hovered != *over {
+                        a.workspace.chat_hovered = *over;
+                        cx.notify();
+                    }
+                }))
                 .child(list_view)
                 .when(clipped_top, |d| d.child(chat_edge(&p, true)))
                 .when(clipped_bottom, |d| d.child(chat_edge(&p, false)))
+                .child(crate::gpui_views::surfaces::hover_scrollbar(
+                    "chat-list-scrollbar",
+                    &self.chat_list,
+                    self.workspace.chat_hovered,
+                    &p,
+                    self.motion_enabled(cx),
+                ))
                 .when_some(self.turn_ruler(height, cx), |d, r| d.child(r));
-            if clipped_bottom {
-                container = container.child(self.jump_to_latest(&p, lang, cx));
+            let jump_presence = rust_ops_ui::motion::sample_presence(
+                "chat-jump-to-latest",
+                clipped_bottom,
+                rust_ops_ui::motion::FAST,
+                self.motion_enabled(cx),
+                window,
+                cx,
+            );
+            if jump_presence.should_render() {
+                container =
+                    container.child(self.jump_to_latest(&p, lang, jump_presence.progress, cx));
             }
             container.into_any_element()
         };
@@ -486,18 +530,17 @@ pub(crate) fn bound_server_pill(
     let (state, color) = crate::gpui_server_view::connection_status(connection, *lang, p);
     let target_chip = div()
         .id("bound-server")
-        .min_w(px(0.))
+        .flex_none()
+        .max_w_full()
         .flex()
         .items_center()
         .gap(px(6.))
         .h(px(26.))
-        .px(px(8.))
-        .rounded(px(7.))
-        .bg(p.surface2)
-        .border_1()
-        .border_color(p.hairline)
+        .px(px(7.))
+        .rounded(px(6.))
+        .text_color(p.fg_muted)
         .cursor_pointer()
-        .hover(move |s| s.bg(p.hover).border_color(p.line))
+        .hover(move |s| s.bg(p.hover))
         .text_size(p.text(12.5))
         .when_some(database.as_ref(), |row, db| {
             row.tooltip(crate::gpui_chrome::hint(p, &db.chat_label().1))
@@ -512,11 +555,26 @@ pub(crate) fn bound_server_pill(
                 )
         })
         .when_some(server, |row, s| {
+            let connecting = matches!(
+                connection,
+                Some(rust_ops_common::events::ServerConnectionState::Connecting)
+            );
             row.tooltip(crate::gpui_chrome::hint(
                 p,
                 &format!("{}@{}:{} · {state}", s.username, s.host, s.port),
             ))
-            .child(crate::gpui_server_view::connection_icon(connection).tinted(14., color))
+            .child(if connecting {
+                rust_ops_ui::motion::pulse_dot(
+                    format!("bound-conn-{}", s.id),
+                    6.,
+                    color,
+                    app.motion_enabled(cx),
+                )
+            } else {
+                crate::gpui_server_view::connection_icon(connection)
+                    .tinted(14., color)
+                    .into_any_element()
+            })
             .child(
                 div()
                     .max_w(px(160.))
@@ -527,7 +585,7 @@ pub(crate) fn bound_server_pill(
             )
         })
         .when(app.cluster().is_some(), |row| {
-            row.child(Icon::Network.tinted(
+            row.child(Icon::Cluster.tinted(
                 14.,
                 if app.cluster_ready() {
                     p.fg_muted
@@ -543,13 +601,15 @@ pub(crate) fn bound_server_pill(
                     .truncate()
                     .child(app.cluster_title()),
             )
-            .child(Icon::Down.tinted(11., p.fg_muted))
+            .child(Icon::Down.tinted(12., p.fg_muted))
         })
         .when(
             server.is_none() && database.is_none() && app.cluster().is_none(),
             |row| {
-                row.child(Icon::Chat.tinted(13.5, p.fg_muted)).child(
+                row.child(Icon::Chat.tinted(14., p.fg_muted)).child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .text_color(p.fg_muted)
                         .child(lang.pick("普通对话", "Chat")),
                 )
@@ -567,27 +627,7 @@ pub(crate) fn bound_server_pill(
                 this.open_picker(Picker::Servers, window, cx);
             }
         }));
-    div()
-        .flex_1()
-        .min_w(px(0.))
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .child(target_chip)
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(p.text(13.5))
-                .text_color(p.fg)
-                .child(crate::display::session_title(
-                    *lang,
-                    &app.chat.current_title,
-                )),
-        )
-        .into_any_element()
+    target_chip.into_any_element()
 }
 
 fn render_message_item(
@@ -620,70 +660,18 @@ fn render_message_item(
         user
     } else {
         let mut body = div().w_full().min_w(px(0.)).flex().flex_col().gap(px(10.));
-        if let Some(note) = app.thinking_note(message.id) {
-            let id = message.id;
-            let parent = owner.clone();
-            let expanded = app.workspace.work.expanded.contains(&id);
-            body = body.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .child(
-                        div()
-                            .id(format!("thinking-{id}"))
-                            .flex()
-                            .items_center()
-                            .gap(px(5.))
-                            .self_start()
-                            .px(px(4.))
-                            .py(px(2.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(p.hover).text_color(p.fg))
-                            .text_size(p.text(12.5))
-                            .text_color(p.fg_muted)
-                            .child(
-                                if expanded { Icon::Down } else { Icon::Next }
-                                    .tinted(12., p.fg_subtle),
-                            )
-                            .child(lang.pick("思考过程", "Thought process"))
-                            .on_click(move |_, _, cx| {
-                                let _ = parent.update(cx, |a, cx| {
-                                    let set = &mut a.workspace.work.expanded;
-                                    if !set.remove(&id) {
-                                        set.insert(id);
-                                    }
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                    .when(expanded, |d| {
-                        d.child(
-                            div()
-                                .border_l_2()
-                                .border_color(p.hairline)
-                                .pl(px(12.))
-                                .py(px(2.))
-                                .text_size(p.text(12.5))
-                                .line_height(gpui::relative(1.6))
-                                .text_color(p.fg_muted)
-                                .child(note),
-                        )
-                    }),
-            );
+        if app.has_thinking_note(message.id) {
+            body = body.child(virtual_rows::render_thinking_disclosure(
+                p,
+                lang,
+                message.id,
+                app,
+                owner.clone(),
+            ));
         }
         let reviewing_plan = message.streaming && approval.is_some() && app.pending_plan_review();
         if let Some(plan) = message.plan.as_ref().filter(|_| !reviewing_plan) {
-            body = body.child(plan::panel(
-                app,
-                owner.clone(),
-                message.id,
-                plan,
-                message.streaming,
-                reduce,
-            ));
+            body = body.child(plan::panel(app, owner.clone(), message, plan, reduce));
         }
         body = body.child(view.render().when_some(approval, |d, c| d.child(c)));
         if message.role == "work_databases" {
@@ -761,13 +749,13 @@ fn render_message_item(
                 .w_full()
                 .max_w(px(app.workspace.reading.outer()))
                 .px(px(app.workspace.reading.inset))
-                .pt(px(if message.error.is_some() { 6. } else { 12. }))
+                .pt(px(if message.error.is_some() { 6. } else { 9. }))
                 .pb(px(if message.error.is_some() {
                     6.
                 } else if message.role == "user" {
-                    10.
+                    3.
                 } else {
-                    20.
+                    12.
                 }))
                 .min_w(px(0.))
                 .overflow_hidden()

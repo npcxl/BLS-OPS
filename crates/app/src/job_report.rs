@@ -216,7 +216,7 @@ impl DesktopApp {
                         .rounded(px(8.))
                         .p(px(12.))
                         .text_color(p.danger)
-                        .child(Icon::Info.symbol(17., p.danger))
+                        .child(Icon::Info.symbol(16., p.danger))
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
                             "{} {}",
                             r.failed.len(),

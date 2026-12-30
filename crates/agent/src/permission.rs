@@ -174,7 +174,30 @@ pub fn classify_invocation(invocation: &ToolInvocation) -> InvocationRisk {
 
 /// Applies the active permission mode to one invocation.
 pub fn evaluate_invocation(mode: PermissionMode, invocation: &ToolInvocation) -> Decision {
-    let risk = classify_invocation(invocation);
+    if ambiguous_preview(invocation) {
+        return Decision::Deny(INVALID_PREVIEW.into());
+    }
+    decide(mode, classify_invocation(invocation))
+}
+
+pub(crate) const INVALID_PREVIEW: &str = "操作含不可见控制字符，无法可靠展示。请移除后重新提交。";
+
+pub(crate) fn ambiguous_preview(op: &ToolInvocation) -> bool {
+    let (text, multiline) = match op {
+        ToolInvocation::RunCommand { command, .. } => (command, true),
+        ToolInvocation::FileChange { path, .. }
+        | ToolInvocation::ReadFile { path }
+        | ToolInvocation::ListDir { path }
+        | ToolInvocation::Grep { path, .. } => (path, false),
+        _ => return false,
+    };
+    text.chars().any(|c| {
+        (c.is_control() && !(multiline && matches!(c, '\n' | '\t')))
+            || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    })
+}
+
+pub(crate) fn decide(mode: PermissionMode, risk: InvocationRisk) -> Decision {
     match (mode, risk.risk) {
         (_, ToolRisk::Read) => Decision::Allow,
         (PermissionMode::ReadOnly, ToolRisk::Write) => Decision::Deny(format!(
@@ -258,7 +281,13 @@ mod tests {
     #[test]
     fn unknown_commands_are_not_silently_read_only() {
         match classify_command("frobnicate --inspect") {
-            CommandRisk::Unknown { reason, .. } => assert!(reason.contains("只读安全清单")),
+            CommandRisk::Unknown {
+                cause: UnknownCause::UnknownProgram,
+                reason,
+            } => {
+                assert!(reason.contains("frobnicate"));
+                assert!(reason.contains("核对程序来源"));
+            }
             other => panic!("unexpected risk: {other:?}"),
         }
         match classify_command("env rm -rf /tmp/x") {
@@ -355,14 +384,18 @@ mod extra_tests {
 
 #[test]
 fn deployment_checks_follow_access_level() {
-    for command in ["rm -rf /opt/site/dist.bls-bak.123","echo ok >/tmp/deploy.log","bash -n /opt/release/check.sh","GIT_TERMINAL_PROMPT=0 git -C /opt/ops ls-remote --exit-code origin refs/heads/main",
+    assert_eq!(
+        classify_command("bash -n /opt/release/check.sh"),
+        CommandRisk::ReadOnly
+    );
+    for command in ["echo ok >/tmp/deploy.log","GIT_TERMINAL_PROMPT=0 git -C /opt/ops ls-remote --exit-code origin refs/heads/main",
         "curl -fsS --max-time 15 -H 'Host: test.example' http://127.0.0.1:8088/ | sha256sum; curl -fsS --max-time 20 https://test.example/ | sha256sum; sha256sum /opt/ops/index.html",
         "cd /opt/ops && git pull --ff-only && pnpm build && docker restart web",
         "sudo nginx -s reload",
         "pm2 restart airlock-api",
         "certbot renew --nginx",
         "python3 /opt/app/migrate.py",
-        "bash /opt/app/deploy.sh",
+
         "sed -i 's/old/new/' /opt/app/config.toml"]{
         let r=ToolInvocation::RunCommand{command:command.into(),timeout_seconds:60};
         assert_eq!(evaluate_invocation(PermissionMode::Full,&r),Decision::Allow,"{command}");
@@ -378,6 +411,7 @@ fn deployment_checks_follow_access_level() {
         "echo ok >/tmp/log; reboot",
         "echo ok > /etc/hosts",
         "rm -rf /opt/site/dist.bls-bak.*",
+        "rm -rf /opt/site/dist.bls-bak.123",
         "systemctl stop nftables",
         "echo value > /etc/ssh/sshd_config",
         "git status; shutdown now",

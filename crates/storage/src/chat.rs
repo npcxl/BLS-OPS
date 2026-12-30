@@ -417,6 +417,34 @@ impl Store {
         Ok(())
     }
 
+    /// Resolve one lost terminal event. Bind both halves of the receipt to its
+    /// original session and avoid loading the entire conversation during resync.
+    pub fn reply_receipt(
+        &self,
+        session: SessionId,
+        id: MessageId,
+    ) -> Result<Option<(ChatMessageRecord, Vec<AgentToolStep>)>> {
+        let conn = self.open()?;
+        let row = conn.query_row(
+            "SELECT m.role, m.content, m.model, m.created_at, t.steps_json
+             FROM chat_messages m LEFT JOIN chat_message_steps t
+             ON t.session_id=m.session_id AND t.message_id=m.id
+             WHERE m.session_id=?1 AND m.id=?2 AND m.role IN ('assistant','work_failed','work_stopped')",
+            params![session.to_string(), id.to_string()],
+            |r| Ok((ChatMessageRecord {id,session_id:session,role:r.get(0)?,content:r.get(1)?,
+                model:r.get(2)?,created_at:r.get(3)?}, r.get::<_, Option<String>>(4)?)),
+        ).optional()?;
+        row.map(|(record, raw)| {
+            let steps = raw
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?
+                .unwrap_or_default();
+            Ok((record, steps))
+        })
+        .transpose()
+    }
+
     /// Loads persisted agent tool steps for all messages of a session.
     pub fn list_message_steps(
         &self,

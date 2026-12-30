@@ -36,7 +36,7 @@ pub(crate) fn page_link(
     icon: Icon,
     active: bool,
 ) -> gpui::Stateful<Div> {
-    connection_row(id, p, active).motion_icon(icon, 15., p.nav_icon(active))
+    connection_row(id, p, active).motion_icon(icon, 16., p.nav_icon(active))
 }
 
 fn connection_row(
@@ -51,7 +51,7 @@ fn connection_row(
         .min_h(px(38.))
         .px(px(12.))
         .py(px(9.))
-        .rounded(px(5.))
+        .rounded(px(6.))
         .flex()
         .items_center()
         .gap(px(10.))
@@ -240,7 +240,7 @@ impl DesktopApp {
                     .gap(px(8.))
                     .h(px(34.))
                     .px(px(10.))
-                    .rounded(px(5.))
+                    .rounded(px(6.))
                     .border_1()
                     .border_color(p.line)
                     .bg(p.content)
@@ -291,7 +291,7 @@ impl DesktopApp {
         .child(
             button(&p, ButtonKind::Ghost)
                 .id("task-cancel")
-                .motion_icon(Icon::Close, 15., p.icon())
+                .motion_icon(Icon::Close, 14., p.icon())
                 .child(l.pick("取消", "Cancel"))
                 .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.close_picker(w, cx))),
         );
@@ -301,7 +301,7 @@ impl DesktopApp {
                 .max_w(px(720.))
                 .flex_none()
                 .bg(p.surface1)
-                .rounded(px(8.))
+                .rounded(px(10.))
                 .border_1()
                 .border_color(p.line)
                 .p(px(20.))
@@ -463,7 +463,7 @@ impl DesktopApp {
                     el.child(
                         button(&p, ButtonKind::Secondary)
                             .id("empty-add-server")
-                            .motion_icon(Icon::Plus, 15., p.icon())
+                            .motion_icon(Icon::Plus, 14., p.icon())
                             .child(l.pick("添加服务器", "Add server"))
                             .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
                                 this.open_new_server(w, cx)

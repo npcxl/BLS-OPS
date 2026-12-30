@@ -155,9 +155,17 @@ impl Render for DesktopApp {
         }
 
         self.sync_native(window, cx);
+        let motion = self.motion_enabled(cx);
         let elapsed = self.workspace.started_at.elapsed();
-        let splash = elapsed < std::time::Duration::from_millis(240);
-        if splash {
+        let splash_hold = std::time::Duration::from_millis(if motion { 220 } else { 240 });
+        let splash_fade = std::time::Duration::from_millis(180);
+        if elapsed < splash_hold {
+            window.request_animation_frame();
+            let t = if motion {
+                rust_ops_ui::motion::ease_out_cubic((elapsed.as_secs_f32() / 0.16).clamp(0., 1.))
+            } else {
+                1.0
+            };
             return div()
                 .size_full()
                 .flex()
@@ -176,27 +184,88 @@ impl Render for DesktopApp {
                         .items_center()
                         .justify_center()
                         .pb(px(40.))
-                        .child(rust_ops_ui::icons::app_mark(&palette, 56.)),
+                        .child(
+                            div()
+                                .relative()
+                                .top(px(6. * (1. - t)))
+                                .opacity(0.25 + 0.75 * t)
+                                .child(rust_ops_ui::icons::app_mark(&palette, 56.)),
+                        ),
                 )
                 .into_any_element();
         }
+        let splash_curtain = if motion && elapsed < splash_hold + splash_fade {
+            window.request_animation_frame();
+            let p =
+                ((elapsed - splash_hold).as_secs_f32() / splash_fade.as_secs_f32()).clamp(0., 1.);
+            let alpha = 1.0 - rust_ops_ui::motion::ease_out_cubic(p);
+            Some(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .flex_col()
+                    .bg(palette.app)
+                    .opacity(alpha)
+                    .child(div().w_full().h(px(40.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .pb(px(40.))
+                            .child(rust_ops_ui::icons::app_mark(&palette, 56.)),
+                    ),
+            )
+        } else {
+            None
+        };
         let viewport_width: f32 = window.viewport_size().width.into();
         let new_task = self.workspace.picker == Some(Picker::NewTask);
         let managing = self.workspace.native.page.is_some();
         let expanded =
             !managing && !new_task && self.workspace.expanded && self.config.ui.right_panel_visible;
         let panes = crate::gpui_views::PaneLayout::new(viewport_width, &self.config.ui, expanded);
+        let dragging_split = cx.has_active_drag();
+        let animate_panes = self.motion_enabled(cx) && !dragging_split && !new_task && !expanded;
         let sidebar_width = panes.sidebar;
+        let anim_sidebar = gpui_kit::base::motion::spring(
+            "pane-sidebar-width",
+            sidebar_width,
+            rust_ops_ui::motion::spring_policy(
+                rust_ops_ui::motion::SMOOTH,
+                0.95,
+                0.8,
+                animate_panes,
+            ),
+            window,
+            cx,
+        )
+        .max(0.);
+        let anim_inspector = gpui_kit::base::motion::spring(
+            "pane-inspector-width",
+            panes.inspector,
+            rust_ops_ui::motion::spring_policy(
+                rust_ops_ui::motion::SMOOTH,
+                0.95,
+                0.8,
+                animate_panes && self.aux_tab != crate::gpui_app::AuxTab::Browser,
+            ),
+            window,
+            cx,
+        )
+        .max(0.);
         let center_width = panes.chat;
         let height: f32 = window.viewport_size().height.into();
-        let reading = crate::gpui_workspace::Reading::new(viewport_width);
+        let reading = panes.reading(viewport_width);
         if !expanded
             && (self.workspace.reading != reading || self.workspace.center_width != center_width)
         {
             self.workspace.reading = reading;
             self.workspace.center_width = center_width;
             self.chat_list
-                .remeasure_items(0..self.render_messages.borrow().len());
+                .remeasure_items(0..self.chat_rows.borrow().len());
         }
         let card_width = if self.chat.messages.is_empty() {
             (center_width - 48.).clamp(200., crate::gpui_chat::WELCOME_WIDTH)
@@ -260,9 +329,31 @@ impl Render for DesktopApp {
                 if expanded {
                     return el.child(self.render_right_panel(panes.inspector, cx));
                 }
-                let el = el
-                    .pl(px(panes.inset))
-                    .child(self.render_sidebar(sidebar_width, cx));
+                let sidebar_el = if anim_sidebar > 1. {
+                    let render_w = if sidebar_width > 0. {
+                        sidebar_width
+                    } else {
+                        self.config.ui.sidebar_width.clamp(190., 440.)
+                    };
+                    div()
+                        .w(px(anim_sidebar))
+                        .h_full()
+                        .flex_none()
+                        .overflow_hidden()
+                        .opacity((anim_sidebar / render_w.max(1.)).clamp(0., 1.))
+                        .child(self.render_sidebar(render_w, cx))
+                        .into_any_element()
+                } else {
+                    div().into_any_element()
+                };
+                let inset = if anim_sidebar > 1. {
+                    panes
+                        .inset
+                        .max(crate::gpui_workspace::GUTTER * (anim_sidebar / 190.).min(1.))
+                } else {
+                    0.
+                };
+                let el = el.pl(px(inset)).child(sidebar_el);
                 let surface = div()
                     .relative()
                     .flex_1()
@@ -272,20 +363,41 @@ impl Render for DesktopApp {
                     .flex()
                     .bg(palette.content)
                     .border_t_1()
-                    .when(sidebar_width > 0., |s| s.border_l_1().rounded_tl(px(10.)))
+                    .when(anim_sidebar > 1., |s| s.border_l_1().rounded_tl(px(10.)))
                     .border_color(palette.hairline)
                     .overflow_hidden();
                 if managing {
-                    return el.child(surface.child(self.render_operations(
-                        viewport_width - panes.inset - sidebar_width - 1.,
-                        cx,
-                    )));
+                    return el.child(surface.child(
+                        self.render_operations(viewport_width - inset - anim_sidebar - 1., cx),
+                    ));
                 }
                 let canvas = surface.child(self.render_center(center_width, height, window, cx));
-                if !self.config.ui.right_panel_visible {
+                if !self.config.ui.right_panel_visible && anim_inspector <= 1. {
                     return el.child(canvas);
                 }
-                let panel = self.render_right_panel(panes.inspector, cx);
+                let render_inspector_w = if panes.inspector > 0. {
+                    panes.inspector
+                } else {
+                    self.config.ui.right_panel_width.clamp(300., 680.)
+                };
+                let panel = if self.config.ui.right_panel_visible {
+                    self.render_right_panel(render_inspector_w, cx)
+                } else {
+                    div()
+                        .w(px(render_inspector_w))
+                        .h_full()
+                        .bg(palette.content)
+                        .border_l_1()
+                        .border_color(palette.hairline)
+                        .into_any_element()
+                };
+                let panel_shell = div()
+                    .w(px(anim_inspector))
+                    .h_full()
+                    .flex_none()
+                    .overflow_hidden()
+                    .opacity((anim_inspector / render_inspector_w.max(1.)).clamp(0., 1.))
+                    .child(panel);
                 if panes.overlay {
                     el.child(
                         canvas.child(
@@ -294,15 +406,16 @@ impl Render for DesktopApp {
                                 .right(px(0.))
                                 .top(px(0.))
                                 .h_full()
-                                .w(px(panes.inspector))
+                                .w(px(anim_inspector))
                                 .bg(palette.content)
                                 .occlude()
                                 .shadow_md()
-                                .child(panel),
+                                .overflow_hidden()
+                                .child(panel_shell),
                         ),
                     )
                 } else {
-                    el.child(canvas.child(panel))
+                    el.child(canvas.child(panel_shell))
                 }
             })
             // Keep both halves of each hit area above the clipped pane contents.
@@ -326,25 +439,23 @@ impl Render for DesktopApp {
                 },
             );
         let body = div().flex().flex_1().min_h(px(0.)).w_full().child(work);
+        let topbar_sidebar = if self.workspace.picker == Some(Picker::NewTask) {
+            240.
+        } else if expanded {
+            0.
+        } else {
+            sidebar_width
+        };
         let root = root
             .child(gpui_kit::base::TextSelectionLayer)
-            .child(self.render_topbar(
-                if self.workspace.picker == Some(Picker::NewTask) {
-                    240.
-                } else if expanded {
-                    0.
-                } else {
-                    sidebar_width
-                },
-                window,
-                cx,
-            ));
+            .child(self.render_topbar(topbar_sidebar, window, cx));
         let mut body = body.relative();
         if let Some(mode) = self.workspace.picker.filter(|m| *m != Picker::NewTask) {
             body = body.child(self.render_picker(mode, cx));
         }
         if self.palette_open {
-            body = body.child(self.render_palette(viewport_width, height, cx));
+            body =
+                body.child(self.render_palette(topbar_sidebar, viewport_width, height, window, cx));
         }
         let mut root = root
             .child(body)
@@ -387,6 +498,7 @@ impl Render for DesktopApp {
             |el, notice| el.child(notice),
         )
         .when_some(self.render_menu(window, cx), |el, menu| el.child(menu))
+        .when_some(splash_curtain, |el, curtain| el.child(curtain))
         .into_any_element()
     }
 }

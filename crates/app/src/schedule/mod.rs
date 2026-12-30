@@ -378,7 +378,18 @@ impl DesktopApp {
                     cx.notify();
                     return;
                 }
-                preview = matches!(plan.kind, Kind::File | Kind::Site) && plan.review.is_none();
+                preview = matches!(plan.kind, Kind::File | Kind::Site)
+                    && (plan.review.is_none()
+                        || plan
+                            .review
+                            .as_ref()
+                            .and_then(|r| r.reviewed_identity.as_deref())
+                            .is_none()
+                        || plan
+                            .review
+                            .as_ref()
+                            .and_then(|r| r.reviewed_identity.clone())
+                            != plan.server.and_then(|id| self.access_identity(id)));
             }
             _ => {}
         }
@@ -390,43 +401,73 @@ impl DesktopApp {
             plan,
             submit: cmd == Command::Confirm && !preview,
         };
+        let authorized = if change.submit {
+            let mut job = match change.plan.job(now.timestamp()) {
+                Ok(job) => job,
+                Err(e) => {
+                    self.notify_error(e.to_string());
+                    return;
+                }
+            };
+            if let Err(e) = self.authorize_job(&mut job) {
+                self.notify_error(e.to_string());
+                return;
+            }
+            job.authority.map(|auth| (auth, now.timestamp()))
+        } else {
+            None
+        };
         let verify = if preview {
             let Some(rt) = self.runtime.handle() else {
                 self.notify_error("连接服务尚未启动");
                 return;
             };
-            let ssh = self.server_service.clone();
             let p = change.plan.clone();
             let Some(id) = p.server else { return };
+            let (ssh, identity) = match self.publication_preview(
+                id,
+                &p.destination,
+                p.bundle.is_some(),
+                !p.source.starts_with('/'),
+            ) {
+                Ok(bound) => bound,
+                Err(e) => {
+                    self.notify_error(e.to_string());
+                    return;
+                }
+            };
             Some(rt.spawn(async move {
                 anyhow::ensure!(
                     ssh.is_connected(id).await,
                     "请先连接到发布服务器，再重试核对"
                 );
-                tokio::time::timeout(std::time::Duration::from_secs(30), async move {
-                    if let Some(spec) = p.bundle {
-                        return Publication::preview_bundle(
+                let mut plan =
+                    tokio::time::timeout(std::time::Duration::from_secs(30), async move {
+                        if let Some(spec) = p.bundle {
+                            return Publication::preview_bundle(
+                                &ssh,
+                                id,
+                                spec,
+                                p.source,
+                                p.destination,
+                                p.url,
+                            )
+                            .await;
+                        }
+                        Publication::preview(
                             &ssh,
                             id,
-                            spec,
-                            p.source,
-                            p.destination,
+                            &p.source,
+                            &p.destination,
+                            p.test.then(|| p.key.to_string()),
                             p.url,
                         )
-                        .await;
-                    }
-                    Publication::preview(
-                        &ssh,
-                        id,
-                        &p.source,
-                        &p.destination,
-                        p.test.then(|| p.key.to_string()),
-                        p.url,
-                    )
+                        .await
+                    })
                     .await
-                })
-                .await
-                .map_err(|_| anyhow::anyhow!("核对文件超时，请检查 SSH 连接"))?
+                    .map_err(|_| anyhow::anyhow!("核对文件超时，请检查 SSH 连接"))??;
+                plan.reviewed_identity = Some(identity);
+                Ok::<_, anyhow::Error>(plan)
             }))
         } else {
             None
@@ -447,7 +488,7 @@ impl DesktopApp {
                 if let Some(task) = verify {
                     change.plan.review = Some(task.await??);
                 }
-                change.save(&store, &path)
+                change.save(&store, &path, authorized)
             },
             move |app, result, cx| {
                 let state = &mut app.workspace.native.jobs.conversation;
@@ -509,7 +550,7 @@ impl DesktopApp {
     pub(super) fn refresh_schedule_cards(&self) {
         for (i, m) in self.chat.messages.iter().enumerate() {
             if m.role == "work_plan" {
-                self.chat_list.remeasure_items(i..i + 1);
+                self.remeasure_message(i);
             }
         }
     }

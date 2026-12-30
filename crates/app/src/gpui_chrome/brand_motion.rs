@@ -34,10 +34,10 @@ impl Motion {
     fn sample(&self, now: Instant) -> (f32, bool) {
         let seconds = now.saturating_duration_since(self.started).as_secs_f32();
         if self.intro || self.hovered {
-            let t = (self.from - seconds / 0.46).max(0.);
+            let t = (self.from - seconds / 0.24).max(0.);
             (t, t > 0.)
         } else {
-            let t = (self.from + seconds / 0.61).min(1.);
+            let t = (self.from + seconds / 0.36).min(1.);
             (t, t < 1.)
         }
     }
@@ -50,8 +50,18 @@ impl Motion {
     }
 }
 
-pub(super) fn menu(p: &OpsPalette, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+pub(super) fn menu(
+    p: &OpsPalette,
+    compact: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
     let button = icon_button(p).id("app-menu").px(px(1.)).flex_none();
+    if !compact || cx.reduce_motion() {
+        return button
+            .child(app_wordmark(p, 22.))
+            .child(Icon::Down.symbol(10., p.fg_muted));
+    }
     let state = window.use_state(cx, |_, cx: &mut Context<Motion>| {
         let delay = cx.background_executor().timer(HOLD);
         cx.spawn(async move |owner, cx| {
@@ -64,11 +74,6 @@ pub(super) fn menu(p: &OpsPalette, window: &mut Window, cx: &mut App) -> Statefu
         .detach();
         Motion::new(Instant::now())
     });
-    if cx.reduce_motion() {
-        return button
-            .child(app_wordmark(p, 22.))
-            .child(Icon::Down.symbol(10., p.fg_muted));
-    }
     let (t, active) = state.read(cx).sample(Instant::now());
     if active {
         window.request_animation_frame();

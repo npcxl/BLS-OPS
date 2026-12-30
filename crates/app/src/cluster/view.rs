@@ -83,57 +83,134 @@ impl DesktopApp {
         }
         let p = self.palette();
         let l = self.lang();
-        let mut row = div().flex().flex_wrap().gap(px(6.)).text_size(p.text(11.5));
-        for (i, (id, _)) in group.members.iter().enumerate() {
-            let mut tally = Tally::default();
-            for step in steps
+        let nodes: Vec<_> = group
+            .members
+            .iter()
+            .enumerate()
+            .map(|(i, (id, _))| {
+                let mut tally = Tally::default();
+                for step in steps
+                    .iter()
+                    .filter(|s| s.context.as_ref().is_some_and(|c| c.server == *id))
+                {
+                    tally.add(step.status, streaming, || self.approval_for(step.step_id));
+                }
+                let (label, ink, dot) = if tally.approval {
+                    (l.pick("待确认", "Review").to_owned(), p.warning, p.warning)
+                } else if tally.running {
+                    (l.pick("执行中", "Running").to_owned(), p.accent, p.accent)
+                } else if tally.failed > 0 {
+                    (
+                        format!("{} {}", l.pick("失败", "Failed"), tally.failed),
+                        p.warning,
+                        p.danger,
+                    )
+                } else if tally.unresolved {
+                    (
+                        l.pick("结果待核对", "Check outcome").to_owned(),
+                        p.warning,
+                        p.warning,
+                    )
+                } else if tally.skipped > 0 {
+                    (
+                        format!("{} {}", l.pick("已跳过", "Skipped"), tally.skipped),
+                        p.fg_muted,
+                        p.fg_subtle,
+                    )
+                } else if tally.ok > 0 {
+                    (
+                        format!("{} {}", l.pick("成功", "Succeeded"), tally.ok),
+                        p.fg_muted,
+                        p.success,
+                    )
+                } else {
+                    (
+                        l.pick("无操作记录", "No actions").to_owned(),
+                        p.fg_subtle,
+                        p.line_strong,
+                    )
+                };
+                (self.node_name(i, *id), label, ink, dot, tally)
+            })
+            .collect();
+        if nodes.len() > 3 {
+            let total = nodes.len();
+            let done = nodes
                 .iter()
-                .filter(|s| s.context.as_ref().is_some_and(|c| c.server == *id))
-            {
-                tally.add(step.status, streaming, || self.approval_for(step.step_id));
+                .filter(|(_, _, _, _, t)| {
+                    !t.running && !t.approval && !t.unresolved && t.failed == 0 && t.ok > 0
+                })
+                .count();
+            let running = nodes.iter().filter(|(_, _, _, _, t)| t.running).count();
+            let issues = nodes
+                .iter()
+                .filter(|(_, _, _, _, t)| t.approval || t.failed > 0 || t.unresolved)
+                .count();
+            let mut summary = format!("{} {done}/{total}", l.pick("节点完成", "Nodes done"));
+            if running > 0 {
+                summary.push_str(&format!(" · {} {running}", l.pick("运行中", "running")));
             }
-            let (label, ink) = if tally.approval {
-                (l.pick("待确认", "Review").to_owned(), p.warning)
-            } else if tally.running {
-                (l.pick("执行中", "Running").to_owned(), p.accent)
-            } else if tally.failed > 0 {
-                (
-                    format!("{} {}", l.pick("失败", "Failed"), tally.failed),
-                    p.warning,
-                )
-            } else if tally.unresolved {
-                (l.pick("结果待核对", "Check outcome").to_owned(), p.warning)
-            } else if tally.skipped > 0 {
-                (
-                    format!("{} {}", l.pick("已跳过", "Skipped"), tally.skipped),
-                    p.fg_muted,
-                )
-            } else if tally.ok > 0 {
-                (
-                    format!("{} {}", l.pick("成功", "Succeeded"), tally.ok),
-                    p.fg_muted,
-                )
-            } else {
-                (l.pick("无操作记录", "No actions").to_owned(), p.fg_subtle)
-            };
+            if issues > 0 {
+                summary.push_str(&format!(" · {} {issues}", l.pick("待关注", "attention")));
+            }
+            let detail = nodes
+                .iter()
+                .map(|(name, label, _, _, _)| format!("{name} · {label}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Some(
+                div()
+                    .id("cluster-progress-compact")
+                    .self_start()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded(px(8.))
+                    .bg(p.surface2)
+                    .border_1()
+                    .border_color(p.hairline)
+                    .text_size(p.text(12.))
+                    .tooltip(crate::gpui_chrome::hint(&p, &detail))
+                    .child(Icon::Cluster.tinted(14., p.fg_muted))
+                    .child(
+                        div().flex().items_center().gap(px(4.)).children(
+                            nodes.iter().map(|(_, _, _, dot, _)| {
+                                div().size(px(6.)).rounded_full().bg(*dot)
+                            }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .text_color(if issues > 0 { p.warning } else { p.fg_muted })
+                            .child(summary),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let mut row = div().flex().flex_wrap().gap(px(6.)).text_size(p.text(11.5));
+        for (name, label, ink, dot, _) in nodes {
             row = row.child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(6.))
                     .max_w_full()
-                    .rounded(px(6.))
+                    .rounded(px(8.))
+                    .bg(p.surface2)
                     .border_1()
                     .border_color(p.hairline)
                     .px(px(8.))
                     .py(px(4.))
+                    .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
                     .child(
                         div()
                             .min_w_0()
                             .max_w(px(142.))
                             .truncate()
                             .text_color(p.fg)
-                            .child(self.node_name(i, *id)),
+                            .child(name),
                     )
                     .child(div().flex_none().text_color(ink).child(label)),
             );
@@ -364,7 +441,7 @@ impl DesktopApp {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(Icon::Network.tinted(17., p.fg))
+                    .child(Icon::Cluster.tinted(16., p.fg))
                     .child(
                         div()
                             .flex_1()

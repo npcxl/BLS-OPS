@@ -24,12 +24,18 @@ impl DesktopApp {
                 .justify_center()
                 .invisible()
                 .group_hover("remote-row", |b| b.visible())
-                .motion_icon(icon, 15., p.icon())
+                .motion_icon(icon, 14., p.icon())
                 .aria_label(label)
                 .tooltip(crate::gpui_chrome::hint(p, label))
         };
         div()
             .id(format!("entry-{path}"))
+            .when(dir, |row| {
+                row.tooltip(crate::gpui_chrome::hint(
+                    p,
+                    &format!("{} · {}", entry.path, entry_details(entry)),
+                ))
+            })
             .when(file || dir, |row| {
                 let context_path = path.clone();
                 let name = entry.name.clone();
@@ -65,12 +71,10 @@ impl DesktopApp {
             })
             .gap(px(4.))
             .px(px(12.))
-            .h(px(46. * p.scale))
+            .h(p.text(if dir { 34. } else { 46. }))
             .flex_none()
             .child(if dir {
-                Icon::Folder
-                    .tinted(16., gpui::rgb(0xdba225))
-                    .into_any_element()
+                Icon::Folder.tinted(16., p.fg_muted).into_any_element()
             } else if file {
                 crate::file_icons::file(&entry.name, 17. * p.scale, p.fg_muted)
             } else {
@@ -84,13 +88,15 @@ impl DesktopApp {
                     .flex()
                     .flex_col()
                     .child(crate::file_icons::filename(&entry.name))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(p.text(11.))
-                            .text_color(p.fg_muted)
-                            .child(entry_details(entry)),
-                    ),
+                    .when(!dir, |item| {
+                        item.child(
+                            div()
+                                .truncate()
+                                .text_size(p.text(11.5))
+                                .text_color(p.fg_subtle)
+                                .child(entry_details(entry)),
+                        )
+                    }),
             )
             .when(file, |row| {
                 let remote = path.clone();

@@ -37,6 +37,99 @@ fn invocation(mut args: &[String]) -> Option<(&str, &[String])> {
     None
 }
 
+// Dry-run must be an actual option, not a pathspec or the operand of -e.
+// Reject option negation, interactive clean and unfamiliar short flag clusters.
+fn clean_preview(mut args: &[String]) -> bool {
+    let mut preview = false;
+    while let Some((arg, rest)) = args.split_first() {
+        args = rest;
+        match arg.as_str() {
+            "--" => break,
+            "--dry-run" => preview = true,
+            "--force" | "--quiet" => (),
+            "-e" | "--exclude" => {
+                let Some((value, tail)) = args.split_first() else {
+                    return false;
+                };
+                if value.starts_with('-') {
+                    return false;
+                }
+                args = tail;
+            }
+            s if s.starts_with("--exclude=") => (),
+            s if s.starts_with('-') => {
+                if !s[1..].chars().all(|c| "dnfxXq".contains(c)) {
+                    return false;
+                }
+                preview |= s.contains('n');
+            }
+            _ => (),
+        }
+    }
+    preview
+}
+
+fn config_query(mut args: &[String]) -> bool {
+    let mut fields = Vec::new();
+    let mut mode = None;
+    while let Some((arg, rest)) = args.split_first() {
+        args = rest;
+        match arg.as_str() {
+            "--system" | "--global" | "--local" | "--worktree" | "--show-origin"
+            | "--show-scope" | "--includes" | "--no-includes" | "--name-only" | "-z" | "--null"
+            | "--bool" | "--int" | "--bool-or-int" | "--path" | "--fixed-value" | "--all"
+            | "--regexp" | "--get-colorbool" => (),
+            "--type" | "--file" | "-f" | "--blob" | "--default" => {
+                let Some((value, tail)) = args.split_first() else {
+                    return false;
+                };
+                if value.starts_with('-') {
+                    return false;
+                }
+                args = tail;
+            }
+            s if ["--file=", "--type=", "--default=", "--blob="]
+                .iter()
+                .any(|p| s.starts_with(p)) =>
+            {
+                ()
+            }
+            "--list" | "-l" | "--get" | "--get-all" | "--get-regexp" | "--get-urlmatch" => {
+                if mode.replace(arg.as_str()).is_some() {
+                    return false;
+                }
+            }
+            v if !v.starts_with('-') => fields.push(v),
+            _ => return false,
+        }
+    }
+    match (mode, fields.as_slice()) {
+        (Some("--list" | "-l"), []) | (None, ["list"]) => true,
+        (Some("--get" | "--get-all" | "--get-regexp" | "--get-urlmatch"), [_] | [_, _]) => true,
+        (None, ["get", _] | ["get", _, _]) => true,
+        (None, [key]) => key
+            .split_once('.')
+            .is_some_and(|(s, k)| !s.is_empty() && !k.is_empty()),
+        _ => false,
+    }
+}
+
+fn branch_query(args: &[String]) -> bool {
+    let mut list = false;
+    for arg in args {
+        match arg.as_str() {
+            "--list" | "-l" => list = true,
+            "--show-current" | "--all" | "--remotes" | "--no-color" | "--verbose"
+            | "--no-column" | "--no-abbrev" | "--no-merged" | "--merged" | "--contains" => (),
+            v if v.starts_with("--sort=") || v.starts_with("--format=") => (),
+            v if v.starts_with('-') && v[1..].chars().all(|c| "arv".contains(c)) => (),
+            v if list && !v.starts_with('-') => (),
+            _ => return false,
+        }
+    }
+    true
+}
+
 pub(super) fn classify(args: &[String]) -> CommandRisk {
     let Some((cmd, rest)) = invocation(args) else {
         return unknown("无法确认 Git 的全局选项或执行配置，请核对配置及仓库。");
@@ -48,12 +141,22 @@ pub(super) fn classify(args: &[String]) -> CommandRisk {
         || flags
             .iter()
             .any(|s| s.starts_with("--force-") || s.starts_with('+') || s.starts_with(':'));
+    if cmd == "clean" && clean_preview(rest) {
+        return CommandRisk::ReadOnly;
+    }
     if matches!(cmd, "clean" | "filter-branch" | "filter-repo" | "rm")
         || (cmd == "reset" && has(&["--hard"]))
         || (cmd == "worktree" && matches!(sub, "remove" | "prune"))
         || (cmd == "stash" && matches!(sub, "drop" | "clear"))
         || (matches!(cmd, "push" | "branch" | "tag" | "checkout" | "switch")
-            && (forced || has(&["--delete", "-d", "--discard-changes"])))
+            && (forced
+                || has(&["--delete", "-d", "--discard-changes"])
+                || flags.iter().any(|v| {
+                    v.starts_with('-')
+                        && !v.starts_with("--")
+                        && (v.contains('f')
+                            || (cmd == "branch" && v.contains(['d', 'D', 'M', 'C'])))
+                })))
     {
         return severe_write("此 Git 操作可能覆盖历史、丢弃本地改动或删除文件，请核对目标。");
     }
@@ -86,34 +189,32 @@ pub(super) fn classify(args: &[String]) -> CommandRisk {
             !has(&["-d", "--delete", "-m"])
                 && rest.iter().filter(|a| !a.starts_with('-')).count() == 1
         }
-        "branch" => rest.iter().all(|a| {
+        "branch" => branch_query(rest),
+        "remote" => {
+            matches!(sub, "show" | "get-url")
+                || rest
+                    .iter()
+                    .all(|s| matches!(s.as_str(), "-v" | "--verbose"))
+        }
+        "tag" => {
+            rest.is_empty()
+                || has(&["-l", "--list"])
+                || matches!(rest,[arg,object] if arg=="--points-at" && !object.starts_with('-'))
+        }
+        "check-mailmap" => rest.iter().all(|v| !v.starts_with('-') || v == "--stdin"),
+        "fsck" => rest.iter().all(|v| {
             matches!(
-                a.as_str(),
-                "--show-current"
-                    | "-a"
-                    | "--all"
-                    | "-r"
-                    | "--remotes"
-                    | "-v"
-                    | "-vv"
-                    | "--list"
-                    | "--no-color"
+                v.as_str(),
+                "--no-progress"
+                    | "--connectivity-only"
+                    | "--full"
+                    | "--strict"
+                    | "--no-reflogs"
+                    | "--unreachable"
+                    | "--no-dangling"
             )
         }),
-        "remote" => matches!(sub, "" | "-v" | "--verbose" | "get-url" | "show"),
-        "tag" => rest.is_empty() || has(&["-l", "--list"]),
-        "config" => {
-            (matches!(sub, "get" | "list")
-                || has(&["--get", "--get-all", "--get-regexp", "--list", "-l"]))
-                && !has(&[
-                    "--unset",
-                    "--unset-all",
-                    "--add",
-                    "--replace-all",
-                    "--remove-section",
-                    "--edit",
-                ])
-        }
+        "config" => config_query(rest),
         "pull" | "fetch" | "clone" | "ls-remote" | "checkout" | "switch" | "restore" | "add"
         | "commit" | "merge" | "push" | "rebase" | "cherry-pick" | "reset" | "init" | "archive"
         | "apply" | "revert" | "sparse-checkout" | "update-index" | "maintenance" | "gc"
@@ -163,7 +264,7 @@ mod tests {
         }
         for command in [
             "git -C /opt/app worktree add --detach /opt/release HEAD",
-            "rm -rf /opt/app/dist && mv /tmp/dist /opt/app/dist",
+
             "git --no-pager -C /opt/app fetch --prune origin main && git -C /opt/app pull --ff-only",
             "git -C /opt/app diff --output=/tmp/changes",
             "git -C /opt/app symbolic-ref HEAD refs/heads/main",

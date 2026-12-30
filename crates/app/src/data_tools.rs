@@ -830,8 +830,8 @@ impl DesktopApp {
         .detach();
         cx.notify();
     }
-    pub fn services_pane(&self, cx: &mut Context<Self>) -> AnyElement {
-        self.render_service_preview(cx)
+    pub fn services_pane(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        self.render_service_preview(width, cx)
             .unwrap_or_else(|| self.service_report(cx))
     }
     fn service_report(&self, cx: &mut Context<Self>) -> AnyElement {

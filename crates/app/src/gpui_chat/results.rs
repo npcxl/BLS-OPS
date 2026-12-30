@@ -101,16 +101,16 @@ fn host(step: &AgentToolStep) -> Option<Host<'_>> {
 }
 
 // Select the last valid result once per turn, including during streaming.
-#[derive(Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(super) struct ResultIndex {
     database: Option<usize>,
     files: Option<usize>,
     server: Option<usize>,
 }
 impl ResultIndex {
-    pub(super) fn for_message(message: &RenderMessage) -> Self {
+    pub(super) fn compute(steps: &[AgentToolStep], has_service_cards: bool) -> Self {
         let mut index = Self::default();
-        for (i, step) in message.steps.iter().enumerate().rev() {
+        for (i, step) in steps.iter().enumerate().rev() {
             match step.tool.as_str() {
                 "inspect_database" if index.database.is_none() && table(step).is_some() => {
                     index.database = Some(i)
@@ -119,9 +119,7 @@ impl ResultIndex {
                     index.files = Some(i)
                 }
                 "server_info"
-                    if index.server.is_none()
-                        && message.service_cards.is_empty()
-                        && host(step).is_some() =>
+                    if index.server.is_none() && !has_service_cards && host(step).is_some() =>
                 {
                     index.server = Some(i)
                 }
@@ -204,17 +202,12 @@ pub(super) fn database_detail(step: &AgentToolStep, p: &OpsPalette, l: Language)
 impl timeline::Timeline<'_> {
     pub(super) fn result_frame(&self, icon: Icon, title: &str, detail: String) -> Div {
         let p = self.p;
-        div()
-            .w_full()
+        rust_ops_ui::widgets::card(p)
             .min_w_0()
             .flex_none()
             .flex()
             .flex_col()
-            .border_1()
-            .border_color(p.line)
-            .rounded(px(9.))
             .overflow_hidden()
-            .bg(p.surface1)
             .text_size(p.text(12.5))
             .text_color(p.fg)
             .child(
@@ -242,12 +235,15 @@ impl timeline::Timeline<'_> {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(p.text(13.5))
+                            .text_size(p.text(14.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title.to_owned()),
                     )
                     .child(
                         div()
+                            .max_w(gpui::relative(0.44))
+                            .min_w_0()
+                            .truncate()
                             .text_size(p.text(12.))
                             .text_color(p.fg_muted)
                             .child(detail),
@@ -401,14 +397,12 @@ impl timeline::Timeline<'_> {
                 .gap(px(6.))
                 .px(px(6.))
                 .h(px(29. * p.scale))
-                .rounded(px(5.))
+                .rounded(px(6.))
                 .hover(|s| s.bg(p.hover))
                 .child(if item.directory {
-                    Icon::Folder
-                        .tinted(15., gpui::rgb(0xdba225))
-                        .into_any_element()
+                    Icon::Folder.tinted(14., p.warning).into_any_element()
                 } else {
-                    crate::file_icons::file(name, 15. * p.scale, p.fg_muted)
+                    crate::file_icons::file(name, 14. * p.scale, p.fg_muted)
                 });
             let mut entry = div()
                 .id(format!("reveal-location-{key}"))
@@ -557,12 +551,14 @@ impl timeline::Timeline<'_> {
                     .map(|s| div().flex_1().min_w_0().truncate().child(s.clone())),
             )
         };
-        let mut card = self.result_frame(Icon::Disk, &step.summary, count).child(
-            cells(&data.columns)
-                .bg(p.surface2)
-                .text_color(p.fg_muted)
-                .font_weight(FontWeight::MEDIUM),
-        );
+        let mut card = self
+            .result_frame(Icon::Database, &step.summary, count)
+            .child(
+                cells(&data.columns)
+                    .bg(p.surface2)
+                    .text_color(p.fg_muted)
+                    .font_weight(FontWeight::MEDIUM),
+            );
         for row in data.rows.iter().take(4) {
             card = card.child(cells(row));
         }

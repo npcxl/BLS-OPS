@@ -121,26 +121,26 @@ pub struct OpsPalette {
 }
 
 impl OpsPalette {
-    /// White canvas with black actions and a warm sidebar.
+    /// White canvas with black actions and a neutral sidebar.
     pub fn light() -> Self {
         let accent = rgb(0x000000);
         let accent_soft = rgb(0xededed);
         Self {
             dark: false,
             scale: 1.0,
-            app: rgb(0xf5f3eb),
+            app: rgb(0xf6f6f6),
             content: rgb(0xffffff),
             surface1: rgb(0xffffff),
-            surface2: rgb(0xf5f3eb),
-            surface3: rgb(0xebe9df),
-            hover: rgb(0xeeece3),
-            active: rgb(0xe6e4da),
-            line: rgb(0xdedcd2),
-            line_strong: rgb(0xb6b6a9),
+            surface2: rgb(0xf3f3f3),
+            surface3: rgb(0xececec),
+            hover: rgb(0xeeeeee),
+            active: rgb(0xe4e4e4),
+            line: rgb(0xe0e0e0),
+            line_strong: rgb(0xa0a0a0),
             hairline: accent.opacity(0.075),
-            fg: rgb(0x1c1c1c),
-            fg_muted: rgb(0x555555),
-            fg_subtle: rgb(0x707070),
+            fg: rgb(0x191919),
+            fg_muted: rgb(0x505050),
+            fg_subtle: rgb(0x656565),
             accent,
             accent_hover: rgb(0x292929),
             on_accent: rgb(0xffffff),
@@ -150,9 +150,9 @@ impl OpsPalette {
             success: rgb(0x226346),
             warning: rgb(0x804000),
             danger: rgb(0xb01c2a),
-            user_bubble: rgb(0xedebe2),
-            user_border: rgb(0xe1dfd3),
-            code_bg: rgb(0xf1efe6),
+            user_bubble: rgb(0xf3f3f3),
+            user_border: rgb(0xe9e9e9),
+            code_bg: rgb(0xf7f7f7),
             code_inline: accent.opacity(0.06),
             overlay: accent.opacity(0.32),
             selection: accent.opacity(0.14),
@@ -172,19 +172,19 @@ impl OpsPalette {
         Self {
             dark: true,
             scale: 1.0,
-            app: rgb(0x141412),
-            content: rgb(0x1f201e),
-            surface1: rgb(0x272824),
-            surface2: rgb(0x252622),
-            surface3: rgb(0x30312c),
-            hover: rgb(0x2c2d28),
-            active: rgb(0x34342e),
-            line: rgb(0x393a34),
-            line_strong: rgb(0x65655a),
+            app: rgb(0x161616),
+            content: rgb(0x1d1d1d),
+            surface1: rgb(0x252525),
+            surface2: rgb(0x292929),
+            surface3: rgb(0x333333),
+            hover: rgb(0x303030),
+            active: rgb(0x393939),
+            line: rgb(0x414141),
+            line_strong: rgb(0x747474),
             hairline: accent.opacity(0.075),
             fg: rgb(0xf5f5f5),
-            fg_muted: rgb(0xbdbdbd),
-            fg_subtle: rgb(0x999999),
+            fg_muted: rgb(0xcccccc),
+            fg_subtle: rgb(0xb0b0b0),
             accent,
             accent_hover: rgb(0xe2e2e2),
             on_accent: rgb(0x000000),
@@ -194,9 +194,9 @@ impl OpsPalette {
             success: rgb(0x92deb2),
             warning: rgb(0xffac70),
             danger: rgb(0xff948b),
-            user_bubble: rgb(0x2c2d28),
-            user_border: rgb(0x393a34),
-            code_bg: rgb(0x191a18),
+            user_bubble: rgb(0x292929),
+            user_border: rgb(0x414141),
+            code_bg: rgb(0x181818),
             code_inline: accent.opacity(0.08),
             overlay: rgb(0x000000).opacity(0.55),
             selection: accent.opacity(0.20),
@@ -278,7 +278,6 @@ pub fn init_windows_fonts(cx: &gpui::App) {
         .find(available)
         .unwrap_or("Segoe UI");
     let _ = WINDOWS_TEXT.set(family);
-    crate::icons::init_symbols(&names);
 }
 
 /// Primary UI font family for the host platform.
@@ -450,6 +449,30 @@ mod tests {
                 contrast_ratio(palette.fg, palette.surface1) >= 10.0,
                 "surface text contrast too low"
             );
+        }
+    }
+
+    #[test]
+    fn default_work_surfaces_are_neutral_and_captions_stay_readable() {
+        assert_eq!(OpsPalette::light().content, rgb(0xffffff));
+        for p in [OpsPalette::light(), OpsPalette::dark()] {
+            for surface in [
+                p.app,
+                p.content,
+                p.surface1,
+                p.surface2,
+                p.active,
+                p.hover,
+                p.code_bg,
+                p.user_bubble,
+                p.line,
+                p.line_strong,
+            ] {
+                assert_eq!((surface.r, surface.g), (surface.g, surface.b));
+            }
+            for bg in [p.app, p.content, p.surface1, p.surface2] {
+                assert!(contrast_ratio(p.fg_subtle, bg) >= 4.5);
+            }
         }
     }
 

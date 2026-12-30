@@ -1,10 +1,13 @@
 //! Shared cursor menus. Mouse and keyboard commands run through the same handlers.
+mod access;
 mod cascade;
 use cascade::{Action, Branch};
 mod dropdown;
 mod model;
 pub(crate) use dropdown::Dropdown;
 mod popup;
+#[cfg(test)]
+mod smoke;
 mod transcript;
 use crate::{
     gpui_app::{AuxTab, DesktopApp},
@@ -29,6 +32,7 @@ enum Hint {
     None,
     Shortcut(&'static str),
     Choice(bool),
+    DescribedChoice { checked: bool, text: &'static str },
     Next,
 }
 
@@ -100,6 +104,9 @@ impl Menu {
     // WebView2 paints above GPUI. Keep the popup inside the chat column.
     fn position(&self, width: Pixels, browser_left: Option<Pixels>) -> Point<Pixels> {
         let mut point = self.point;
+        if self.trigger == Some(Dropdown::Access) {
+            point.x = (point.x - width).max(px(6.));
+        }
         if let Some(left) = browser_left {
             let right = (left - px(8.)).max(width + px(6.));
             point.x = point.x.min(if self.notifications {
@@ -246,8 +253,8 @@ impl DesktopApp {
     }
 
     pub(crate) fn open_notice_menu(&mut self, mut point: Point<Pixels>, cx: &mut Context<Self>) {
-        point.y = px(crate::gpui_chrome::TITLE_HEIGHT + 4.);
-        point.x += px(18.);
+        point.y = (point.y + px(14.)).max(px(crate::gpui_chrome::TITLE_HEIGHT + 4.));
+        point.x += px(14.);
         let l = self.lang();
         let mut menu = Menu::at(point);
         menu.notifications = true;

@@ -66,6 +66,10 @@ pub enum ChatOutcome {
         content: String,
         /// Model that produced the reply.
         model: String,
+        /// True only after both message and tool receipts were durably saved.
+        /// Older event streams keep the in-memory fallback.
+        #[serde(default)]
+        persisted: bool,
     },
     /// Reply failed before completion.
     Failed {

@@ -22,7 +22,7 @@ pub(crate) struct FilePreview {
     pub diff: Preview,
 }
 pub(super) enum Review {
-    Command,
+    Command { reusable: bool },
     Files(Vec<FilePreview>),
     Plan(Plan),
 }
@@ -131,7 +131,7 @@ impl Inbox {
             .ok_or("请求已失效")?;
         let mut reply = Response::approved();
         match &req.review {
-            Review::Command => (),
+            Review::Command { .. } => (),
             Review::Files(files) => {
                 reply.files = files
                     .iter()

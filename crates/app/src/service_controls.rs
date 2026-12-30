@@ -1,6 +1,7 @@
 //! Controls are bound to a verified observation and its original SSH transport.
 use super::*;
-use rust_ops_agent::{evaluate_invocation, Decision, PermissionMode, ToolInvocation};
+use crate::workflow::PanelPolicy;
+use rust_ops_agent::{rules::Policy, Decision, PermissionMode, ToolInvocation};
 use rust_ops_common::redact::redact_str;
 use rust_ops_ssh::{LogConnection, LogSource};
 
@@ -109,14 +110,41 @@ fn command(key: &Identity, state: &State, action: Action) -> Option<String> {
         format!("systemctl {verb} -- '{}'", key.2)
     })
 }
-fn decision(access: PermissionMode, cmd: &str) -> Decision {
-    evaluate_invocation(
+fn decision(rules: &Policy, access: PermissionMode, cmd: &str) -> Decision {
+    rules.evaluate(
         access,
         &ToolInvocation::RunCommand {
             command: cmd.into(),
             timeout_seconds: 45,
         },
     )
+}
+fn combine(left: Decision, right: Decision) -> Decision {
+    match (left, right) {
+        (Decision::Deny(reason), _) | (_, Decision::Deny(reason)) => Decision::Deny(reason),
+        (Decision::Confirm(reason), _) | (_, Decision::Confirm(reason)) => {
+            Decision::Confirm(reason)
+        }
+        _ => Decision::Allow,
+    }
+}
+fn probe_policy(rules: &Policy, key: &Identity) -> Decision {
+    probe_command(key).map_or(Decision::Allow, |cmd| rules.inspection(&cmd))
+}
+pub(super) fn discovery_policy(rules: &Policy, key: &Identity) -> Decision {
+    let files = files::command(key).map_or(Decision::Allow, |cmd| rules.inspection(&cmd));
+    combine(files, probe_policy(rules, key))
+}
+fn control_policy(policy: &PanelPolicy, key: &Identity, cmd: &str) -> Decision {
+    combine(
+        decision(&policy.rules, policy.mode, cmd),
+        probe_policy(&policy.rules, key),
+    )
+}
+struct Pending {
+    action: Action,
+    policy: PanelPolicy,
+    reason: String,
 }
 async fn inspect(connection: &LogConnection, key: &Identity) -> Option<State> {
     let r = connection
@@ -131,7 +159,7 @@ async fn inspect(connection: &LogConnection, key: &Identity) -> Option<State> {
 pub(super) struct Controls {
     connection: LogConnection,
     state: Option<State>,
-    pending: Option<(Action, PermissionMode)>,
+    pending: Option<Pending>,
     busy: bool,
     result: Option<(bool, String)>,
 }
@@ -157,18 +185,6 @@ async fn perform(
     action: Action,
     l: Language,
 ) -> (Option<State>, bool, String) {
-    let latest = inspect(&connection, &key).await;
-    if latest.as_ref() != Some(&initial) {
-        return (
-            latest,
-            false,
-            l.pick(
-                "目标或状态已变化，未执行。请刷新。",
-                "Target or state changed. Nothing executed. Refresh first.",
-            )
-            .into(),
-        );
-    }
     let Some(cmd) = command(&key, &initial, action) else {
         return (
             None,
@@ -220,8 +236,11 @@ impl DesktopApp {
         confirm: bool,
         cx: &mut Context<Self>,
     ) {
-        let access = self.access();
         let owner = self.file_target();
+        let Some(policy) = owner.and_then(|owner| self.panel_policy(owner)) else {
+            self.notify_error("无法核实服务所属服务器与当前权限，请刷新后重试。");
+            return;
+        };
         let l = self.lang();
         let Some(rt) = self.runtime.handle() else {
             return;
@@ -244,14 +263,32 @@ impl DesktopApp {
         let Some(cmd) = command(&key, &initial, action) else {
             return;
         };
-        if confirm && c.pending != Some((action, access)) {
+        let prior = c.pending.take();
+        if confirm && !prior.is_some_and(|p| p.action == action && p.policy == policy) {
+            c.result = Some((
+                false,
+                l.pick(
+                    "权限或目标已变化，请重新核对。",
+                    "Permissions or target changed. Review again.",
+                )
+                .into(),
+            ));
+            cx.notify();
             return;
         }
-        c.pending = None;
-        match decision(access, &cmd) {
-            Decision::Deny(_) => return,
-            Decision::Confirm(_) if !confirm => {
-                c.pending = Some((action, access));
+        match control_policy(&policy, &key, &cmd) {
+            Decision::Deny(reason) => {
+                c.result = Some((false, reason));
+                cx.notify();
+                return;
+            }
+            Decision::Confirm(reason) if !confirm => {
+                c.pending = Some(Pending {
+                    action,
+                    policy,
+                    reason,
+                });
+                c.result = None;
                 cx.notify();
                 return;
             }
@@ -268,11 +305,51 @@ impl DesktopApp {
         c.result = None;
         c.busy = true;
         let name = key.3.clone();
-        let task = rt.spawn(perform(c.connection.clone(), key, initial, action, l));
+        let connection = c.connection.clone();
+        let check = rt.spawn({
+            let connection = connection.clone();
+            let key = key.clone();
+            async move { inspect(&connection, &key).await }
+        });
         cx.spawn(async move |weak, cx| {
-            let (state, ok, msg) = task
-                .await
-                .unwrap_or_else(|_| (None, false, l.pick("结果未知", "Outcome unknown").into()));
+            let latest = check.await.ok().flatten();
+            // State lookup can take seconds. Never execute using a decision made
+            // before a user changed the target or tightened their policy.
+            let current = weak
+                .update(cx, |app, _| {
+                    app.workspace
+                        .native
+                        .data
+                        .config_files
+                        .as_ref()
+                        .is_some_and(|panel| {
+                            panel.matches(app.file_target(), request) && panel.key == key
+                        })
+                        && app.panel_policy(policy.owner).is_some_and(|live| {
+                            live == policy
+                                && match control_policy(&live, &key, &cmd) {
+                                    Decision::Allow => true,
+                                    Decision::Confirm(_) => confirm,
+                                    Decision::Deny(_) => false,
+                                }
+                        })
+                })
+                .unwrap_or(false);
+            let (state, ok, msg) = if !current || latest.as_ref() != Some(&initial) {
+                (
+                    latest,
+                    false,
+                    l.pick(
+                        "目标、权限或状态已变化，未执行。请刷新。",
+                        "Target, permissions or state changed. Not executed. Refresh first.",
+                    )
+                    .into(),
+                )
+            } else {
+                rt.spawn(perform(connection, key, initial, action, l))
+                    .await
+                    .unwrap_or_else(|_| (None, false, l.pick("结果未知", "Outcome unknown").into()))
+            };
             let _ = weak.update(cx, |a, cx| {
                 a.workspace
                     .native
@@ -349,7 +426,12 @@ impl DesktopApp {
             state.summary()
         )));
         let mut bar = div().flex().flex_wrap().gap(px(5.));
-        if let Some((action, _)) = controls.pending.filter(|(_, mode)| *mode == access) {
+        if let Some(pending) = controls
+            .pending
+            .as_ref()
+            .filter(|pending| self.panel_policy(view.owner).as_ref() == Some(&pending.policy))
+        {
+            let action = pending.action;
             if let Some(cmd) = command(&view.key, state, action) {
                 block = block
                     .child(div().text_color(p.warning).child(format!(
@@ -357,6 +439,7 @@ impl DesktopApp {
                         view.key.3,
                         l.pick("此操作可能中断服务", "Service may be interrupted")
                     )))
+                    .child(div().text_color(p.warning).child(pending.reason.clone()))
                     .child(div().font(mono_font()).child(cmd));
                 bar = bar
                     .child(
@@ -459,11 +542,11 @@ mod tests {
         let cmd = command(&key, &state, Action::Restart).unwrap();
         assert_eq!(cmd, format!("docker restart {id}"));
         assert!(matches!(
-            decision(PermissionMode::ReadOnly, &cmd),
+            decision(&Policy::default(), PermissionMode::ReadOnly, &cmd),
             Decision::Deny(_)
         ));
         assert!(matches!(
-            decision(PermissionMode::Ask, &cmd),
+            decision(&Policy::default(), PermissionMode::Ask, &cmd),
             Decision::Confirm(_)
         ));
         assert!(command(&key, &state, Action::Reload).is_none());
@@ -476,18 +559,57 @@ mod tests {
             "docker restart app; systemctl stop ssh.service",
         ] {
             assert!(matches!(
-                decision(PermissionMode::Full, cmd),
+                decision(&Policy::default(), PermissionMode::Full, cmd),
                 Decision::Confirm(_)
             ));
         }
         assert_eq!(
-            decision(PermissionMode::Full, "docker restart app"),
+            decision(
+                &Policy::default(),
+                PermissionMode::Full,
+                "docker restart app"
+            ),
             Decision::Allow
         );
         assert_eq!(
-            decision(PermissionMode::ReadOnly, "systemctl status sshd.service"),
+            decision(
+                &Policy::default(),
+                PermissionMode::ReadOnly,
+                "systemctl status sshd.service"
+            ),
             Decision::Allow
         );
+    }
+    #[test]
+    fn custom_rules_protect_controls_and_followup_probes() {
+        let mut rules = Policy::default();
+        let key = (
+            ServerId::new(),
+            "Docker".into(),
+            "a".repeat(64),
+            "demo".into(),
+        );
+        let cmd = format!("docker restart {}", key.2);
+        rules.ask.push("docker restart".into());
+        assert!(matches!(
+            decision(&rules, PermissionMode::Full, &cmd),
+            Decision::Confirm(_)
+        ));
+        rules.deny.push("docker restart".into());
+        assert!(matches!(
+            decision(&rules, PermissionMode::Full, &cmd),
+            Decision::Deny(_)
+        ));
+        rules.ask.push("docker container inspect".into());
+        assert!(matches!(
+            discovery_policy(&rules, &key),
+            Decision::Confirm(_)
+        ));
+        rules.deny.push("docker container inspect".into());
+        assert!(matches!(
+            combine(Decision::Confirm(String::new()), probe_policy(&rules, &key)),
+            Decision::Deny(_)
+        ));
     }
     #[test]
     fn unknown_units_need_verified_identity_and_reload_support() {

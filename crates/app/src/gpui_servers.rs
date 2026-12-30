@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use gpui::{Context, Window};
 
-use rust_ops_agent::{evaluate_invocation, Decision, PermissionMode, ToolInvocation};
+use rust_ops_agent::{Decision, PermissionMode, ToolInvocation};
 use rust_ops_common::events::{AppEvent, NoticeLevel, OutputStream, ServerCheckResult};
 use rust_ops_common::ids::ServerId;
 use rust_ops_ssh::ConnectOutcome;
@@ -375,6 +375,7 @@ impl DesktopApp {
                         }
                         app.servers.retain(|s| s.id != saved.id);
                         app.servers.push(saved.clone());
+                        app.retire_stale_turns(cx);
                         app.sort_server_list();
                         if epoch != app.workspace.form_epoch
                             || editing != app.editing_server
@@ -482,6 +483,7 @@ impl DesktopApp {
                         app.server_checks.remove(&id);
                         app.server_states.remove(&id);
                         app.servers.retain(|s| s.id != id);
+                        app.retire_stale_turns(cx);
                     }
                     Err(error) => app.server_error = Some(format!("删除服务器失败：{error}")),
                 }
@@ -632,15 +634,20 @@ impl DesktopApp {
             command: command.clone(),
             timeout_seconds: 20,
         };
-        match evaluate_invocation(PermissionMode::ReadOnly, &invocation) {
+        let Some((rules, service)) = self.inspection_rules(id).zip(self.pinned_work_service(id))
+        else {
+            self.server_error = Some("服务器身份或连接已变化，请重新连接后检查。".into());
+            cx.notify();
+            return;
+        };
+        match rules.evaluate(PermissionMode::ReadOnly, &invocation) {
             Decision::Allow => {}
-            other => {
-                self.server_error = Some(format!("只读权限检查拒绝了检查命令：{other:?}"));
+            Decision::Deny(reason) | Decision::Confirm(reason) => {
+                self.server_error = Some(format!("未运行快捷检查。{reason}"));
                 cx.notify();
                 return;
             }
         }
-        let service = self.server_service.clone();
         let lang = self.lang();
         let title = lang
             .pick("只读服务器检查", "Read-only server check")

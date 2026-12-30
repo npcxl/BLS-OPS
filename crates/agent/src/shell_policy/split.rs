@@ -261,10 +261,10 @@ fn parse_redirect_target(
         return Ok(cursor);
     }
     if cursor == start
-        || (quoted.is_none()
-            && chars
-                .get(cursor)
-                .is_some_and(|c| !c.is_whitespace() && !";|&".contains(*c)))
+        || chars
+            .get(cursor)
+            .is_some_and(|c| !c.is_whitespace() && !";|&".contains(*c))
+        || path.contains(['$', '`', '\\', '*', '?', '['])
     {
         return Err("无法确定重定向写入的目标，请核对路径。".into());
     }

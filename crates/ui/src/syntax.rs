@@ -16,12 +16,75 @@ fn style(color: gpui::Rgba) -> HighlightStyle {
     }
 }
 
+/// Palette-independent syntax token category so fenced code blocks can be
+/// tokenized once and restyled cheaply across theme changes and scroll frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyntaxToken {
+    Comment,
+    String,
+    Variable,
+    Number,
+    Keyword,
+}
+
+impl SyntaxToken {
+    /// Resolves this token category against the active palette.
+    pub fn style(self, p: &OpsPalette) -> HighlightStyle {
+        match self {
+            Self::Comment => style(p.syn_comment),
+            Self::String => style(p.syn_string),
+            Self::Variable => style(p.syn_variable),
+            Self::Number => style(p.syn_number),
+            Self::Keyword => style(p.syn_keyword),
+        }
+    }
+}
+
+/// Converts precomputed syntax tokens into GPUI highlight ranges for `p`.
+pub fn styles_for_tokens(
+    p: &OpsPalette,
+    tokens: &[(Range<usize>, SyntaxToken)],
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    tokens
+        .iter()
+        .map(|(range, token)| (range.clone(), token.style(p)))
+        .collect()
+}
+
+/// Extracts and rebases precomputed syntax tokens intersecting `slice`.
+pub fn slice_tokens(
+    tokens: &[(Range<usize>, SyntaxToken)],
+    slice: Range<usize>,
+) -> Vec<(Range<usize>, SyntaxToken)> {
+    if slice.start >= slice.end || tokens.is_empty() {
+        return Vec::new();
+    }
+    let start_ix = tokens.partition_point(|(r, _)| r.end <= slice.start);
+    let mut out = Vec::new();
+    for (range, token) in &tokens[start_ix..] {
+        if range.start >= slice.end {
+            break;
+        }
+        let s = range.start.max(slice.start) - slice.start;
+        let e = range.end.min(slice.end) - slice.start;
+        if s < e {
+            out.push((s..e, *token));
+        }
+    }
+    out
+}
+
 /// Computes styled ranges for `code` in the given `language`.
 pub fn highlight_code(
     p: &OpsPalette,
     language: &str,
     code: &str,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
+    styles_for_tokens(p, &tokenize_code(language, code))
+}
+
+/// Tokenizes `code` into palette-independent sorted, non-overlapping byte ranges.
+pub fn tokenize_code(language: &str, code: &str) -> Vec<(Range<usize>, SyntaxToken)> {
     let lang = language.trim().to_ascii_lowercase();
     let hash_comments = matches!(
         lang.as_str(),
@@ -97,7 +160,7 @@ pub fn highlight_code(
                 .find('\n')
                 .map(|offset| index + offset)
                 .unwrap_or(code.len());
-            ranges.push((index..end, style(p.syn_comment)));
+            ranges.push((index..end, SyntaxToken::Comment));
             index = end;
             continue;
         }
@@ -124,7 +187,7 @@ pub fn highlight_code(
                     break;
                 }
             }
-            ranges.push((index..end, style(p.syn_string)));
+            ranges.push((index..end, SyntaxToken::String));
             index = end;
             at_line_start = false;
             continue;
@@ -154,7 +217,7 @@ pub fn highlight_code(
                 end += next.len_utf8();
             }
             if end > index + 1 {
-                ranges.push((index..end, style(p.syn_variable)));
+                ranges.push((index..end, SyntaxToken::Variable));
                 index = end;
                 at_line_start = false;
                 continue;
@@ -171,7 +234,7 @@ pub fn highlight_code(
                     break;
                 }
             }
-            ranges.push((index..end, style(p.syn_number)));
+            ranges.push((index..end, SyntaxToken::Number));
             index = end;
             at_line_start = false;
             continue;
@@ -189,7 +252,7 @@ pub fn highlight_code(
                     }
                 }
                 if end > index {
-                    ranges.push((index..end, style(p.syn_variable)));
+                    ranges.push((index..end, SyntaxToken::Variable));
                     index = end;
                     at_line_start = false;
                     continue;
@@ -205,22 +268,22 @@ pub fn highlight_code(
                     }
                 }
                 let word = &code[index..end];
-                let color = if keywords.contains(&word.to_ascii_lowercase().as_str()) {
-                    Some(p.syn_keyword)
+                let token = if keywords.contains(&word.to_ascii_lowercase().as_str()) {
+                    Some(SyntaxToken::Keyword)
                 } else if at_line_start
                     && matches!(
                         lang.as_str(),
                         "sh" | "bash" | "shell" | "zsh" | "nginx" | "conf" | "powershell" | "ps1"
                     )
                 {
-                    Some(p.syn_keyword)
+                    Some(SyntaxToken::Keyword)
                 } else if is_json_key(lang.as_str(), &code[end..]) {
-                    Some(p.syn_variable)
+                    Some(SyntaxToken::Variable)
                 } else {
                     None
                 };
-                if let Some(color) = color {
-                    ranges.push((index..end, style(color)));
+                if let Some(token) = token {
+                    ranges.push((index..end, token));
                 }
                 index = end;
                 at_line_start = false;
@@ -239,7 +302,7 @@ pub fn highlight_code(
                 }
             }
             if end > index + 1 {
-                ranges.push((index..end, style(p.syn_variable)));
+                ranges.push((index..end, SyntaxToken::Variable));
                 index = end;
                 at_line_start = false;
                 continue;
@@ -260,86 +323,90 @@ fn is_json_key(lang: &str, rest: &str) -> bool {
     trimmed.starts_with(':') || trimmed.starts_with("\":")
 }
 
-fn keywords_for(lang: &str) -> Vec<&'static str> {
-    let common_rust = [
+fn keywords_for(lang: &str) -> &'static [&'static str] {
+    const RUST: &[&str] = &[
         "fn", "let", "mut", "pub", "use", "mod", "struct", "enum", "impl", "trait", "match", "if",
         "else", "for", "while", "loop", "return", "async", "await", "move", "where", "const",
         "static", "type", "self", "super", "crate", "in", "as", "break", "continue", "true",
-        "false", "fn",
+        "false",
     ];
-    let shell = [
+    const SHELL: &[&str] = &[
         "if", "then", "else", "elif", "fi", "for", "in", "do", "done", "while", "case", "esac",
         "function", "export", "local", "return", "source", "sudo", "echo", "cd", "set", "unset",
     ];
-    let sql = [
+    const SQL: &[&str] = &[
         "select", "from", "where", "insert", "into", "values", "update", "set", "delete", "create",
         "table", "alter", "drop", "index", "join", "left", "right", "inner", "on", "group", "by",
         "order", "limit", "and", "or", "not", "null", "as",
     ];
-    let json = ["true", "false", "null"];
+    const JSON: &[&str] = &["true", "false", "null"];
+    const PYTHON: &[&str] = &[
+        "def", "class", "import", "from", "return", "if", "elif", "else", "for", "while", "in",
+        "with", "as", "try", "except", "finally", "lambda", "true", "false", "none", "and", "or",
+        "not", "pass", "raise",
+    ];
+    const JS: &[&str] = &[
+        "function",
+        "const",
+        "let",
+        "var",
+        "return",
+        "if",
+        "else",
+        "for",
+        "while",
+        "import",
+        "from",
+        "export",
+        "default",
+        "class",
+        "new",
+        "async",
+        "await",
+        "try",
+        "catch",
+        "true",
+        "false",
+        "null",
+        "undefined",
+        "interface",
+        "type",
+    ];
+    const GO: &[&str] = &[
+        "func",
+        "package",
+        "import",
+        "var",
+        "const",
+        "type",
+        "struct",
+        "interface",
+        "return",
+        "if",
+        "else",
+        "for",
+        "range",
+        "go",
+        "defer",
+        "chan",
+        "select",
+        "switch",
+        "case",
+        "true",
+        "false",
+        "nil",
+    ];
+    const CONFIG: &[&str] = &["true", "false", "null", "yes", "no"];
     match lang {
-        "rust" | "rs" => common_rust.to_vec(),
-        "sh" | "bash" | "shell" | "zsh" | "powershell" | "ps1" => shell.to_vec(),
-        "sql" => sql.to_vec(),
-        "json" | "jsonc" => json.to_vec(),
-        "python" | "py" => vec![
-            "def", "class", "import", "from", "return", "if", "elif", "else", "for", "while", "in",
-            "with", "as", "try", "except", "finally", "lambda", "True", "False", "None", "and",
-            "or", "not", "pass", "raise",
-        ],
-        "js" | "javascript" | "ts" | "typescript" | "tsx" | "jsx" => vec![
-            "function",
-            "const",
-            "let",
-            "var",
-            "return",
-            "if",
-            "else",
-            "for",
-            "while",
-            "import",
-            "from",
-            "export",
-            "default",
-            "class",
-            "new",
-            "async",
-            "await",
-            "try",
-            "catch",
-            "true",
-            "false",
-            "null",
-            "undefined",
-            "interface",
-            "type",
-        ],
-        "go" => vec![
-            "func",
-            "package",
-            "import",
-            "var",
-            "const",
-            "type",
-            "struct",
-            "interface",
-            "return",
-            "if",
-            "else",
-            "for",
-            "range",
-            "go",
-            "defer",
-            "chan",
-            "select",
-            "switch",
-            "case",
-            "true",
-            "false",
-            "nil",
-        ],
-        "yaml" | "yml" | "toml" | "ini" => vec!["true", "false", "null", "yes", "no"],
-        _ => Vec::new(),
+        "rust" | "rs" => RUST,
+        "sh" | "bash" | "shell" | "zsh" | "powershell" | "ps1" => SHELL,
+        "sql" => SQL,
+        "json" | "jsonc" => JSON,
+        "python" | "py" => PYTHON,
+        "js" | "javascript" | "ts" | "typescript" | "tsx" | "jsx" => JS,
+        "go" => GO,
+        "yaml" | "yml" | "toml" | "ini" => CONFIG,
+        _ => &[],
     }
 }
 

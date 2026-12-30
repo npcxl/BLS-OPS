@@ -73,19 +73,7 @@ impl Element for TextAreaElement {
         let line_height = snapshot.line_height;
         let cursor_offset = input.cursor_offset().min(content_len);
         let cursor_pos = snapshot.position_for_index(cursor_offset);
-        let scroll_line = if input
-            .editor
-            .as_ref()
-            .is_some_and(|history| history.scrolled)
-        {
-            input.scroll_line.min(
-                snapshot
-                    .total_visual_lines
-                    .saturating_sub(snapshot.visible_lines()),
-            )
-        } else {
-            snapshot.scroll_for_cursor(&cursor_pos, input.scroll_line)
-        };
+        let scroll_line = input.scroll.for_layout(&snapshot, &cursor_pos);
 
         let mut selection = Vec::new();
         if !input.selected_range.is_empty() && !snapshot.content_empty {
@@ -228,7 +216,7 @@ impl Element for TextAreaElement {
         self.input.update(cx, |input, _cx| {
             input.last_bounds = Some(bounds);
             input.last_wrapped = Some(snapshot);
-            input.scroll_line = scroll_line;
+            input.scroll.first = scroll_line;
         });
     }
 }

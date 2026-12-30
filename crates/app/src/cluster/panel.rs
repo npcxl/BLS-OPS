@@ -133,8 +133,15 @@ impl DesktopApp {
         if self.panel_identity_changed(id) {
             color = p.warning;
         }
-        let w = if width < 350. { 54. } else { 62. };
-        let label = format!("s{}", index + 1);
+        let short_name = self
+            .servers
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.name.trim())
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| format!("s{}", index + 1));
+        let w = if width < 360. { 88. } else { 116. };
         let hint = format!(
             "{name} · {status}\n{}",
             self.lang().pick(
@@ -146,9 +153,11 @@ impl DesktopApp {
             .id("panel-node")
             .w(px(w))
             .h(px(28.))
-            .px(px(7.))
-            .rounded(px(7.))
+            .px(px(8.))
+            .rounded(px(6.))
             .bg(p.surface2)
+            .border_1()
+            .border_color(p.hairline)
             .gap(px(6.))
             .items_center()
             .child(div().flex_none().size(px(6.)).rounded_full().bg(color))
@@ -157,10 +166,12 @@ impl DesktopApp {
                     .flex_1()
                     .min_w_0()
                     .truncate()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(p.fg)
                     .text_size(p.text(12.))
-                    .child(label),
+                    .child(short_name),
             )
-            .child(Icon::Down.tinted(11., p.fg_muted))
+            .child(Icon::Down.tinted(12., p.fg_muted))
             .aria_label(hint.clone())
             .tooltip(crate::gpui_chrome::hint(&p, &hint));
         Some((

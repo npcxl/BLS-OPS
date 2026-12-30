@@ -10,6 +10,7 @@ use rust_ops_common::ids::{ProviderId, ServerId, SessionId};
 
 #[derive(PartialEq, Clone)]
 pub(crate) struct Scope {
+    targets: Vec<crate::approval::TargetPolicy>,
     server: Option<(ServerId, String, u16, String)>,
     cluster: Option<crate::cluster::Group>,
     model: Option<(ProviderId, String, String, i64)>,
@@ -35,6 +36,7 @@ enum Pause {
     Background,
     Review,
     MissingReceipt,
+    NotSaved,
 }
 impl Pause {
     fn label(self, l: Language) -> &'static str {
@@ -44,6 +46,7 @@ impl Pause {
             Self::Failed => l.pick("上一轮失败", "Previous turn failed"),
             Self::Background => l.pick("上一轮在其他会话中结束", "Turn finished in the background"),
             Self::Review => l.pick("请先核对上一轮", "Review previous turn"),
+            Self::NotSaved => l.pick("未保存 · 移回输入框后重发", "Not saved · Restore to resend"),
             Self::MissingReceipt => l.pick(
                 "未收到结束回执，请核对结果",
                 "Missing receipt, check the result",
@@ -113,12 +116,29 @@ impl Pending {
             editor: None,
         }
     }
+    /// Failed persistence never creates a sendable queue item. Restoring it
+    /// goes through the normal target, attachment and permission checks again.
+    pub(crate) fn unsaved(
+        after: MessageId,
+        scope: Scope,
+        draft: Draft,
+        files: Option<crate::attachments::Files>,
+    ) -> Self {
+        let mut item = Self::new(after, scope, draft, files);
+        item.state = State::Paused(Pause::NotSaved);
+        item
+    }
+
     pub(super) fn needs_review(&self) -> bool {
         self.offered.is_none() && matches!(self.state, State::Paused(_) | State::Expired)
     }
 
     fn can_append(&self) -> bool {
-        !self.message_file && self.files.is_none() && self.offered.is_none() && !self.requests_plan
+        self.state != State::Paused(Pause::NotSaved)
+            && !self.message_file
+            && self.files.is_none()
+            && self.offered.is_none()
+            && !self.requests_plan
     }
 
     fn set_draft(&mut self, draft: Draft) {
@@ -217,13 +237,11 @@ fn advance(entries: &mut VecDeque<Pending>, after: MessageId, next: MessageId) {
         p.state = State::Waiting;
     }
 }
-fn pauses_queue(s: &rust_ops_common::events::AgentToolStep) -> bool {
-    use rust_ops_common::events::AgentToolStatus;
-    s.tool == rust_ops_agent::question::NAME
-        || matches!(
-            s.status,
-            AgentToolStatus::Unapproved | AgentToolStatus::Blocked
-        )
+fn pauses_queue(steps: &[AgentToolStep]) -> bool {
+    steps
+        .iter()
+        .any(|s| s.tool == rust_ops_agent::question::NAME)
+        || progress::Finish::from_raw(steps) != progress::Finish::Reply
 }
 impl DesktopApp {
     pub(crate) fn stopping_reply(&self) -> bool {
@@ -241,6 +259,7 @@ impl DesktopApp {
             .filter(|r| task.is_none_or(|id| id == r.task_id))
         {
             self.workspace.stopping.insert(reply.message_id);
+            self.workspace.native.approvals.finish(reply.message_id);
             self.workspace.steering.remove(&reply.message_id);
             if let Some(q) = self.workspace.pending.get_mut(&reply.session_id) {
                 release(q, reply.message_id, Some(Pause::StopRequested));
@@ -259,6 +278,14 @@ impl DesktopApp {
 
     pub(crate) fn send_scope(&self) -> Scope {
         Scope {
+            targets: match self.cluster() {
+                Some(group) => group.node_ids().map(|id| self.target_policy(id)).collect(),
+                None => self
+                    .selected_server
+                    .into_iter()
+                    .map(|id| self.target_policy(id))
+                    .collect(),
+            },
             cluster: self.cluster().cloned(),
             server: self
                 .servers
@@ -289,8 +316,10 @@ impl DesktopApp {
     fn steer_target(&self) -> Option<Mailbox> {
         let active = self.chat.current_active()?;
         let (b, scope) = self.workspace.steering.get(&active.message_id)?;
-        (scope == &self.send_scope()
-            && self.workspace.native.approvals.can_steer(active.message_id)
+        // A command proposal is a user decision too. Neither normal text nor
+        // Alt+Enter should cause the runner to withdraw a visible proposal.
+        (self.workspace.native.approvals.can_steer(active.message_id)
+            && scope == &self.send_scope()
             && !self.connecting()
             && self.chat.messages.last().is_some_and(|m| {
                 m.id == active.message_id
@@ -306,6 +335,9 @@ impl DesktopApp {
         self.focus_composer(w, cx)
     }
     pub(crate) fn queue_chat_prepared(&mut self, steer: bool, cx: &mut Context<Self>) {
+        if self.open_policy_trial(cx) {
+            return;
+        }
         if self.protect_composer(None, Some(steer), cx) {
             return;
         }
@@ -352,7 +384,10 @@ impl DesktopApp {
             if let Some(b) = self.steer_target() {
                 item.offer(&b);
                 if item.offered.is_some() {
-                    self.workspace.native.approvals.withdraw_for_update(after);
+                    self.workspace
+                        .native
+                        .approvals
+                        .clear_grants_for_update(after);
                 }
             }
         }
@@ -388,7 +423,7 @@ impl DesktopApp {
                         .chat
                         .messages
                         .last()
-                        .is_some_and(|m| m.id == after && !m.steps.iter().any(pauses_queue)) =>
+                        .is_some_and(|m| m.id == after && !pauses_queue(&m.steps)) =>
             {
                 None
             }
@@ -406,6 +441,8 @@ impl DesktopApp {
             || p.scope.model.is_none()
         {
             Some(l.pick("目标、模型或权限已变化", "Target, model or access changed"))
+        } else if self.chat.load_error.is_some() {
+            Some(l.pick("请先重新加载对话", "Reload this conversation first"))
         } else if self.chat.active_in_current()
             || self.workspace.loading.is_some()
             || self.workspace.native.page.is_some()
@@ -435,7 +472,7 @@ impl DesktopApp {
                 || m.streaming
                 || m.cancelled
                 || m.error.is_some()
-                || m.steps.iter().any(pauses_queue)
+                || pauses_queue(&m.steps)
         }) {
             Some(l.pick("上一轮需核对", "Review previous turn"))
         } else {
@@ -555,7 +592,17 @@ impl DesktopApp {
         } else {
             l.pick("排队发送", "Queue")
         };
-        let hint = if !enabled {
+        let hint = if self.workspace.native.approvals.waiting(id) {
+            l.pick(
+                "请先处理审批，消息会保留在队列中",
+                "Review the pending action first. Your message stays queued.",
+            )
+        } else if files {
+            l.pick(
+                "附件或长文本将在本轮正常结束后发送",
+                "Files and long text are queued for the next turn.",
+            )
+        } else if !enabled {
             l.pick(
                 "当前任务暂不能接收追加消息，将排队发送",
                 "Cannot append right now. This message will be queued.",
@@ -771,7 +818,7 @@ impl DesktopApp {
                         self.workspace
                             .native
                             .approvals
-                            .withdraw_for_update(q[i].after);
+                            .clear_grants_for_update(q[i].after);
                     }
                 }
             }

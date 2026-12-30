@@ -218,6 +218,7 @@ impl ServerService {
         };
         match &outcome {
             ConnectOutcome::Connected { host_key } => {
+                discovery::clear_observations(self.store.clone(), server_id).await;
                 if let Ok(Some(record)) = self.store.get_server(server_id) {
                     if let Err(error) = self.store.save_host_key(
                         &record.host,
@@ -400,6 +401,7 @@ fn format_entries(canonical: &str, entries: &[rust_ops_ssh::RemoteFileEntry]) ->
     text
 }
 
+mod discovery;
 mod file_tools;
 mod inspections;
 pub(crate) use inspections::Inspectors;
@@ -417,12 +419,16 @@ impl ToolExecutor for ServerToolExecutor {
     fn inspection_id(&self) -> Option<ServerId> {
         Some(self.server_id)
     }
-    fn policy_decision(
+    fn policy_report(
         &self,
         mode: rust_ops_agent::PermissionMode,
         op: &ToolInvocation,
-    ) -> rust_ops_agent::Decision {
-        self.rules.evaluate(mode, op)
+    ) -> rust_ops_agent::rules::Evaluation {
+        self.rules.report(mode, op)
+    }
+    fn inspect_executable<'a>(&self, command: &'a str) -> Option<&'a str> {
+        self.gate.as_ref()?;
+        discovery::unfamiliar_program(&self.rules, command)
     }
     fn review_mcp(
         &self,
@@ -484,7 +490,13 @@ impl ToolExecutor for ServerToolExecutor {
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
         Box::pin(async move {
             let Some(gate) = &self.gate else { return false };
-            gate.ask(step, request, reason, remaining).await
+            // A same-repository grant never overrides a forced review.
+            let reusable = !self.cluster
+                && self
+                    .rules
+                    .report(rust_ops_agent::PermissionMode::Ask, request)
+                    .ordinary_review();
+            gate.ask(step, request, reason, remaining, reusable).await
         })
     }
 
@@ -529,53 +541,8 @@ impl ToolExecutor for ServerToolExecutor {
         else {
             return self.execute(call);
         };
-        if self.gate.is_none() {
-            return self.execute(ToolInvocation::RunCommand {
-                command,
-                timeout_seconds,
-            });
-        }
-        Box::pin(async move {
-            let key = server_session_key(self.server_id);
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-            let job = self.service.sessions.exec_stream(
-                &key,
-                &command,
-                Duration::from_secs(timeout_seconds),
-                tx,
-            );
-            tokio::pin!(job);
-            let mut lines = Vec::new();
-            let mut tick = tokio::time::interval(Duration::from_millis(180));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut dirty = false;
-            loop {
-                tokio::select! {
-                    result=&mut job=>return match result{
-                        Ok(output)=>{let (success,text)=format_exec_output(&output);
-                            if success{ToolOutcome::success(text)}else{ToolOutcome::failure(text)}
-                        }
-                        Err(e)=>ToolOutcome::failure(format!("{e:#}"))
-                    },
-                    Some(chunk)=rx.recv()=>{
-                        match chunk {
-                            rust_ops_ssh::ExecChunk::Stdout(data)=>lines.extend(data),
-                            rust_ops_ssh::ExecChunk::Stderr(data)=>{lines.extend_from_slice(b"\n[stderr] ");lines.extend(data)}
-                        }
-                        if lines.len()>8192 {
-                            let start=lines.len()-6144;
-                            let end=lines[start..].iter().position(|&b|matches!(b,b'\n'|b'\r')).map_or(start,|n|n+start+1);
-                            lines.drain(..end);
-                        }
-                        dirty=true;
-                    }
-                    _=tick.tick(),if dirty=>{
-                        let preview=search::stream_preview(&lines);
-                        dirty=!preview.is_empty() && updates.try_send(preview).is_err();
-                    }
-                }
-            }
-        })
+        let updates = self.gate.is_some().then_some(updates);
+        Box::pin(self.run_command(command, timeout_seconds, updates))
     }
     fn execute<'a>(
         &'a self,
@@ -634,8 +601,9 @@ impl ToolExecutor for ServerToolExecutor {
                         }
                     };
                     let connected = self.service.is_connected(self.server_id).await;
+                    let summary = self.tool_summary().await;
                     ToolOutcome::success(format!(
-                        "server_id: {}\nname: {}\nhost: {}\nport: {}\nusername: {}\ncredential_type: {}\nproxy_jump_id: {}\nconnected: {}\nlast_connected_at: {}",
+                        "server_id: {}\nname: {}\nhost: {}\nport: {}\nusername: {}\ncredential_type: {}\nproxy_jump_id: {}\nconnected: {}\nlast_connected_at: {}{}",
                         record.id,
                         record.name,
                         record.host,
@@ -650,31 +618,14 @@ impl ToolExecutor for ServerToolExecutor {
                         record
                             .last_connected_at
                             .map(|value| value.to_string())
-                            .unwrap_or_else(|| "无".to_owned())
+                            .unwrap_or_else(|| "无".to_owned()),
+                        summary
                     ))
                 }
                 ToolInvocation::RunCommand {
                     command,
                     timeout_seconds,
-                } => match self
-                    .service
-                    .exec(
-                        self.server_id,
-                        &command,
-                        Duration::from_secs(timeout_seconds),
-                    )
-                    .await
-                {
-                    Ok(output) => {
-                        let (success, text) = format_exec_output(&output);
-                        if success {
-                            ToolOutcome::success(text)
-                        } else {
-                            ToolOutcome::failure(text)
-                        }
-                    }
-                    Err(error) => ToolOutcome::failure(format!("{error:#}")),
-                },
+                } => self.run_command(command, timeout_seconds, None).await,
                 ToolInvocation::FileChange { .. } => ToolOutcome::failure("写入需要先审核文件版本"),
                 ToolInvocation::Grep {
                     path,

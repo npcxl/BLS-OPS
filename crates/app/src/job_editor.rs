@@ -29,7 +29,7 @@ fn card(p: &OpsPalette) -> Div {
 }
 
 fn heading(p: &OpsPalette, icon: Icon, label: &'static str) -> Div {
-    row().gap(px(9.)).child(icon.symbol(17., p.accent)).child(
+    row().gap(px(9.)).child(icon.symbol(16., p.accent)).child(
         div()
             .font_weight(FontWeight::SEMIBOLD)
             .text_size(p.text(15.))
@@ -714,7 +714,7 @@ impl DesktopApp {
                     .p(px(6.))
                     .aria_label(back)
                     .tooltip(hint(&p, back))
-                    .child(Icon::Back.symbol(18., p.fg))
+                    .child(Icon::Back.symbol(16., p.fg))
                     .on_click(cx.listener(|a, _: &ClickEvent, _, cx| a.cancel_job_edit(cx))),
             )
             .child(

@@ -156,9 +156,14 @@ impl DesktopApp {
             let path = backup.path.clone();
             panel = panel.child(
                 div()
-                    .rounded_md()
+                    .rounded(px(8.))
                     .bg(p.surface2)
-                    .p(px(7.))
+                    .border_1()
+                    .border_color(p.hairline)
+                    .p(px(10.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
                     .text_size(p.text(12.))
                     .child(
                         div()
@@ -170,7 +175,7 @@ impl DesktopApp {
                     .child(
                         icon_button(&p)
                             .id("copy-backup")
-                            .motion_icon(Icon::Copy, 13., p.icon())
+                            .motion_icon(Icon::Copy, 14., p.icon())
                             .child(l.pick("复制备份路径", "Copy backup path"))
                             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(path.clone()))

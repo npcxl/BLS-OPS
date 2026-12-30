@@ -13,6 +13,8 @@ use tokio::sync::oneshot;
 
 mod card;
 mod preferences;
+mod revocation;
+pub(crate) use revocation::TargetPolicy;
 mod review;
 pub(crate) use preferences::AccessPreferences;
 pub(crate) use review::{Applied, FilePreview};
@@ -33,9 +35,16 @@ impl Request {
     fn live(&self) -> bool {
         !self.reply.is_closed() && self.expires > std::time::Instant::now()
     }
+
+    fn countdown(&self) -> Option<u64> {
+        let left = self
+            .expires
+            .checked_duration_since(std::time::Instant::now())?;
+        (left <= Duration::from_secs(60)).then(|| left.as_millis().div_ceil(1000) as u64)
+    }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Decision {
     Approved,
     Batch,
@@ -74,6 +83,7 @@ impl Gate {
         invocation: &ToolInvocation,
         reason: String,
         remaining: Vec<(ToolCallId, ToolInvocation)>,
+        reusable: bool,
     ) -> bool {
         let command = match invocation {
             ToolInvocation::RunCommand { command, .. } => command.clone(),
@@ -97,12 +107,13 @@ impl Gate {
         }
         let group = remaining
             .into_iter()
+            .take(if reusable { 15 } else { 0 })
             .filter_map(|(id, op)| match op {
                 ToolInvocation::RunCommand { command, .. } => Some((id, command)),
                 _ => None,
             })
             .collect();
-        self.submit(id, command, reason, group, Review::Command)
+        self.submit(id, command, reason, group, Review::Command { reusable })
             .await
             .is_some()
     }
@@ -199,6 +210,7 @@ impl Consent {
 }
 
 pub struct Inbox {
+    authorities: HashMap<MessageId, revocation::Authority>,
     edits: HashMap<ToolCallId, Selections>,
     grants: HashMap<(SessionId, ServerId, MessageId), Consent>,
     tx: async_channel::Sender<Request>,
@@ -225,7 +237,10 @@ impl Inbox {
             while let Ok(request) = rx.recv().await {
                 if weak
                     .update(cx, |app, cx| {
-                        if !request.live() {
+                        if !request.live()
+                            || app.workspace.stopping.contains(&request.run)
+                            || !app.approval_is_current(&request)
+                        {
                             return;
                         }
                         if !app
@@ -237,7 +252,7 @@ impl Inbox {
                         }
                         // A steer may have arrived between the runner's last
                         // check and the approval reaching the UI thread.
-                        if matches!(&request.review, Review::Command)
+                        if matches!(&request.review, Review::Command { .. })
                             && app
                                 .workspace
                                 .steering
@@ -247,7 +262,7 @@ impl Inbox {
                             return;
                         }
                         let inbox = &mut app.workspace.native.approvals;
-                        if matches!(&request.review, Review::Command)
+                        if matches!(&request.review, Review::Command { reusable: true })
                             && inbox
                                 .grants
                                 .get_mut(&(request.session, request.server, request.run))
@@ -264,16 +279,22 @@ impl Inbox {
                             cx.background_executor().timer(Duration::from_secs(1)).await;
                             let active = weak.update(cx, |app, cx| {
                                 let inbox = &mut app.workspace.native.approvals;
+                                let count = inbox.pending.len();
                                 inbox.reap();
-                                let pending = inbox.pending.iter().any(|r| r.id == id);
-                                cx.notify();
-                                pending
+                                let pending = inbox.pending.iter().find(|r| r.id == id);
+                                let ticking = app.chat.current_session == Some(session)
+                                    && pending.is_some_and(|r| r.countdown().is_some());
+                                if count != inbox.pending.len() || ticking {
+                                    cx.notify();
+                                }
+                                pending.is_some()
                             });
                             if !matches!(active, Ok(true)) {
                                 break;
                             }
                         })
                         .detach();
+                        app.sync_approval_rows(session, run);
                         app.notify_review(session, run, id);
                         cx.notify();
                     })
@@ -285,6 +306,7 @@ impl Inbox {
         })
         .detach();
         Self {
+            authorities: HashMap::new(),
             tx,
             applied,
             edits: Default::default(),
@@ -294,19 +316,14 @@ impl Inbox {
         }
     }
     pub(crate) fn can_steer(&self, run: MessageId) -> bool {
-        self.pending
-            .iter()
-            .filter(|r| r.run == run && r.live())
-            .all(|r| matches!(r.review, Review::Command))
+        !self.pending.iter().any(|r| r.run == run && r.live())
     }
-    // Dropping the sender withdraws the proposal; it can never grant consent.
-    pub(crate) fn withdraw_for_update(&mut self, run: MessageId) {
+    // A new instruction invalidates reusable consent, never a pending decision.
+    pub(crate) fn clear_grants_for_update(&mut self, run: MessageId) {
         self.grants.retain(|(_, _, id), _| *id != run);
-        self.pending
-            .retain(|r| r.run != run || !matches!(r.review, Review::Command));
-        self.reap();
     }
     pub fn finish(&mut self, run: MessageId) {
+        self.authorities.remove(&run);
         self.grants.retain(|(_, _, m), _| *m != run);
         self.pending.retain(|r| r.run != run);
         self.reap();
@@ -402,10 +419,22 @@ impl DesktopApp {
         if self.offline() || self.access_target() != Some(target) {
             return;
         }
-        if self.chat.active_in_current() {
+        let current = self.access();
+        if current == value {
+            return;
+        }
+        if self.chat.active_in_current()
+            && !matches!(
+                (current, value),
+                (
+                    PermissionMode::Full,
+                    PermissionMode::Ask | PermissionMode::ReadOnly
+                ) | (PermissionMode::Ask, PermissionMode::ReadOnly)
+            )
+        {
             self.notify_error(self.lang().pick(
-                "请先停止当前任务再更改权限",
-                "Stop the current task before changing access",
+                "请先停止当前任务再提高权限",
+                "Stop the current task before increasing access",
             ));
             return;
         }
@@ -418,6 +447,7 @@ impl DesktopApp {
             }
             AccessTarget::Single(session, server) => self.save_task_access(session, server, value),
         }
+        self.retire_stale_turns(cx);
         if value == PermissionMode::Full && self.requires_review() {
             self.runtime.events().notify(
                 rust_ops_common::events::NoticeLevel::Info,
@@ -650,6 +680,7 @@ impl DesktopApp {
         if a.review_target() != Some(key) || !a.decision_keys_enabled() {
             return;
         }
+        a.retire_stale_turns(cx);
         let still_active = a.chat.messages.last().is_some_and(|m| {
             a.chat
                 .current_active()
@@ -706,7 +737,9 @@ impl DesktopApp {
                 })
                 .is_ok()
             {
-                if matches!(receipt, Decision::Batch | Decision::Git) {
+                if matches!(item.review, Review::Command { reusable: true })
+                    && matches!(receipt, Decision::Batch | Decision::Git)
+                {
                     let grant = a
                         .workspace
                         .native
@@ -721,6 +754,7 @@ impl DesktopApp {
                     }
                 }
                 a.focus_composer(w, cx);
+                a.sync_approval_rows(key.0, item.run);
                 a.workspace.native.approvals.receipt = Some((key.0, key.1, id, receipt));
                 cx.spawn(async move |weak, cx| {
                     cx.background_executor()
@@ -759,9 +793,10 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn a_steer_retires_only_the_matching_command_and_never_approves_it() {
+    async fn a_supplement_cannot_replace_or_approve_a_waiting_command() {
         let (tx, rx) = async_channel::bounded(1);
         let mut inbox = Inbox {
+            authorities: Default::default(),
             tx,
             applied: async_channel::bounded(1).0,
             edits: Default::default(),
@@ -783,15 +818,17 @@ mod tests {
                 inbox.pending_reviews().collect::<Vec<_>>(),
                 vec![(gate.session, run, step)]
             );
-            assert!(inbox.can_steer(run));
-            inbox.withdraw_for_update(MessageId::new());
+            assert!(inbox.can_steer(MessageId::new()));
+            assert!(!inbox.can_steer(run));
+            inbox.clear_grants_for_update(run);
             assert!(inbox.waiting(gate.session));
-            inbox.withdraw_for_update(run);
+            assert_eq!(inbox.pending[0].id, step);
+            inbox.finish(run);
             assert!(!inbox.waiting(gate.session));
             #[cfg(windows)]
             assert!(inbox.pending_reviews().next().is_none());
         };
-        let (approved, _) = tokio::join!(gate.ask(step, &cmd, String::new(), vec![]), steer);
+        let (approved, _) = tokio::join!(gate.ask(step, &cmd, String::new(), vec![], false), steer);
         assert!(!approved);
     }
     #[tokio::test]
@@ -816,14 +853,14 @@ mod tests {
             r.reply.send(Response::approved()).unwrap()
         };
         let (accepted, _) = tokio::join!(
-            gate.ask(ToolCallId::new(), &call, String::new(), vec![]),
+            gate.ask(ToolCallId::new(), &call, String::new(), vec![], false),
             answer
         );
         assert!(accepted);
         drop(rx);
         assert!(
             !gate
-                .ask(ToolCallId::new(), &call, String::new(), vec![])
+                .ask(ToolCallId::new(), &call, String::new(), vec![], false)
                 .await
         )
     }

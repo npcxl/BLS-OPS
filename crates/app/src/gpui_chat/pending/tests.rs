@@ -281,3 +281,40 @@ impl DesktopApp {
         Ok(())
     }
 }
+
+#[test]
+fn new_inventory_questions_queue_without_changing_explicit_steering() {
+    for query in [
+        "查看我的k8s服务",
+        "查看nginx服务",
+        "帮我查看所有Docker服务",
+        "Show nginx status",
+        "然后再看看 Redis 服务",
+    ] {
+        assert!(queue_selected(None, query), "{query}");
+        assert!(!queue_selected(Some(false), query));
+        assert!(!should_append(
+            queue_selected(None, query),
+            false,
+            false,
+            false
+        ));
+        assert!(should_append(
+            queue_selected(None, query),
+            true,
+            false,
+            false
+        ));
+    }
+    for update in [
+        "只看运行中的容器",
+        "改为查看nginx服务",
+        "不要查看服务",
+        "更新到网站",
+        "查看服务器内存",
+        "",
+    ] {
+        assert!(!queue_selected(None, update), "{update}");
+        assert!(queue_selected(Some(true), update));
+    }
+}

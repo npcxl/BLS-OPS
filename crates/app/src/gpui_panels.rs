@@ -24,6 +24,8 @@ impl DesktopApp {
         let service_list = self.aux_tab == AuxTab::Services
             && self.workspace.service_preview.is_some()
             && self.selected_service().is_none();
+        let scroll_services =
+            !service_list && matches!(self.aux_tab, AuxTab::Services | AuxTab::Docker);
         let content: AnyElement = match self.aux_tab {
             AuxTab::Launcher => self.launcher(cx),
             AuxTab::Terminal => self.terminal_pane(cx),
@@ -68,8 +70,10 @@ impl DesktopApp {
             fade_content,
             div()
                 .w_full()
-                .flex_1()
-                .min_h(px(0.))
+                // Measure the whole detail, including asynchronously discovered paths.
+                // A flex_1 wrapper limits the scroll extent to the visible viewport.
+                .when(scroll_services, |d| d.flex_none().min_h_full())
+                .when(!scroll_services, |d| d.flex_1().min_h_0())
                 .flex()
                 .flex_col()
                 .child(content),
@@ -159,7 +163,7 @@ impl DesktopApp {
             )
             .child(
                 div()
-                    .id(scroll_key)
+                    .id(scroll_key.clone())
                     .flex_1()
                     .min_h(px(0.))
                     .when(
@@ -197,7 +201,21 @@ impl DesktopApp {
                                 a.attach_server_drop(paths, cx)
                             }))
                     })
-                    .child(content),
+                    .child(content)
+                    .map(|viewport| {
+                        if scroll_services {
+                            rust_ops_ui::motion::ScrollRegion::new(
+                                format!("services-{scroll_key}"),
+                                viewport,
+                                gpui_kit::base::ScrollbarAxis::Vertical,
+                                &p,
+                            )
+                            .fill()
+                            .into_any_element()
+                        } else {
+                            viewport.into_any_element()
+                        }
+                    }),
             )
             .when_some(self.file_loader(cx), |pane, loader| pane.child(loader))
             .when_some(self.connection_strip(true, cx), |pane, row| {

@@ -263,8 +263,6 @@ fn push_message_rows(
 
     let mut body = Vec::new();
     let mut rendered_until = 0usize;
-    let showing_services = m.presentation.service.is_some();
-    let check_totals = showing_services && m.service_kinds.len() >= 2;
     let mut has_long_code = false;
 
     for (part_ix, part) in m.parts.iter().enumerate() {
@@ -281,7 +279,7 @@ fn push_message_rows(
             }
             Part::Archive(card_ix) => {
                 let key = format!("archive-{}-{card_ix}", m.id);
-                if m.presentation.service.as_ref() == Some(&key) {
+                if m.presentation.at(part_ix).service.as_ref() == Some(&key) {
                     body.push(ChatRowKind::Archive {
                         part_ix,
                         card_ix: *card_ix,
@@ -328,10 +326,10 @@ fn push_message_rows(
                             continue;
                         }
                     }
-                    let service_totals_table = check_totals
+                    let service_totals_table = m.presentation.at(part_ix).service.is_some()
                         && raw_blocks
                             .get(item.block_index)
-                            .is_some_and(|raw| report::service_totals(raw, &m.service_kinds));
+                            .is_some_and(|raw| report::repeated_table(raw, m, part_ix));
                     body.push(ChatRowKind::TextBlock {
                         part_ix,
                         item_ix,
@@ -462,7 +460,7 @@ pub(super) fn render_split_row(
         } => {
             let content = if let Some(snapshot) = message.history_layout.cards.get(*card_ix) {
                 let key = format!("archive-{}-{card_ix}", message.id);
-                view.requested_services(view.presentation(), key, snapshot, true)
+                view.requested_services(view.presentation().at(*part_ix), key, snapshot, true)
             } else {
                 div()
             };
@@ -490,20 +488,8 @@ pub(super) fn render_split_row(
                     {
                         col = col.child(card);
                     }
-                    if let Some(key) = pres.service.as_ref() {
-                        for step in group {
-                            if step.step_id.to_string() != *key {
-                                continue;
-                            }
-                            if let Some(snapshot) = message.service_cards.get(&step.step_id) {
-                                col = col.child(view.requested_services(
-                                    pres,
-                                    key.clone(),
-                                    snapshot,
-                                    false,
-                                ));
-                            }
-                        }
+                    if let Some(card) = view.service_result(*part_ix, group) {
+                        col = col.child(card);
                     }
                 }
             }

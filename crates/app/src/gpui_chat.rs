@@ -31,7 +31,6 @@ mod timeline;
 mod turn;
 pub(crate) mod virtual_rows;
 pub(crate) use dock::bouncing_dots;
-use std::collections::BTreeSet;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 pub(crate) use timeline::activity;
@@ -71,10 +70,8 @@ pub(crate) struct RenderMessage {
     paths: Arc<PathLinks>,
     /// Precomputed last valid typed result indices per turn.
     result_index: results::ResultIndex,
-    /// Precomputed presentation decision from the preceding user request.
+    /// Results bound to the original request and each accepted supplement.
     presentation: presentation::Presentation,
-    /// Precomputed lowercase service kinds for `service_totals` table folding.
-    service_kinds: Arc<BTreeSet<String>>,
     /// Previous user request content used to compute `presentation`.
     prev_request: Arc<str>,
     /// Lock-free cache for user bubble >5 wrapped lines check: `(wrap_key | bit)`.
@@ -164,20 +161,11 @@ pub(crate) fn build_render_message_with_request(
     let presentation = presentation::Presentation::compute(
         prev_request,
         message.id,
+        &parts,
         &steps,
         &service_cards,
         &message.history_layout.cards,
     );
-    let service_kinds = if service_cards.is_empty() {
-        Arc::new(BTreeSet::new())
-    } else {
-        Arc::new(
-            service_cards
-                .values()
-                .flat_map(|s| s.items.iter().map(|item| item.kind.to_lowercase()))
-                .collect(),
-        )
-    };
     let finish = progress::Finish::assess(&message.steps, plan.as_deref(), question.is_some());
     RenderMessage {
         intermediate: progress::IntermediateFailures::collect(message, finish, &steps, &parts),
@@ -193,7 +181,6 @@ pub(crate) fn build_render_message_with_request(
         prepared,
         result_index,
         presentation,
-        service_kinds,
         prev_request: Arc::from(prev_request),
         user_long_cache: Arc::new(AtomicU64::new(0)),
         parts: Arc::new(parts),

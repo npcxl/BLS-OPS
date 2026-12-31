@@ -1,4 +1,6 @@
 //! Keep the original observation and load current config metadata separately.
+#[cfg(test)]
+mod instance_tests;
 mod rows;
 use super::services::{investigate, kind_label, service_icon, state_badge, state_label};
 use super::*;
@@ -29,7 +31,10 @@ impl ServicePreview {
     }
 }
 
-fn lookup<'a>(message: &'a RenderMessage, key: &str) -> Option<(&'a Snapshot, bool)> {
+pub(super) fn lookup<'a>(message: &'a RenderMessage, key: &str) -> Option<(&'a Snapshot, bool)> {
+    if let Some(list) = message.presentation.instances_for(key) {
+        return Some(list);
+    }
     for (i, snapshot) in message.history_layout.cards.iter().enumerate() {
         if key == format!("archive-{}-{i}", message.id) {
             return Some((snapshot, true));
@@ -333,8 +338,6 @@ impl DesktopApp {
                         .w_full()
                         .p(px(14.))
                         .rounded(px(8.))
-                        .border_1()
-                        .border_color(p.line)
                         .bg(p.surface1)
                         .font(mono_font())
                         .text_size(p.text(12.5))
@@ -412,8 +415,6 @@ impl DesktopApp {
                 .gap(px(12.))
                 .py(px(9.))
                 .text_size(p.text(13.))
-                .border_t_1()
-                .border_color(p.hairline)
                 .child(
                     div()
                         .w(p.text(if l == Language::En { 100. } else { 76. }))
@@ -469,8 +470,6 @@ impl DesktopApp {
                     .flex_col()
                     .rounded(px(8.))
                     .p(px(16.))
-                    .border_1()
-                    .border_color(p.line)
                     .bg(p.surface1)
                     .child(title)
                     .child(field(
@@ -519,8 +518,6 @@ impl DesktopApp {
                             .flex_col()
                             .gap(px(10.))
                             .rounded(px(8.))
-                            .border_1()
-                            .border_color(p.line)
                             .bg(p.surface1)
                             .p(px(14.))
                             .child(

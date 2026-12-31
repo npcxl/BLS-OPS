@@ -5,6 +5,24 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 impl Observed {
+    /// The inventory command emits ID, name, state, image and status, in order.
+    /// Archived free text and unrelated evidence cannot establish an image.
+    pub(crate) fn container_image(&self) -> Option<&str> {
+        if self.identity.is_empty()
+            || !(self.kind.eq_ignore_ascii_case("docker") || self.kind == "container")
+        {
+            return None;
+        }
+        let mut fields = self.evidence.split_whitespace();
+        if fields.next()? != self.identity
+            || fields.next()? != self.name
+            || fields.next()? != self.state
+        {
+            return None;
+        }
+        fields.next()
+    }
+
     pub(crate) fn attention(&self) -> bool {
         matches!(
             self.state.as_str(),
@@ -86,6 +104,16 @@ mod tests {
     use super::*;
     use crate::resources::build_snapshot;
     use rust_ops_common::ids::ServerId;
+
+    #[test]
+    fn image_is_bound_to_the_collected_container() {
+        let raw = format!("::containers\n{:064x}\tgateway\trunning\tregistry.local/nginx:stable\tUp 2 hours\t80/tcp", 4);
+        let mut snapshot = build_snapshot(ServerId::new(), "dev".into(), &raw, false).unwrap();
+        let item = &mut snapshot.items[0];
+        assert_eq!(item.container_image(), Some("registry.local/nginx:stable"));
+        item.identity = "unrelated".into();
+        assert_eq!(item.container_image(), None);
+    }
 
     #[test]
     fn complete_card_and_small_prompt_share_one_inspection() -> anyhow::Result<()> {

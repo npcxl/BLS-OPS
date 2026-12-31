@@ -1,31 +1,130 @@
 //! Inline results follow the current user's request. All observations remain in
 //! the transcript for the inspector, including when no card is shown.
+mod instances;
+mod kubernetes;
 use super::*;
 use crate::resources::Snapshot;
 use gpui::Div;
+use regex::Regex;
+use std::sync::LazyLock;
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+static NO_CARD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"不要卡片|不要显示|别展示|不需要卡片|只要文字|不要列表|no cards|text only").unwrap()
+});
+static IGNORE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"不看|(?:不用|不要|无需|不需要|别)(?:查|看|列|展|显)|do not show|don't show")
+        .unwrap()
+});
+
+pub(super) fn independent_query(text: &str) -> bool {
+    static START: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:(?:然后|另外|再|请|麻烦|帮我|给我|顺便|也|接着|接下来|please)[，,\s]*)*(?:查看|查询|看看|看下|看一下|检查|展示|显示|列出|列一下|(?:show|list|inspect|check)\b)").unwrap()
+    });
+    static TARGET: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"服务(?:[^器]|$)|容器|docker|systemd|k8s|kubernetes|\b(?:services?|containers?)\b",
+        )
+        .unwrap()
+    });
+    let text = text.trim().to_ascii_lowercase();
+    if text.is_empty() || IGNORE.is_match(&text) || rust_ops_agent::delivery::requested(&text) {
+        return false;
+    }
+    START.is_match(&text) && (TARGET.is_match(&text) || instances::requested(&text).is_some())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Presentation {
     pub deployment: bool,
+    sections: Vec<(usize, Section)>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(super) struct Section {
     pub service: Option<String>,
-    rows: Vec<usize>,
+    kubernetes: Option<kubernetes::Inventory>,
+    pub instances: Option<Arc<instances::Instances>>,
+    pub(super) rows: Vec<usize>,
 }
 
 impl Presentation {
+    pub(super) fn instances_for(&self, key: &str) -> Option<(&Snapshot, bool)> {
+        self.sections
+            .iter()
+            .filter_map(|(_, section)| section.instances.as_deref())
+            .find(|list| list.key == key)
+            .map(|list| (&list.data, list.history))
+    }
+
+    pub(super) fn at(&self, part: usize) -> &Section {
+        let end = self.sections.partition_point(|(start, _)| *start <= part);
+        &self.sections[end - 1].1
+    }
+
+    // The timeline already places accepted supplements between the exact step
+    // ranges. Use those boundaries for both live display and history replay.
     pub(super) fn compute(
+        request: &str,
+        id: MessageId,
+        parts: &[timeline::Part],
+        steps: &[AgentToolStep],
+        cards: &std::collections::HashMap<rust_ops_common::ids::ToolCallId, Snapshot>,
+        history: &[Snapshot],
+    ) -> Self {
+        let mut sections = Vec::new();
+        let mut query = request;
+        let (mut start, mut first, mut end) = (0, 0, 0);
+        for (i, part) in parts.iter().enumerate() {
+            match part {
+                timeline::Part::Activity(range) => end = range.end,
+                timeline::Part::Supplement(text) => {
+                    sections.push((
+                        start,
+                        Section::select(query, id, &steps[first..end], cards, &[]),
+                    ));
+                    (start, first, query) = (i + 1, end, text);
+                }
+                _ => {}
+            }
+        }
+        sections.push((
+            start,
+            Section::select(query, id, &steps[first..], cards, history),
+        ));
+        Self {
+            sections,
+            deployment: steps
+                .iter()
+                .any(|s| s.context.as_ref().is_some_and(|c| c.deployment.is_some())),
+        }
+    }
+}
+
+impl Section {
+    fn select(
         request: &str,
         id: MessageId,
         steps: &[AgentToolStep],
         service_cards: &std::collections::HashMap<rust_ops_common::ids::ToolCallId, Snapshot>,
         history_cards: &[Snapshot],
     ) -> Self {
-        let mut view = Self {
-            // A request may end at a version check without a deployment.
-            deployment: steps
-                .iter()
-                .any(|s| s.context.as_ref().is_some_and(|c| c.deployment.is_some())),
-            ..Default::default()
-        };
+        let mut view = Self::default();
+        if kubernetes::requested(request) {
+            view.kubernetes = kubernetes::Inventory::from_steps(steps);
+            return view;
+        }
+        if service_cards.is_empty() && history_cards.is_empty() {
+            return view;
+        }
+        if let Some(scope) = instances::requested(&request.to_ascii_lowercase()) {
+            if let Some((anchor, data)) =
+                instances::Instances::select(scope, id, steps, service_cards, history_cards)
+            {
+                view.service = Some(anchor);
+                view.instances = Some(Arc::new(data));
+            }
+            return view;
+        }
         for step in steps.iter().rev() {
             let Some(data) = service_cards.get(&step.step_id) else {
                 continue;
@@ -50,16 +149,6 @@ impl Presentation {
 // Keep original row indices. The inspector and every action resolve these
 // against the unfiltered snapshot, even when one named service was requested.
 fn request_rows(prompt: &str, data: &Snapshot) -> Option<Vec<usize>> {
-    use regex::Regex;
-    use std::sync::LazyLock;
-    static NO_CARD: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"不要卡片|不要显示|别展示|不需要卡片|只要文字|不要列表|no cards|text only")
-            .unwrap()
-    });
-    static IGNORE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"不看|(?:不用|不要|无需|不需要|别)(?:查|看|列|展|显)|do not show|don't show")
-            .unwrap()
-    });
     static QUERY: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
         r"查看|查询|显示|看看|看下|看一下|列出|列一下|检查|展示|哪些|是否运行|什么状态|运行情况|状态如何|状态怎么样|\b(show|list|inspect|status|check)\b").unwrap()
@@ -73,7 +162,7 @@ fn request_rows(prompt: &str, data: &Snapshot) -> Option<Vec<usize>> {
     });
     static DETAIL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-        r"日志|的\s*git|代码|端口|磁盘|内存|占用|报错|排查|修复|升级|重启|更新|异常原因|\b(logs?|disk|restart|troubleshoot)\b").unwrap()
+        r"日志|配置|站点|证书|的\s*git|代码|端口|磁盘|内存|占用|报错|排查|修复|升级|重启|更新|异常原因|\b(logs?|config|sites?|disk|restart|troubleshoot)\b").unwrap()
     });
     static GENERAL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
@@ -91,7 +180,8 @@ fn request_rows(prompt: &str, data: &Snapshot) -> Option<Vec<usize>> {
         if IGNORE.is_match(part) {
             continue;
         }
-        let list = LIST.is_match(part);
+        let list =
+            LIST.is_match(part) || (!delivery && rust_ops_agent::tools::docker_listing(part));
         let explicit = list || STATUS.is_match(part);
         if !explicit && (!QUERY.is_match(part) || delivery || DETAIL.is_match(part)) {
             continue;
@@ -106,7 +196,7 @@ fn request_rows(prompt: &str, data: &Snapshot) -> Option<Vec<usize>> {
         let mut containers = Vec::new();
         for (i, row) in data.items.iter().enumerate() {
             if docker && !data.docker_only {
-                if !row.kind.eq_ignore_ascii_case("docker") && row.kind != "container" {
+                if !instances::container(row) {
                     continue;
                 }
                 containers.push(i);
@@ -148,21 +238,59 @@ impl timeline::Timeline<'_> {
         &self.message.presentation
     }
 
+    pub(super) fn service_result(&self, part: usize, group: &[AgentToolStep]) -> Option<Div> {
+        let section = self.presentation().at(part);
+        if let Some(kube) = &section.kubernetes {
+            return group
+                .iter()
+                .find(|s| s.step_id == kube.step)
+                .map(|s| kube.render(self, s));
+        }
+        let key = section.service.as_ref()?;
+        let step = group.iter().find(|s| s.step_id.to_string() == *key)?;
+        let snapshot = self.message.service_cards.get(&step.step_id)?;
+        Some(self.requested_services(section, key.clone(), snapshot, false))
+    }
+
     pub(super) fn requested_services(
         &self,
-        view: &Presentation,
+        view: &Section,
         key: String,
         snapshot: &Snapshot,
         history: bool,
     ) -> Div {
+        if let Some(list) = view.instances.as_ref() {
+            return self.services(list.key.clone(), &list.data, list.history);
+        }
         if view.rows.is_empty() {
             return self.services(key, snapshot, history);
         }
         let l = self.lang;
-        let mut card = self.result_frame(
-            Icon::Server,
-            l.pick("服务状态", "Service status"),
-            snapshot.label.clone(),
+        let p = self.p;
+        let mut card = services::frame(p).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(9.))
+                .py(px(5.))
+                .child(Icon::Server.symbol(16., p.ai))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(p.text(14.))
+                        .child(l.pick("服务状态", "Service status")),
+                )
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(p.text(12.))
+                        .text_color(p.fg_muted)
+                        .child(snapshot.label.clone()),
+                ),
         );
         let expanded = self.app.workspace.expanded_services.contains(&key);
         let total = view.rows.len();

@@ -1,5 +1,28 @@
 use super::*;
 
+// Keep each distinct port mapping, collapsing only duplicate IPv4/IPv6
+// wildcard bindings. Original addresses remain available in the details.
+fn port_summary(ports: &[String]) -> String {
+    let mut values = Vec::new();
+    for port in ports {
+        let value = port
+            .strip_prefix("0.0.0.0:")
+            .or_else(|| port.strip_prefix(":::"))
+            .or_else(|| port.strip_prefix("[::]:"))
+            .unwrap_or(port);
+        let value = value.strip_suffix("/tcp").unwrap_or(value);
+        let short = match value.split_once("->") {
+            Some((host, target)) if host == target => host.to_owned(),
+            Some((host, target)) => format!("{host} → {target}"),
+            None => port.to_owned(),
+        };
+        if !values.contains(&short) {
+            values.push(short);
+        }
+    }
+    values.join(", ")
+}
+
 impl timeline::Timeline<'_> {
     // Keep the header fixed. Resolve visible rows by original snapshot index.
     pub(in crate::gpui_chat) fn panel_service_rows(
@@ -84,6 +107,8 @@ impl timeline::Timeline<'_> {
         let (list, side, compact) = surface.layout(chat_width, p.scale);
         let key = format!("{list}/{index}");
         let source = list.strip_prefix("panel-").unwrap_or(list);
+        let instances = self.presentation().instances_for(source).is_some();
+        let compact = compact || (!side && instances && chat_width < 465. * p.scale);
         let selected = self.app.config.ui.right_panel_visible
             && self.app.aux_tab == crate::gpui_app::AuxTab::Services
             && self.app.selected_service() == Some((id, source, index));
@@ -105,7 +130,7 @@ impl timeline::Timeline<'_> {
         for value in paths
             .iter()
             .copied()
-            .chain(item.ports.first().map(String::as_str))
+            .chain(item.ports.iter().map(String::as_str))
             .take(3)
         {
             hint.push('\n');
@@ -117,7 +142,22 @@ impl timeline::Timeline<'_> {
             .first()
             .copied()
             .or_else(|| item.ports.first().map(String::as_str));
-        let subline = if let Some(value) = location.filter(|_| side || compact) {
+        let subline = if instances {
+            let mut line = if item.kind == "systemd" {
+                l.pick("宿主机 · systemd", "Host · systemd").to_owned()
+            } else if compact && !item.ports.is_empty() {
+                kind.to_owned()
+            } else if let Some(image) = item.container_image() {
+                format!("Docker · {image}")
+            } else {
+                subline
+            };
+            if !item.ports.is_empty() {
+                line.push_str(" · ");
+                line.push_str(&port_summary(&item.ports));
+            }
+            line
+        } else if let Some(value) = location.filter(|_| side || compact) {
             let short = service_surface::abbreviated_location(value, compact);
             if compact || kind.is_empty() {
                 short
@@ -153,7 +193,7 @@ impl timeline::Timeline<'_> {
                         .child(subline),
                 )
             });
-        let body = body.when(!side && !compact, |d| {
+        let body = body.when(!instances && !side && !compact, |d| {
             let info = [
                 (Icon::Network, item.ports.first().map(String::as_str)),
                 (Icon::File, paths.first().copied()),
@@ -199,11 +239,14 @@ impl timeline::Timeline<'_> {
                 .text_color(p.fg_muted)
                 .line_height(p.text(17.))
                 .child(icon.symbol(if icon == Icon::Next { 12. } else { 14. }, p.fg_muted))
-                .when(!side && !compact && icon != Icon::Next, |d| d.child(label))
+                .when(!instances && !side && !compact && icon != Icon::Next, |d| {
+                    d.child(label)
+                })
         };
         let list = list.to_owned();
         let mut row = div()
             .id(format!("svc-{key}"))
+            .when(!side, |r| r.bg(p.content))
             .when(side, |d| d.h(p.text(54.)).overflow_hidden())
             .flex()
             .items_center()
@@ -215,9 +258,7 @@ impl timeline::Timeline<'_> {
             .py(px(7.))
             .gap(px(if compact || side { 6. } else { 10. }))
             .cursor_pointer()
-            .when(selected, |r| {
-                r.bg(p.active).child(rust_ops_ui::widgets::selection_bar(p))
-            })
+            .when(selected, |r| r.bg(p.active))
             .hover(move |r| r.bg(if selected { p.active } else { p.hover }))
             .aria_label(format!("{} {}", l.pick("详情", "Details"), item.name))
             .tooltip(crate::gpui_chrome::hint(p, &hint))
@@ -250,10 +291,12 @@ impl timeline::Timeline<'_> {
             })
             .child(
                 state_badge(p, item, l)
-                    .w(p.text(if l == Language::En { 103. } else { 65. }))
+                    .when(!compact, |badge| {
+                        badge.w(p.text(if l == Language::En { 103. } else { 65. }))
+                    })
                     .flex_none(),
             )
-            .when(!side, |r| {
+            .when(!side && !compact, |r| {
                 r.child(
                     action(Icon::Next, l.pick("详情", "Details"))
                         .id(format!("open-{key}"))
@@ -283,6 +326,7 @@ impl timeline::Timeline<'_> {
             row = row.child(
                 action(Icon::Refresh, l.pick("重新核验", "Recheck"))
                     .id(format!("recheck-{key}"))
+                    .aria_label(l.pick("重新核验", "Recheck"))
                     .tooltip(crate::gpui_chrome::hint(p, l.pick("重新核验", "Recheck")))
                     .on_click(move |_: &ClickEvent, _, cx: &mut App| {
                         cx.stop_propagation();
@@ -290,6 +334,26 @@ impl timeline::Timeline<'_> {
                     }),
             );
         }
-        div().w_full().min_w(px(0.)).my(px(1.)).child(row)
+        div()
+            .w_full()
+            .min_w(px(0.))
+            .my(px(if side { 1. } else { 2. }))
+            .child(row)
     }
+}
+
+#[test]
+fn mappings_keep_non_wildcard_addresses_and_distinct_protocols() {
+    let ports = [
+        "0.0.0.0:80->80/tcp",
+        ":::80->80/tcp",
+        "0.0.0.0:443->443/tcp",
+        "172.18.0.1:8091->80/tcp",
+        "443/udp",
+    ]
+    .map(str::to_owned);
+    assert_eq!(
+        port_summary(&ports),
+        "80, 443, 172.18.0.1:8091 → 80, 443/udp"
+    );
 }

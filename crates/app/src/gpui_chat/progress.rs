@@ -131,8 +131,7 @@ impl IntermediateFailures {
             return Self::default();
         }
 
-        // A progress sentence splits the timeline but doesn't reset an explicit
-        // objective. Unnamed checks have no identity outside their own section.
+        // Only explicit objectives can link a retry across separate rows.
         let mut goals = HashMap::<_, Vec<&AgentToolStep>>::new();
         let mut muted = HashSet::new();
         for part in parts {
@@ -148,14 +147,6 @@ impl IntermediateFailures {
                     .entry((ctx.server, phase))
                     .or_default()
                     .extend(section);
-            } else if quiet_checks(section) && section.last().is_some_and(|s| s.status == Succeeded)
-            {
-                muted.extend(
-                    section
-                        .iter()
-                        .filter(|s| s.status == Failed)
-                        .map(|s| s.step_id),
-                );
             }
         }
         let verified = delivery::verified(steps);
@@ -206,6 +197,21 @@ impl IntermediateFailures {
 
 impl RenderMessage {
     pub(super) fn quiet_row(&self, steps: &[AgentToolStep]) -> bool {
+        use AgentToolStatus::{Failed, Succeeded};
+        // A mixed group is an activity summary, not a verdict. Don't make its
+        // emphasis depend on which parallel check happened to finish last.
+        // The expanded sections and the turn outcome still show the failures.
+        if !self.cancelled
+            && self.error.is_none()
+            && steps.iter().any(|s| s.status == Failed)
+            && steps.iter().any(|s| s.status == Succeeded)
+            && steps.iter().all(|s| {
+                matches!(s.status, Succeeded | Failed)
+                    && s.context.as_ref().is_none_or(|c| c.deployment.is_none())
+            })
+        {
+            return true;
+        }
         self.intermediate.0.as_ref().is_some_and(|ids| {
             steps.iter().any(|s| ids.contains(&s.step_id))
                 && steps

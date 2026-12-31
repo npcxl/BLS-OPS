@@ -4,7 +4,9 @@ mod stages;
 mod wait;
 use super::*;
 use gpui::{Animation, AnimationExt, Div, WeakEntity};
+use gpui_kit::base::ScrollbarAxis;
 use rust_ops_common::ids::ToolCallId;
+use rust_ops_ui::motion::{AnimatedChevron, ScrollRegion};
 use rust_ops_ui::{markdown::MarkdownBlock, theme::mono_font};
 pub(super) use stages::objective;
 use std::time::Duration;
@@ -274,6 +276,16 @@ fn describe(
     }
     items.join(" · ")
 }
+// Keep the time label fixed as the pointer moves between rows.
+fn trailing_chevron(group: SharedString, open: bool, color: gpui::Rgba, motion: bool) -> Div {
+    div()
+        .size(px(12.))
+        .flex_none()
+        .opacity(0.)
+        .group_hover(group.clone(), |style| style.opacity(1.))
+        .child(AnimatedChevron::new(group, open, 12., color, motion))
+}
+
 #[derive(Clone, Copy)]
 enum Disclosure {
     Group,
@@ -340,8 +352,8 @@ impl Timeline<'_> {
                 Part::Archive(index) => {
                     let snapshot = &m.history_layout.cards[*index];
                     let key = format!("archive-{}-{index}", m.id);
-                    if view.service.as_ref() == Some(&key) {
-                        body = body.child(self.requested_services(view, key, snapshot, true));
+                    if view.at(i).service.as_ref() == Some(&key) {
+                        body = body.child(self.requested_services(view.at(i), key, snapshot, true));
                     }
                 }
                 Part::Text(blocks) => {
@@ -349,7 +361,7 @@ impl Timeline<'_> {
                         div()
                             .id(format!("text-{}-{i}", m.id))
                             .w_full()
-                            .child(self.report(i, blocks, view.service.is_some())),
+                            .child(self.report(i, blocks, view.at(i).service.is_some())),
                     )
                 }
                 Part::Activity(range) => {
@@ -364,20 +376,8 @@ impl Timeline<'_> {
                     if let Some(card) = self.result_card(range.clone(), latest, view.deployment) {
                         body = body.child(card);
                     }
-                    if let Some(key) = view.service.as_ref() {
-                        for step in group {
-                            if step.step_id.to_string() != *key {
-                                continue;
-                            }
-                            if let Some(snapshot) = m.service_cards.get(&step.step_id) {
-                                body = body.child(self.requested_services(
-                                    view,
-                                    key.clone(),
-                                    snapshot,
-                                    false,
-                                ));
-                            }
-                        }
+                    if let Some(card) = self.service_result(i, group) {
+                        body = body.child(card);
                     }
                 }
             }
@@ -501,7 +501,9 @@ impl Timeline<'_> {
         } else {
             icon.tinted(14., tone).into_any_element()
         };
+        let group: SharedString = format!("grp-ch-{key}").into();
         let mut header = div()
+            .group(group.clone())
             .id(format!("steps-{msg}-{key}"))
             .aria_label(summary.clone())
             .when(sections.len() > 1, |d| {
@@ -550,13 +552,7 @@ impl Timeline<'_> {
             }
         }
         let motion = self.app.config.ui.interface_motion && !self.reduce;
-        header = header.child(rust_ops_ui::motion::AnimatedChevron::new(
-            format!("grp-ch-{key}"),
-            expanded,
-            12.,
-            tone,
-            motion,
-        ));
+        header = header.child(trailing_chevron(group, expanded, tone, motion));
         let mut el = div().flex().flex_col().w_full().gap(px(4.)).child(header);
         if expanded && steps.iter().all(|s| s.tool == "parallel_inspections") {
             return el.child(rust_ops_ui::motion::enter_slide(
@@ -575,8 +571,8 @@ impl Timeline<'_> {
                 .max_h(px(352.))
                 .overflow_y_scroll()
                 .border_l_1()
-                .ml(px(6.))
                 .pl(px(10.))
+                .pr(px(10.))
                 .border_color(p.hairline);
             // Start at the current or first unresolved step. Explicit toggles win.
             let focus = running
@@ -619,7 +615,7 @@ impl Timeline<'_> {
                             .hover(move |d| d.bg(hover))
                             .text_size(p.text(12.))
                             .text_color(if warning { p.warning } else { p.fg_muted })
-                            .child(rust_ops_ui::motion::AnimatedChevron::new(
+                            .child(AnimatedChevron::new(
                                 format!("sec-ch-{key}"),
                                 open,
                                 12.,
@@ -649,7 +645,12 @@ impl Timeline<'_> {
                 -4.,
                 rust_ops_ui::motion::FAST,
                 motion,
-                div().w_full().child(list),
+                div().w_full().pl(px(6.)).child(ScrollRegion::new(
+                    format!("batch-scroll-{key}"),
+                    list,
+                    ScrollbarAxis::Vertical,
+                    p,
+                )),
             ));
         }
         el
@@ -688,59 +689,66 @@ impl Timeline<'_> {
         } else {
             icon.tinted(12., color).into_any_element()
         };
-        let mut entry = div().flex().flex_col().gap(px(4.)).w_full().child(
-            div()
-                .id(format!("tool-{key}"))
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(px(7.))
-                .rounded(px(6.))
-                .py(px(5.))
-                .px(px(6.))
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .text_size(p.text(12.))
-                .text_color(p.fg_muted)
-                .child(indicator)
-                .child(div().flex_none().text_color(p.fg_subtle).child(name))
-                .child(
-                    div()
-                        .min_w(px(0.))
-                        .flex_1()
-                        .truncate()
-                        .text_color(if succeeded { p.fg_muted } else { p.fg })
-                        .child(stages::step_label(s, waiting, l)),
-                )
-                .when(!succeeded, |row| {
-                    row.child(
+        let group: SharedString = format!("step-ch-{key}").into();
+        let mut entry = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .w_full()
+            .child(
+                div()
+                    .group(group.clone())
+                    .id(format!("tool-{key}"))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .rounded(px(6.))
+                    .py(px(5.))
+                    .px(px(6.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .text_size(p.text(12.))
+                    .text_color(p.fg_muted)
+                    .child(indicator)
+                    .child(div().flex_none().text_color(p.fg_subtle).child(name))
+                    .child(
                         div()
-                            .flex_none()
-                            .text_size(p.text(11.))
-                            .text_color(color)
-                            .child(status),
+                            .min_w(px(0.))
+                            .flex_1()
+                            .truncate()
+                            .text_color(if succeeded { p.fg_muted } else { p.fg })
+                            .child(stages::step_label(s, waiting, l)),
                     )
-                })
-                .when_some(s.elapsed_ms, |el, ms| {
-                    el.child(
-                        div()
-                            .flex_none()
-                            .text_size(p.text(11.5))
-                            .text_color(p.fg_subtle)
-                            .child(elapsed(ms)),
-                    )
-                })
-                .child(rust_ops_ui::motion::AnimatedChevron::new(
-                    format!("step-ch-{key}"),
-                    open,
-                    12.,
-                    p.fg_subtle,
-                    self.app.config.ui.interface_motion && !self.reduce,
-                ))
-                .on_click(move |_: &ClickEvent, w, cx| {
-                    toggle(&owner, msg, key, Disclosure::Output(!open), w, cx)
-                }),
-        );
+                    .when(!succeeded, |row| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .text_size(p.text(11.))
+                                .text_color(color)
+                                .child(status),
+                        )
+                    })
+                    .when_some(s.elapsed_ms, |el, ms| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .text_size(p.text(11.5))
+                                .text_color(p.fg_subtle)
+                                .child(elapsed(ms)),
+                        )
+                    })
+                    .child(trailing_chevron(
+                        group,
+                        open,
+                        p.fg_subtle,
+                        self.app.config.ui.interface_motion && !self.reduce,
+                    ))
+                    .on_click(move |_: &ClickEvent, w, cx| {
+                        toggle(&owner, msg, key, Disclosure::Output(!open), w, cx)
+                    }),
+            );
         if open {
             let output = if let Some(data) = self.message.service_cards.get(&s.step_id) {
                 data.items
@@ -829,19 +837,25 @@ impl Timeline<'_> {
                                 }),
                         ),
                 )
-                .child(
+                .child(ScrollRegion::new(
+                    format!("log-scroll-{key}"),
                     div()
                         .id(format!("log-{key}"))
+                        .w_full()
                         .max_h(px(180.))
                         .overflow_scroll()
-                        .px(px(10.))
-                        .py(px(8.))
+                        .pl(px(10.))
+                        .pr(px(14.))
+                        .pt(px(8.))
+                        .pb(px(12.))
                         .font(mono_font())
                         .text_size(p.text(12.))
                         .line_height(relative(1.5))
                         .text_color(p.fg)
                         .child(output),
-                );
+                    ScrollbarAxis::Both,
+                    p,
+                ));
             entry = entry.child(rust_ops_ui::motion::enter_slide(
                 format!("log-open-{key}"),
                 0.,

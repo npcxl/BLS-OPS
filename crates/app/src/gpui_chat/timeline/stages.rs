@@ -431,7 +431,9 @@ mod tests {
         ] {
             msg.steps[43].status = status;
             let unresolved = build_render_message(&msg);
-            assert!(!unresolved.quiet_row(&unresolved.steps[22..38]));
+            // A mixed summary is neutral, but its failed change alone has
+            // not been recovered by an unrelated or incomplete later call.
+            assert!(!unresolved.quiet_row(&unresolved.steps[26..27]));
         }
         msg.steps[43].status = AgentToolStatus::Succeeded;
         for (streaming, cancelled, error) in [
@@ -443,8 +445,57 @@ mod tests {
             msg.cancelled = cancelled;
             msg.error = error;
             let interrupted = build_render_message(&msg);
-            assert!(!interrupted.quiet_row(&interrupted.steps[..22]));
+            assert!(!interrupted.quiet_row(&interrupted.steps[2..3]));
+            assert_eq!(interrupted.quiet_row(&interrupted.steps[..22]), streaming);
         }
+    }
+
+    #[test]
+    fn mixed_activity_is_neutral_without_hiding_failures_in_details() {
+        use crate::gpui_chat::build_render_message;
+        let mut msg = reply(4);
+        for step in &mut msg.steps {
+            step.context.as_mut().unwrap().phase = Some((0, "交叉核对进程与 K8s 入口".into()));
+        }
+        for streaming in [true, false] {
+            msg.streaming = streaming;
+            for index in 0..4 {
+                msg.steps[index].status = AgentToolStatus::Failed;
+                let m = build_render_message(&msg);
+                let quiet = m.quiet_row(&m.steps);
+                assert!(quiet);
+                assert_eq!(
+                    heading(&m.steps, streaming, false, Language::Zh, quiet),
+                    "交叉核对进程与 K8s 入口 · 4 项检查"
+                );
+                assert!(
+                    !heading(&m.steps, streaming, false, Language::En, quiet).contains("failed")
+                );
+                assert!(section_title(&m.steps, streaming, Language::Zh).contains("1 项失败"));
+                assert_eq!(*m.steps, msg.steps);
+                msg.steps[index].status = AgentToolStatus::Succeeded;
+            }
+        }
+        msg.steps[0].status = AgentToolStatus::Failed;
+        for status in [
+            AgentToolStatus::Blocked,
+            AgentToolStatus::Unapproved,
+            AgentToolStatus::Running,
+        ] {
+            msg.steps[1].status = status;
+            let m = build_render_message(&msg);
+            assert!(!m.quiet_row(&m.steps));
+        }
+        msg.steps[1].status = AgentToolStatus::Succeeded;
+        msg.steps[0].context.as_mut().unwrap().deployment = Some(DeploymentStage::Verify);
+        let m = build_render_message(&msg);
+        assert!(!m.quiet_row(&m.steps));
+        for step in &mut msg.steps {
+            step.context.as_mut().unwrap().deployment = None;
+            step.status = AgentToolStatus::Failed;
+        }
+        let m = build_render_message(&msg);
+        assert!(!m.quiet_row(&m.steps));
     }
 
     #[test]

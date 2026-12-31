@@ -124,6 +124,18 @@ pub(super) fn service_icon(kind: &str) -> Icon {
     }
 }
 
+pub(super) fn frame(p: &OpsPalette) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .rounded(px(12.))
+        .bg(p.fg.opacity(if p.dark { 0.055 } else { 0.036 }))
+        .text_color(p.fg)
+        .p(px(8.))
+}
+
 impl timeline::Timeline<'_> {
     fn toggle_card_search(
         &self,
@@ -216,7 +228,13 @@ impl timeline::Timeline<'_> {
         };
         let saved = history || (!self.message.streaming && self.app.file_target().is_none());
         let docker_only = snapshot.docker_only;
-        let subtitle = if docker_only {
+        let instances = self
+            .presentation()
+            .instances_for(key.strip_prefix("panel-").unwrap_or(&key))
+            .is_some();
+        let subtitle = if instances {
+            l.pick("Nginx 实例", "Nginx instances")
+        } else if docker_only {
             l.pick("Docker 容器", "Docker containers")
         } else {
             l.pick("服务清单", "Services")
@@ -302,7 +320,7 @@ impl timeline::Timeline<'_> {
             .pb(px(10.))
             .text_size(p.text(12.))
             .text_color(p.fg_muted)
-            .child(Icon::Server.tinted(16., p.ai))
+            .child(if instances { Icon::Globe } else { Icon::Server }.tinted(16., p.ai))
             .child(
                 div()
                     .flex_none()
@@ -378,7 +396,8 @@ impl timeline::Timeline<'_> {
                     }),
             );
         }
-        if self.app.selected_server == Some(server)
+        if !instances
+            && self.app.selected_server == Some(server)
             && !history
             && self.app.file_target().is_some_and(|t| t.1 == server)
         {
@@ -399,14 +418,11 @@ impl timeline::Timeline<'_> {
                     }),
             );
         }
-        let mut card = rust_ops_ui::widgets::card(p)
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .p(px(6.))
-            .child(header.flex_none());
-        if let Some(types) = self.service_kinds(&key, snapshot, kind) {
-            card = card.child(types);
+        let mut card = frame(p).child(header.flex_none());
+        if side || !instances || snapshot.items.len() > PREVIEW || narrowed {
+            if let Some(types) = self.service_kinds(&key, snapshot, kind) {
+                card = card.child(types);
+            }
         }
         let filters = [
             (
@@ -457,9 +473,7 @@ impl timeline::Timeline<'_> {
                         .h(p.text(30.))
                         .px(px(9.))
                         .bg(p.content)
-                        .border_1()
-                        .border_color(p.line)
-                        .in_focus(|style| style.border_color(p.accent))
+                        .in_focus(|style| style.bg(p.accent_soft))
                         .child(Icon::Search.symbol(13., p.fg_muted))
                         .child(
                             div()
@@ -508,9 +522,7 @@ impl timeline::Timeline<'_> {
                     .px(px(9.))
                     .h(p.text(30.))
                     .bg(p.content)
-                    .border_1()
-                    .border_color(p.line)
-                    .in_focus(|style| style.border_color(p.accent))
+                    .in_focus(|style| style.bg(p.accent_soft))
                     .text_size(p.text(12.))
                     .text_color(p.fg_subtle)
                     .child(Icon::Search.symbol(13., p.fg_muted));
@@ -560,21 +572,10 @@ impl timeline::Timeline<'_> {
                         .flex_none()
                         .text_size(p.text(13.))
                         .text_color(if selected { p.fg } else { p.fg_muted })
-                        .when(selected && side, |b| {
+                        .when(selected, |b| {
                             b.bg(p.accent_soft)
                                 .text_color(p.accent)
                                 .font_weight(FontWeight::SEMIBOLD)
-                        })
-                        .when(selected && !side, |b| {
-                            b.font_weight(FontWeight::SEMIBOLD).child(
-                                div()
-                                    .absolute()
-                                    .bottom(px(0.))
-                                    .h(px(3.))
-                                    .w(px(18.))
-                                    .rounded_full()
-                                    .bg(p.accent),
-                            )
                         })
                         .child(title)
                         .child(
@@ -624,9 +625,7 @@ impl timeline::Timeline<'_> {
                         }),
                 );
             }
-            card = card
-                .child(strip.flex_none())
-                .child(div().mx(px(8.)).flex_none().h(px(1.)).bg(p.hairline));
+            card = card.child(strip.flex_none());
         }
         let visible = shown(count, expanded);
         if count == 0 {
@@ -667,7 +666,21 @@ impl timeline::Timeline<'_> {
                 .filter(|(i, r)| matches(*i, r, filter))
                 .map(|(i, _)| (i, changed.get(&i).cloned()))
                 .collect();
-            return card.child(self.panel_service_rows(key, positions, width));
+            return card.child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .pr(px(9.))
+                    .child(self.panel_service_rows(key, positions, width))
+                    .child(rust_ops_ui::motion::list_scrollbar(
+                        "service-list-scrollbar",
+                        &self.app.workspace.service_scroll,
+                        p,
+                    )),
+            );
         }
         for (index, item) in rows
             .into_iter()

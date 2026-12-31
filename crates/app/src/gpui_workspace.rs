@@ -82,7 +82,7 @@ pub(crate) struct WorkspaceUi {
             crate::gpui_chat::pending::Scope,
         ),
     >,
-    pub prefer_queue: std::collections::HashSet<SessionId>,
+    pub prefer_queue: std::collections::HashMap<SessionId, bool>,
     pub input_usage: HashMap<SessionId, (usize, bool, Option<u64>)>,
     pub interruptions: crate::checkpoint::Interruptions,
     pub model_retry: std::collections::HashMap<rust_ops_common::ids::MessageId, (usize, usize)>,

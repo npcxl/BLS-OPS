@@ -247,9 +247,9 @@ fn required_string(object: &serde_json::Map<String, Value>, key: &str) -> Result
         .ok_or_else(|| format!("缺少必填字符串参数 {key}"))
 }
 
-// Older models can still emit view=services for a plain Docker listing.
-// Only narrow an unambiguous list request, leaving mixed investigations to the agent.
-pub(crate) fn docker_listing(input: &str) -> bool {
+/// Shared by tool selection and card presentation. Only narrow a plain
+/// Docker inventory request, leaving mixed investigations to the agent.
+pub fn docker_listing(input: &str) -> bool {
     let mut s = input
         .trim()
         .trim_end_matches(['。', '！', '？', '.', '?', '!'])
@@ -261,7 +261,10 @@ pub(crate) fn docker_listing(input: &str) -> bool {
         &[
             "查看一下",
             "查看",
+            "看一下",
             "列出",
+            "列一下",
+            "检查",
             "看看",
             "看下",
             "查询",
@@ -270,6 +273,7 @@ pub(crate) fn docker_listing(input: &str) -> bool {
             "show",
             "check",
         ],
+        &["我的", "当前的", "当前", "这台服务器上的", "服务器上的"][..],
         &[
             "所有的",
             "所有",
@@ -290,11 +294,16 @@ pub(crate) fn docker_listing(input: &str) -> bool {
     let target = target.strip_prefix('的').unwrap_or(target);
     matches!(
         target,
-        "服务"
+        "" | "服务"
             | "容器"
             | "服务列表"
             | "容器列表"
             | "服务清单"
+            | "容器清单"
+            | "服务卡片"
+            | "容器卡片"
+            | "服务状态"
+            | "容器状态"
             | "所有服务"
             | "所有容器"
             | "containers"
@@ -337,6 +346,9 @@ mod inventory_scope {
             "查看所有docker服务",
             "帮我查看所有的 Docker 容器。",
             "list all docker containers",
+            "查看我的 Docker 服务",
+            "看一下 Docker 的容器列表。",
+            "查看docker",
         ] {
             assert!(super::docker_listing(text))
         }
@@ -344,6 +356,8 @@ mod inventory_scope {
             "查看所有服务",
             "查看所有Docker服务和systemd",
             "检查Docker与宿主机端口",
+            "查看 Docker 中的 Nginx 服务",
+            "重启我的docker服务",
             "不含 Docker 服务",
         ] {
             assert!(!super::docker_listing(text))

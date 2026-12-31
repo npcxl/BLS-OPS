@@ -88,8 +88,12 @@ fn preview(text: &str) -> SharedString {
     }
     short.into()
 }
-// Only an explicit opt-out queues normal text. Readiness is rechecked at
-// submission because the target, task and permissions can change while typing.
+// A new inventory request needs its own answer. Ordinary steering stays in
+// this turn. An explicit choice in either direction wins over the default.
+fn queue_selected(choice: Option<bool>, text: &str) -> bool {
+    choice.unwrap_or_else(|| super::presentation::independent_query(text))
+}
+
 fn should_append(queue_selected: bool, force_append: bool, files: bool, plan: bool) -> bool {
     !files && !plan && (force_append || !queue_selected)
 }
@@ -374,9 +378,10 @@ impl DesktopApp {
             return;
         }
         let files = self.workspace.attachments.remove(&session);
+        let queue = queue_selected(self.workspace.prefer_queue.get(&session).copied(), &text);
         let mut item = Pending::new(after, self.send_scope(), draft, files);
         if should_append(
-            self.workspace.prefer_queue.contains(&session),
+            queue,
             steer,
             item.files.is_some() || item.message_file,
             item.requests_plan,
@@ -586,7 +591,8 @@ impl DesktopApp {
         let plan = crate::workflow::requests_plan(&text);
         let files = self.has_files() || rust_ops_ai::message_file::over_limit(&text);
         let enabled = !files && !plan && self.steer_target().is_some();
-        let steer = enabled && !self.workspace.prefer_queue.contains(&id);
+        let choice = self.workspace.prefer_queue.get(&id).copied();
+        let steer = enabled && !queue_selected(choice, &text);
         let label = if steer {
             l.pick("追加消息", "Append")
         } else {
@@ -611,6 +617,11 @@ impl DesktopApp {
             l.pick(
                 "追加到当前任务。本轮正常结束时若未接收，将排队发送。点击切换为排队",
                 "Steer this turn. Unread, unexpired messages queue after a clean finish. Click to queue.",
+            )
+        } else if choice.is_none() {
+            l.pick(
+                "独立查询将在本轮返回结果后发送。点击或按 Alt+Enter 追加到本轮",
+                "Send this query after the current result. Click or press Alt+Enter to append.",
             )
         } else {
             l.pick(
@@ -640,9 +651,7 @@ impl DesktopApp {
                 b.cursor_pointer()
                     .hover(move |h| h.bg(p.hover))
                     .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
-                        if !a.workspace.prefer_queue.remove(&id) {
-                            a.workspace.prefer_queue.insert(id);
-                        }
+                        a.workspace.prefer_queue.insert(id, steer);
                         cx.notify();
                     }))
             })

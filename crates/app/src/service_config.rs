@@ -339,8 +339,6 @@ impl DesktopApp {
             .flex()
             .flex_col()
             .rounded(px(8.))
-            .border_1()
-            .border_color(p.line)
             .bg(p.surface1)
             .p(px(14.))
             .gap(px(8.))
@@ -617,13 +615,16 @@ impl DesktopApp {
                                 "仅显示部分配置项，敏感和未知内容已隐藏。",
                                 "Selected directives only. Sensitive and unknown content hidden.",
                             )))
-                            .child(
+                            .child(rust_ops_ui::motion::ScrollRegion::new(
+                                format!("config-preview-{request}-{index}"),
                                 div()
                                     .id(("config-text", index))
+                                    .w_full()
                                     .max_h(px(300.))
                                     .overflow_y_scroll()
                                     .rounded_md()
                                     .p(px(10.))
+                                    .pr(px(15.))
                                     .bg(p.surface2)
                                     .font(mono_font())
                                     .child(
@@ -633,7 +634,9 @@ impl DesktopApp {
                                         )
                                         .in_paint_order(),
                                     ),
-                            ),
+                                gpui_kit::base::ScrollbarAxis::Vertical,
+                                &p,
+                            )),
                     })
                 }
                 card = card.child(row);

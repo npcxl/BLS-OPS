@@ -709,37 +709,135 @@ impl<H: gpui_base::ScrollbarHandle + Clone + 'static> RenderOnce for FadingScrol
             cx,
         )
         .clamp(0.0, 1.0);
-        let rest_alpha = if self.dark { 0.30 } else { 0.28 } * alpha;
-        let hover_alpha = if self.dark { 0.50 } else { 0.46 } * alpha;
-        let thumb: gpui::Hsla = self.fg.opacity(rest_alpha).into();
-        let thumb_hover: gpui::Hsla = self.fg.opacity(hover_alpha).into();
-        let clear: gpui::Hsla = gpui::transparent_black();
-        gpui_base::Scrollbar::vertical(&self.handle)
+        let bar = gpui_base::Scrollbar::vertical(&self.handle)
             .id(self.id)
             .mode(if alpha > 0.01 {
                 gpui_base::ScrollbarMode::Always
             } else {
                 gpui_base::ScrollbarMode::Hover
-            })
-            .styles(move |s| {
-                s.track(|t| t.bg(clear).border_color(clear).width(px(10.)))
-                    .track_hover(|t| t.bg(clear).border_color(clear).width(px(12.)))
-                    .track_active(|t| t.bg(clear).border_color(clear).width(px(12.)))
-                    .thumb(|t| t.bg(thumb).width(px(5.)).inset(px(2.)).radius(px(99.)))
-                    .thumb_hover(|t| {
-                        t.bg(thumb_hover)
-                            .width(px(7.))
-                            .inset(px(2.))
-                            .radius(px(99.))
-                    })
-                    .thumb_active(|t| {
-                        t.bg(thumb_hover)
-                            .width(px(7.))
-                            .inset(px(2.))
-                            .radius(px(99.))
-                    })
-            })
+            });
+        style_scrollbar(bar, self.fg, self.dark, alpha)
     }
+}
+
+/// A bounded viewport with a draggable thumb whenever content overflows.
+/// Keep the offset per region across redraws, without storing a handle for
+/// every step in the transcript.
+#[derive(IntoElement)]
+pub struct ScrollRegion {
+    id: SharedString,
+    content: gpui::Stateful<Div>,
+    axis: gpui_base::ScrollbarAxis,
+    fill: bool,
+    fg: Rgba,
+    dark: bool,
+}
+
+impl ScrollRegion {
+    /// The content supplies its own maximum height and overflow behavior.
+    pub fn new(
+        id: impl Into<SharedString>,
+        content: gpui::Stateful<Div>,
+        axis: gpui_base::ScrollbarAxis,
+        p: &OpsPalette,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            content,
+            axis,
+            fill: false,
+            fg: p.fg,
+            dark: p.dark,
+        }
+    }
+
+    /// Fill the remaining space in a column, leaving the toolbar outside the viewport.
+    pub fn fill(mut self) -> Self {
+        self.fill = true;
+        self
+    }
+}
+
+impl RenderOnce for ScrollRegion {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(format!("{}-offset", self.id), cx, |_, _| {
+            gpui::ScrollHandle::new()
+        });
+        let handle = state.read(cx);
+        let scroll = handle.clone();
+        let last = std::cell::Cell::new(handle.offset());
+        let bar = gpui_base::Scrollbar::new(handle)
+            .axis(self.axis)
+            .id("region-thumb")
+            .mode(gpui_base::ScrollbarMode::Always);
+        div()
+            .id(self.id)
+            .relative()
+            .w_full()
+            .min_w_0()
+            .when(self.fill, |d| d.flex().flex_col().flex_1().min_h_0())
+            .when(!self.fill, |d| d.flex_none())
+            .overflow_hidden()
+            // GPUI applies the wheel delta to the child before bubbling it.
+            // Pass it on to the batch or transcript only at the boundary.
+            .on_scroll(move |_, _, cx| {
+                let offset = scroll.offset();
+                let max = scroll.max_offset();
+                let bounded = point(
+                    offset.x.clamp(-max.x, px(0.)),
+                    offset.y.clamp(-max.y, px(0.)),
+                );
+                scroll.set_offset(bounded);
+                if last.replace(bounded) != bounded {
+                    cx.stop_propagation();
+                }
+            })
+            .child(self.content.track_scroll(handle))
+            .child(style_scrollbar(bar, self.fg, self.dark, 1.))
+    }
+}
+
+/// Scrollbars on virtual lists must track the list's existing handle.
+pub fn list_scrollbar(
+    id: &'static str,
+    handle: &gpui::UniformListScrollHandle,
+    p: &OpsPalette,
+) -> gpui_base::Scrollbar {
+    let bar = gpui_base::Scrollbar::vertical(handle)
+        .id(id)
+        .mode(gpui_base::ScrollbarMode::Always);
+    style_scrollbar(bar, p.fg, p.dark, 1.)
+}
+
+fn style_scrollbar(
+    bar: gpui_base::Scrollbar,
+    fg: Rgba,
+    dark: bool,
+    alpha: f32,
+) -> gpui_base::Scrollbar {
+    let rest_alpha = if dark { 0.30 } else { 0.28 } * alpha;
+    let hover_alpha = if dark { 0.50 } else { 0.46 } * alpha;
+    let thumb: gpui::Hsla = fg.opacity(rest_alpha).into();
+    let thumb_hover: gpui::Hsla = fg.opacity(hover_alpha).into();
+    let clear: gpui::Hsla = gpui::transparent_black();
+    bar.styles(move |s| {
+        s.track(|t| t.bg(clear).border_color(clear).width(px(10.)))
+            .track_hover(|t| t.bg(clear).border_color(clear).width(px(12.)))
+            .track_active(|t| t.bg(clear).border_color(clear).width(px(12.)))
+            .thumb(|t| t.bg(thumb).width(px(5.)).inset(px(2.)).radius(px(99.)))
+            .thumb_hover(|t| {
+                t.bg(thumb_hover)
+                    .width(px(7.))
+                    .inset(px(2.))
+                    .radius(px(99.))
+            })
+            .thumb_active(|t| {
+                t.bg(thumb_hover)
+                    .width(px(7.))
+                    .inset(px(2.))
+                    .radius(px(99.))
+            })
+    })
 }
 
 /// Subtle one-shot horizontal shake for a notification bell when unread count increases.

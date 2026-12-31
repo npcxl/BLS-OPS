@@ -233,15 +233,8 @@ pub enum AgentError {
 
 const TOOL_OUTPUT_LIMIT: usize = 12_000;
 
-fn tail_truncate(text: &str, max_chars: usize) -> String {
-    let count = text.chars().count();
-    if count <= max_chars {
-        return text.to_owned();
-    }
-    let skip = count - max_chars;
-    let tail: String = text.chars().skip(skip).collect();
-    format!("…（前 {skip} 字符已省略，保留尾部）\n{tail}")
-}
+mod receipt;
+use receipt::tail_truncate;
 
 mod skills;
 pub use skills::catalog as builtin_skills;
@@ -478,13 +471,8 @@ async fn run_loop(
     let mut silent_calls = 0usize;
     // Apply this only to the next visible response. Some providers emit a
     // tool-only round first, so don't consume the instruction on a silent call.
-    const STEERING_REPLY: &str = "\n用户在任务中途补充了要求。结合原目标、最新几条补充和实际回执判断意图。\
-        在下一批工具调用前先用一两句自然的正文回应，点明当前具体进展和接下来要做的事。\
-        若是新增事项，说明先完成哪一步、再做哪件事；若是纠正或替换，说明原来哪一步不再继续、改为怎么做，保留不冲突的目标。\
-        用户只问进展就直接回答，要求停止就不再执行相关操作。多条补充合并回应，冲突时以最新要求为准。\
-        只根据实际结果说明，区分尚未执行、进行中和已完成，不重复执行，不声称已撤销实际发生的操作。\
-        不要只说收到、已追加或复述原话，不展示内部推理，仍遵守原权限和审批。";
     let mut explain_update = false;
+    let mut update_guide = String::new();
     let mut evidence = EvidenceRequests::default();
     loop {
         round += 1;
@@ -496,6 +484,7 @@ async fn run_loop(
                 outline = outline::Outline::default();
                 silent_calls = 0;
                 explain_update = true;
+                update_guide = skills::steering(&text);
                 messages.push(ChatTurn::new("user", text));
             }
         }
@@ -503,7 +492,7 @@ async fn run_loop(
         // guidance separate from it and use the existing model request.
         let system_len = messages[0].content.len();
         if explain_update {
-            messages[0].content.push_str(STEERING_REPLY);
+            messages[0].content.push_str(&update_guide);
         }
         if silent_calls >= 6 {
             messages[0].content.push_str(outline::REVIEW);
@@ -857,15 +846,14 @@ async fn run_loop(
                     continue;
                 }
             }
-            let summary = invocation.summary();
             let label = invocation.tool_name();
             let running = AgentToolStep {
                 context: node_context,
                 content_offset: 0,
                 elapsed_ms: None,
                 step_id,
-                tool: invocation.tool_name().to_owned(),
-                summary: summary.clone(),
+                tool: label.to_owned(),
+                summary: invocation.summary(),
                 status: AgentToolStatus::Running,
                 output: String::new(),
             };
@@ -973,24 +961,19 @@ async fn run_loop(
                 inspected = true;
             }
             observer.on_step(&AgentToolStep {
-                context: running.context.clone(),
-                content_offset: 0,
-                elapsed_ms: None,
-                step_id,
-                tool: label.to_owned(),
-                summary,
                 status: if outcome.success {
                     AgentToolStatus::Succeeded
                 } else {
                     failure
                 },
-                output: if outcome.success && label == "service_snapshot" {
-                    outcome
-                        .service_card
-                        .unwrap_or_else(|| outcome.content.clone())
-                } else {
-                    tail_truncate(&outcome.content, 2000)
-                },
+                output: receipt::display(
+                    label,
+                    &running.summary,
+                    outcome.success,
+                    &outcome.content,
+                    outcome.service_card,
+                ),
+                ..running
             });
             if cancel.is_cancelled() {
                 return Err(AgentError::Ai(AiError::Cancelled));

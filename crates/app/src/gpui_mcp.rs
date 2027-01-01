@@ -354,7 +354,7 @@ impl DesktopApp {
                     .flex_col()
                     .gap(px(12.))
                     .py(px(65.))
-                    .child(Icon::Network.tinted(32., p.fg_subtle))
+                    .child(Icon::Modules.tinted(32., p.fg_subtle))
                     .child("MCP Registry")
                     .child(note(
                         &p,

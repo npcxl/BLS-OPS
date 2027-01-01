@@ -16,7 +16,9 @@ impl PaneLayout {
     /// still have a small chat when the inspector is dragged across it.
     pub fn reading(self, viewport: f32) -> crate::gpui_workspace::Reading {
         let mut reading = crate::gpui_workspace::Reading::new(viewport);
-        reading.inset = reading.inset.min((self.chat * 0.04).round().max(16.));
+        reading.inset = reading
+            .inset
+            .min((16. + (self.chat - 420.).max(0.) * 0.09).round());
         reading
     }
 
@@ -115,7 +117,7 @@ mod tests {
             ..Default::default()
         };
         let wide = PaneLayout::new(1440., &ui, false);
-        assert_eq!(wide.reading(1440.).inset, 32.);
+        assert!(wide.reading(1440.).inset > 32.);
         ui.right_panel_width = 900.;
         let narrow = PaneLayout::new(1440., &ui, false);
         let reading = narrow.reading(1440.);

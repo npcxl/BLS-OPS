@@ -182,7 +182,7 @@ impl Inventory {
         };
         let mut card = services::frame(p).child(
             line()
-                .child(Icon::Network.symbol(16., p.ai))
+                .child(Icon::Kubernetes.symbol(22., p.ai))
                 .child(
                     div()
                         .min_w_0()

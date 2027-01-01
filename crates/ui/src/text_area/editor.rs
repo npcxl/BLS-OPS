@@ -21,6 +21,7 @@ pub(super) struct History {
     undo: VecDeque<Frame>,
     redo: Vec<Frame>,
     pub(super) syntax: Option<(String, theme::OpsPalette)>,
+    pub(super) viewport: Option<Pixels>,
 }
 
 impl History {
@@ -50,6 +51,15 @@ impl TextArea {
         Some(self.selected_range.clone())
     }
 
+    pub fn set_file_viewport(&mut self, height: Pixels, cx: &mut Context<Self>) {
+        if let Some(history) = &mut self.editor {
+            if history.viewport != Some(height) {
+                history.viewport = Some(height);
+                cx.notify();
+            }
+        }
+    }
+
     pub fn configure_file(
         &mut self,
         name: &str,
@@ -65,7 +75,7 @@ impl TextArea {
             history.syntax = Some((lang.to_owned(), palette));
             cx.notify();
         }
-        self.set_wrap_width((width - palette.text(48.)).max(px(40.)), cx);
+        self.set_wrap_width((width - palette.text(48.) - px(14.)).max(px(40.)), cx);
     }
 
     pub(super) fn checkpoint(&mut self) {

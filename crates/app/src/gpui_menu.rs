@@ -324,12 +324,12 @@ impl DesktopApp {
         menu.separate();
         for (icon, label, prefix) in [
             (
-                Icon::Tasks,
+                Icon::CalendarClock,
                 l.pick("新建自动化任务", "Schedule a check"),
                 "/自动化",
             ),
             (
-                Icon::Shield,
+                Icon::ScanSearch,
                 l.pick("新建安全值守", "Schedule monitoring"),
                 "/值守",
             ),
@@ -351,7 +351,7 @@ impl DesktopApp {
         menu.separate();
         if let Some(session) = self.chat.current_session {
             menu.add(
-                Icon::History,
+                Icon::ContextRing,
                 l.pick("上下文范围", "Context scope"),
                 Hint::Next,
                 true,
@@ -497,7 +497,7 @@ impl DesktopApp {
             move |a, w, cx| a.open_picker(Picker::Rename(id), w, cx),
         );
         menu.add(
-            Icon::Git,
+            Icon::GitFork,
             l.pick("Fork 对话", "Fork chat"),
             Hint::None,
             self.can_fork_session(id),
@@ -588,7 +588,7 @@ impl DesktopApp {
         let filtering =
             self.workspace.files.show_filter || !self.workspace.transfers.query.read(cx).is_empty();
         menu.add(
-            Icon::Search,
+            Icon::Filter,
             if filtering {
                 l.pick("关闭筛选", "Close filter")
             } else {
@@ -623,7 +623,7 @@ impl DesktopApp {
         };
         let open = path.clone();
         menu.add(
-            if file { Icon::File } else { Icon::Folder },
+            if file { Icon::Eye } else { Icon::Folder },
             if file {
                 l.pick("预览文件", "Preview file")
             } else {
@@ -674,7 +674,7 @@ impl DesktopApp {
             );
             let edit = path.clone();
             menu.add(
-                Icon::Compose,
+                Icon::FileCode,
                 l.pick("编辑文件", "Edit file"),
                 Hint::None,
                 true,
@@ -696,7 +696,7 @@ impl DesktopApp {
                 },
             );
             menu.add(
-                Icon::Pulse,
+                Icon::Journal,
                 l.pick("跟踪日志", "Follow log"),
                 Hint::None,
                 true,
@@ -785,7 +785,7 @@ impl DesktopApp {
             },
         );
         menu.add(
-            Icon::Restore,
+            Icon::SplitPane,
             l.pick("恢复三栏布局", "Restore three columns"),
             Hint::None,
             true,

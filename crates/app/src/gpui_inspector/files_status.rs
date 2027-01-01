@@ -2,6 +2,14 @@
 use super::*;
 impl DesktopApp {
     pub(crate) fn inspector_offline(&self, cx: &mut Context<Self>) -> gpui::Div {
+        self.connection_placeholder(false, cx)
+    }
+
+    pub(super) fn connection_placeholder(
+        &self,
+        opening_home: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let p = self.palette();
         let l = self.lang();
         let (icon, title) = self.aux_tab.presentation(l);
@@ -130,23 +138,45 @@ impl DesktopApp {
                         ),
                 );
         }
-        if self.panel_connecting() {
-            return view.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(crate::gpui_chat::activity(&p, cx.reduce_motion()))
-                    .child(l.pick("正在连接服务器…", "Connecting to server…"))
-                    .child(
-                        button(&p, ButtonKind::Secondary)
-                            .id("cancel-remote-connect")
-                            .child(l.pick("取消", "Cancel"))
-                            .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+        if opening_home || self.panel_connecting() {
+            let generation = self.workspace.files.generation;
+            return view
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(p.text(12.))
+                        .child(crate::gpui_chat::activity(&p, !self.motion_enabled(cx)))
+                        .child(if opening_home {
+                            l.pick("正在打开主目录…", "Opening home directory…")
+                        } else {
+                            l.pick("正在连接服务器…", "Connecting to server…")
+                        }),
+                )
+                .child(
+                    button(&p, ButtonKind::Secondary)
+                        .id("cancel-remote-connect")
+                        .child(if opening_home {
+                            l.pick("取消读取", "Cancel loading")
+                        } else {
+                            l.pick("取消连接", "Cancel connection")
+                        })
+                        .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                            if a.panel_server() != Some(id) {
+                                return;
+                            }
+                            if opening_home {
+                                let files = &mut a.workspace.files;
+                                if files.generation == generation && files.opening_home() {
+                                    files.stop_read();
+                                    cx.notify();
+                                }
+                            } else if a.panel_connecting() {
                                 a.cancel_connection(id, cx)
-                            })),
-                    ),
-            );
+                            }
+                        })),
+                );
         }
         if matches!(
             self.server_states.get(&id),
@@ -236,6 +266,21 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_first_home_load_keeps_the_connection_placeholder() {
+        let mut files = FilesState {
+            pending: true,
+            request: Some((None, ReadMode::Folder)),
+            ..Default::default()
+        };
+        assert!(files.opening_home());
+        files.stop_read();
+        assert!(!files.opening_home());
+        files.pending = true;
+        files.request = Some((Some("/tmp".into()), ReadMode::Folder));
+        assert!(!files.opening_home());
+    }
+
     #[tokio::test]
     async fn cancel_invalidates_late_read_and_leaves_folder_state() {
         let task = tokio::spawn(std::future::pending::<()>());
@@ -256,6 +301,12 @@ mod tests {
 }
 
 impl FilesState {
+    pub(super) fn opening_home(&self) -> bool {
+        self.pending
+            && self.folder.is_none()
+            && matches!(self.request, Some((None, ReadMode::Folder)))
+    }
+
     pub(super) fn reveal_progress(&mut self, generation: u64) -> bool {
         if self.generation != generation || !self.pending || self.request.is_none() {
             return false;
@@ -270,7 +321,11 @@ impl DesktopApp {
     // consumes clicks, so a different selection can supersede a slow read.
     pub(crate) fn file_loader(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let state = &self.workspace.files;
-        if self.aux_tab != AuxTab::Files || !state.pending || !state.show_progress {
+        if self.aux_tab != AuxTab::Files
+            || !state.pending
+            || !state.show_progress
+            || state.opening_home()
+        {
             return None;
         }
         let target = self.file_target()?;
@@ -327,7 +382,7 @@ impl DesktopApp {
                         .text_size(p.text(12.))
                         .text_color(p.fg_muted)
                         .tooltip(crate::gpui_chrome::hint(&p, path))
-                        .child(crate::gpui_chat::activity(&p, cx.reduce_motion()))
+                        .child(crate::gpui_chat::activity(&p, !self.motion_enabled(cx)))
                         .child(div().flex_none().child(label))
                         .child(
                             div()

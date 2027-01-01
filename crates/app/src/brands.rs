@@ -4,6 +4,8 @@ use gpui::{div, prelude::*, px, Div, Image, ImageFormat};
 use rust_ops_ui::{icons::Icon, theme::OpsPalette};
 use std::sync::{Arc, OnceLock};
 
+pub(crate) mod technology;
+
 macro_rules! asset {
     ($path:expr) => {
         asset!($path, "#171719")
@@ -96,6 +98,17 @@ pub(crate) fn ai(p: &OpsPalette, url: &str, model: &str, size: f32) -> Div {
 }
 
 pub(crate) fn database(engine: &str, dark: bool) -> gpui::AnyElement {
+    database_at(engine, dark, 16.)
+}
+
+fn database_at(engine: &str, dark: bool, side: f32) -> gpui::AnyElement {
+    gpui::img(database_image(engine, dark))
+        .size(px(side))
+        .flex_none()
+        .into_any_element()
+}
+
+pub(crate) fn database_image(engine: &str, dark: bool) -> Arc<Image> {
     macro_rules! variant {
         ($name:literal) => {
             if dark {
@@ -105,14 +118,54 @@ pub(crate) fn database(engine: &str, dark: bool) -> gpui::AnyElement {
             }
         };
     }
-    let data = match engine {
+    match engine {
         "mysql" => variant!("mysql"),
         "mariadb" => variant!("mariadb"),
         "postgres" => variant!("postgres"),
         "redis" => variant!("redis"),
         _ => variant!("sqlite"),
-    };
-    gpui::img(data).size(px(16.)).flex_none().into_any_element()
+    }
+}
+
+#[test]
+fn model_and_database_marks_are_distinct_and_visible() {
+    let renderer = gpui::SvgRenderer::new(Arc::new(()));
+    for dark in [false, true] {
+        let mut seen = std::collections::HashSet::new();
+        let models = [
+            "qwen", "deepseek", "glm", "kimi", "mimo", "minimax", "doubao", "hunyuan", "ernie",
+            "step-1", "gpt-4", "claude", "gemini", "gemma", "grok", "llama", "nvidia", "lfm",
+            "mistral",
+        ];
+        let providers = [
+            "dashscope",
+            "tencent",
+            "baidubce",
+            "siliconflow",
+            "openrouter",
+            "opencode",
+            "groq.com",
+        ];
+        for image in models
+            .map(|name| resolve("", name, dark).unwrap())
+            .into_iter()
+            .chain(providers.map(|name| resolve(name, "", dark).unwrap()))
+            .chain(
+                ["mysql", "mariadb", "postgres", "redis", "sqlite"]
+                    .map(|engine| database_image(engine, dark)),
+            )
+        {
+            let parsed = renderer.parse_svg(&image.bytes).unwrap();
+            let frame = renderer.render_parsed(&parsed, 0.5_f32).unwrap();
+            assert!(frame
+                .as_bytes(0)
+                .unwrap()
+                .chunks_exact(4)
+                .any(|px| px[3] != 0));
+            assert!(seen.insert(image.id));
+        }
+        assert_eq!(seen.len(), 31);
+    }
 }
 
 #[test]

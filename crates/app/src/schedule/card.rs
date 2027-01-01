@@ -94,10 +94,10 @@ pub(crate) fn render(
         ("已移除", p.fg_muted)
     };
     let icon = match plan.kind {
-        Kind::Security => Icon::Shield,
-        Kind::File | Kind::Site => Icon::Upload,
-        Kind::Inspect => Icon::Pulse,
-        Kind::Clarify => Icon::Tasks,
+        Kind::Security => Icon::ScanSearch,
+        Kind::File | Kind::Site => Icon::Deploy,
+        Kind::Inspect => Icon::CalendarClock,
+        Kind::Clarify => Icon::HelpCircle,
     };
     let mut card = div()
         .w_full()

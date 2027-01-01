@@ -37,7 +37,7 @@ impl Element for TextAreaElement {
         } else {
             input.text_color
         };
-        let snapshot = Rc::new(WrappedSnapshot::shape(
+        let mut snapshot = WrappedSnapshot::shape(
             window,
             display,
             input.font_size,
@@ -50,7 +50,11 @@ impl Element for TextAreaElement {
                 .editor
                 .as_ref()
                 .and_then(|editor| editor.syntax.as_ref()),
-        ));
+        );
+        if let Some(height) = input.editor.as_ref().and_then(|editor| editor.viewport) {
+            snapshot.fit_height(height);
+        }
+        let snapshot = Rc::new(snapshot);
         let height = px(f32::from(snapshot.line_height) * snapshot.visible_lines() as f32);
         let mut style = Style::default();
         style.size.width = relative(1.).into();
@@ -213,6 +217,24 @@ impl Element for TextAreaElement {
                 window.paint_quad(cursor);
             }
         });
+        if let Some(p) = gutter {
+            if let Some(thumb) = super::scroll::Thumb::new(
+                f32::from(bounds.size.height),
+                snapshot.total_visual_lines,
+                snapshot.visible_lines(),
+                scroll_line,
+            ) {
+                let dragging = self.input.read(cx).scroll.drag_offset.is_some();
+                let rect = Bounds::new(
+                    point(bounds.right() - px(9.), bounds.top() + px(thumb.top)),
+                    size(px(6.), px(thumb.length)),
+                );
+                window.paint_quad(
+                    fill(rect, p.fg.opacity(if dragging { 0.56 } else { 0.32 }))
+                        .corner_radii(px(3.)),
+                );
+            }
+        }
         self.input.update(cx, |input, _cx| {
             input.last_bounds = Some(bounds);
             input.last_wrapped = Some(snapshot);

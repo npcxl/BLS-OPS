@@ -719,7 +719,7 @@ impl DesktopApp {
                     .items_center()
                     .gap(px(10.))
                     .child(div().size(px(44.)).rounded(px(10.)).flex().items_center().justify_center().bg(p.ai_soft)
-                        .child(if sec {Icon::Shield} else {Icon::Workflow}.symbol(24.,p.ai)))
+                        .child(if sec {Icon::Shield} else {Icon::CalendarClock}.symbol(24.,p.ai)))
                     .child(div().font_weight(FontWeight::SEMIBOLD).text_size(p.text(17.)).child(
                         if sec {l.pick("还没有安全值守","No security watches")} else {l.pick("还没有自动化任务","No automations yet")}))
                     .child(div().text_color(p.fg_subtle).text_size(p.text(14.)).child(if sec {

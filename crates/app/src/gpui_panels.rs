@@ -64,21 +64,16 @@ impl DesktopApp {
             }
         );
         let fade_content = self.motion_enabled(cx) && self.aux_tab != AuxTab::Browser;
-        let content = rust_ops_ui::motion::enter_fade(
-            SharedString::from(format!("fade-{scroll_key}")),
-            std::time::Duration::from_millis(100),
-            fade_content,
-            div()
-                .w_full()
-                // Measure the whole detail, including asynchronously discovered paths.
-                // A flex_1 wrapper limits the scroll extent to the visible viewport.
-                .when(scroll_services, |d| d.flex_none().min_h_full())
-                .when(!scroll_services, |d| d.flex_1().min_h_0())
-                .flex()
-                .flex_col()
-                .child(content),
-        );
-        div()
+        let content = div()
+            .w_full()
+            // Measure the whole detail, including asynchronously discovered paths.
+            // A flex_1 wrapper limits the scroll extent to the visible viewport.
+            .when(scroll_services, |d| d.flex_none().min_h_full())
+            .when(!scroll_services, |d| d.flex_1().min_h_0())
+            .flex()
+            .flex_col()
+            .child(content);
+        let panel = div()
             .relative()
             .w(px(width))
             .h_full()
@@ -220,8 +215,9 @@ impl DesktopApp {
             .when_some(self.file_loader(cx), |pane, loader| pane.child(loader))
             .when_some(self.connection_strip(true, cx), |pane, row| {
                 pane.child(div().flex_none().px(px(12.)).pb(px(6.)).child(row))
-            })
-            .into_any_element()
+            });
+        // Keep the transition outside the changing file list / service scroll namespace.
+        rust_ops_ui::motion::settle(format!("panel-in-{:?}", self.aux_tab), fade_content, panel)
     }
 
     fn render_tasks_tab(
@@ -374,11 +370,23 @@ impl DesktopApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (label, color, icon) = match &task.status {
-            TaskStatus::Running => (lang.pick("运行中", "Running"), p.ai, Icon::Pulse),
-            TaskStatus::Succeeded => (lang.pick("已完成", "Completed"), p.success, Icon::Check),
-            TaskStatus::Failed { .. } => (lang.pick("失败", "Failed"), p.danger, Icon::Info),
-            TaskStatus::Cancelled => (lang.pick("已取消", "Cancelled"), p.fg_subtle, Icon::Close),
-            TaskStatus::Unknown => (lang.pick("状态未知", "Unknown"), p.warning, Icon::Clock),
+            TaskStatus::Running => (lang.pick("运行中", "Running"), p.ai, Icon::Loader),
+            TaskStatus::Succeeded => (
+                lang.pick("已完成", "Completed"),
+                p.success,
+                Icon::CheckCircle,
+            ),
+            TaskStatus::Failed { .. } => (lang.pick("失败", "Failed"), p.danger, Icon::XCircle),
+            TaskStatus::Cancelled => (
+                lang.pick("已取消", "Cancelled"),
+                p.fg_subtle,
+                Icon::StopSquare,
+            ),
+            TaskStatus::Unknown => (
+                lang.pick("状态未知", "Unknown"),
+                p.warning,
+                Icon::HelpCircle,
+            ),
         };
         let task_id = task.id;
         let mut card = div()
@@ -655,9 +663,9 @@ impl AuxTab {
             Self::Launcher => (Icon::Plus, l.pick("新标签页", "New tab")),
             Self::Terminal => (Icon::Terminal, l.pick("终端", "Terminal")),
             Self::Monitor => (Icon::Pulse, l.pick("实时监控", "Live monitor")),
-            Self::Services => (Icon::Network, l.pick("服务列表", "Services")),
-            Self::Docker => (Icon::Container, l.pick("Docker 容器", "Docker containers")),
-            Self::Sql => (Icon::Database, "SQL"),
+            Self::Services => (Icon::ServiceUnit, l.pick("服务列表", "Services")),
+            Self::Docker => (Icon::Docker, l.pick("Docker 容器", "Docker containers")),
+            Self::Sql => (Icon::SqlQuery, "SQL"),
             Self::Browser => (Icon::Globe, l.pick("浏览器", "Browser")),
             Self::Overview => (Icon::Tasks, l.pick("任务总览", "Overview")),
             Self::Tasks => (Icon::Workflow, l.pick("后台任务", "Tasks")),
@@ -665,7 +673,7 @@ impl AuxTab {
             Self::Logs => (Icon::Journal, l.pick("实时日志", "Live logs")),
             Self::Changes => (Icon::Diff, l.pick("文件变更", "File changes")),
             Self::Output => (Icon::Output, l.pick("执行输出", "Output")),
-            Self::Server => (Icon::Server, l.pick("服务详情", "Server details")),
+            Self::Server => (Icon::ServiceUnit, l.pick("服务详情", "Server details")),
             Self::System => (Icon::Cpu, l.pick("系统信息", "System")),
             Self::Attachments => (Icon::Paperclip, l.pick("附件", "Attachments")),
             Self::Access => (Icon::Shield, l.pick("权限", "Permissions")),

@@ -124,7 +124,7 @@ fn metrics(p: &OpsPalette, l: Language, r: &Inspection, wide: bool) -> Div {
     row
 }
 fn system(p: &OpsPalette, l: Language, r: &Inspection) -> Div {
-    let mut panel = group(p, Icon::Pulse, l.pick("平均负载", "Load average"));
+    let mut panel = group(p, Icon::Gauge, l.pick("平均负载", "Load average"));
     if let Some(loads) = r.load {
         let peak = loads.into_iter().fold(1.0_f32, f32::max);
         for (period, n) in [1, 5, 15].into_iter().zip(loads) {
@@ -324,7 +324,7 @@ impl DesktopApp {
                     .child(disks),
             );
             if !r.processes.is_empty() {
-                let mut procs = group(&p, Icon::Tasks, l.pick("进程占用", "Processes"));
+                let mut procs = group(&p, Icon::ServiceUnit, l.pick("进程占用", "Processes"));
                 for (name, cpu, mem) in r.processes.iter().take(if v.processes { 12 } else { 3 }) {
                     procs = procs.child(
                         div()

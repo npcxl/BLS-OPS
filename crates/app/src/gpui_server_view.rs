@@ -13,14 +13,14 @@ use crate::gpui_panels::empty_hint;
 
 pub(crate) fn connection_icon(state: Option<&ServerConnectionState>) -> Icon {
     match state {
-        Some(ServerConnectionState::Connected { .. }) => Icon::Server,
-        Some(ServerConnectionState::Connecting) => Icon::Refresh,
+        Some(ServerConnectionState::Connected { .. }) => Icon::PlugZap,
+        Some(ServerConnectionState::Connecting) => Icon::Loader,
         Some(
             ServerConnectionState::HostKeyUnknown { .. }
             | ServerConnectionState::HostKeyChanged { .. },
-        ) => Icon::Shield,
-        Some(ServerConnectionState::Failed { .. }) => Icon::Info,
-        _ => Icon::Plug,
+        ) => Icon::Fingerprint,
+        Some(ServerConnectionState::Failed { .. }) => Icon::XCircle,
+        _ => Icon::Unplug,
     }
 }
 
@@ -123,6 +123,7 @@ impl DesktopApp {
             .items_center()
             .flex_wrap()
             .gap(px(6.))
+            .child(Icon::Waypoints.tinted(14., p.fg_muted))
             .child(lang.pick("跳板机", "Jump host"));
         for (id, label) in std::iter::once((None, lang.pick("直连", "Direct").to_string())).chain(
             self.servers
@@ -248,7 +249,14 @@ impl DesktopApp {
                                 .child(
                                     button(p, ButtonKind::Ghost)
                                         .id("clear-key-file")
-                                        .child("×")
+                                        .child(Icon::Close.tinted(14., p.fg_muted))
+                                        .tooltip(crate::gpui_chrome::hint(
+                                            p,
+                                            lang.pick(
+                                                "移除密钥文件引用",
+                                                "Clear key file selection",
+                                            ),
+                                        ))
                                         .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
                                             a.workspace.key_path = None;
                                             cx.notify()
@@ -287,10 +295,12 @@ impl DesktopApp {
                 .text_size(p.text(11.))
                 .line_height(gpui::relative(1.5))
                 .text_color(p.fg_subtle)
-                .child(lang.pick(
+                .flex().items_center().gap(px(5.))
+                .child(Icon::EyeOff.tinted(14.,p.fg_subtle))
+                .child(div().flex_1().min_w(px(0.)).child(lang.pick(
                     "密码与私钥只保存到系统凭据管理器，SQLite 仅保存引用。",
                     "Passwords and private keys are stored only in the OS credential manager; SQLite keeps a reference.",
-                )),
+                ))),
         );
         column.child(
             div()
@@ -472,6 +482,9 @@ impl DesktopApp {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(server.name.clone()),
         );
+        if !server.tags.is_empty() {
+            title = title.child(Icon::Tag.tinted(14., p.fg_muted));
+        }
         if server.favorite {
             title = title.child(badge(p, lang.pick("收藏", "Favorite"), p.warning));
         }
@@ -564,10 +577,27 @@ impl DesktopApp {
                             this.spawn_disconnect_server(server_id, cx);
                         })),
                 );
+        } else if matches!(state, Some(ServerConnectionState::Connecting)) {
+            let cancellable = self.workspace.native.health.can_cancel(server_id);
+            actions = actions.child(
+                button(p, ButtonKind::Secondary)
+                    .id("cancel-server-connection")
+                    .child(if cancellable {
+                        lang.pick("取消连接", "Cancel connection")
+                    } else {
+                        lang.pick("连接中…", "Connecting…")
+                    })
+                    .when(cancellable, |d| {
+                        d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if this.workspace.native.health.can_cancel(server_id) {
+                                this.cancel_connection(server_id, cx);
+                            }
+                        }))
+                    }),
+            );
         } else if !matches!(
             state,
-            Some(ServerConnectionState::Connecting)
-                | Some(ServerConnectionState::HostKeyUnknown { .. })
+            Some(ServerConnectionState::HostKeyUnknown { .. })
                 | Some(ServerConnectionState::HostKeyChanged { .. })
         ) {
             actions = actions.child(

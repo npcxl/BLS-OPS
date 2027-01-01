@@ -235,6 +235,11 @@ impl DesktopApp {
                                 },
                             )
                             .id("editor-review")
+                            .gap(px(5.))
+                            .child(
+                                Icon::Save
+                                    .tinted(14., if t.dirty { p.on_accent } else { p.fg_muted }),
+                            )
                             .child(format!(
                                 "{} ({shortcut})",
                                 l.pick("预览并保存", "Review & save")
@@ -250,9 +255,14 @@ impl DesktopApp {
                 }
                 (
                     t.base.path.clone(),
-                    l.pick("编辑", "Edit").to_owned(),
+                    if self.inline_focus(t.id, cx).is_some() {
+                        l.pick("AI 改写", "AI rewrite")
+                    } else {
+                        l.pick("编辑", "Edit")
+                    }
+                    .to_owned(),
                     self.workspace.editors.scroll_key(Some(t.target)),
-                    self.render_editor(t, width - 36., cx),
+                    self.render_editor(t, width - 48., height, cx),
                 )
             }
             Dialog::Attachment(name, text) => (
@@ -291,7 +301,7 @@ impl DesktopApp {
                         el.child(
                             icon_button(&p)
                                 .id("preview-live-log")
-                                .motion_icon(Icon::Pulse, 14., p.icon())
+                                .motion_icon(Icon::Journal, 14., p.icon())
                                 .child(l.pick("日志", "Logs"))
                                 .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
                                     if valid(a) {
@@ -376,7 +386,7 @@ impl DesktopApp {
             .occlude()
             .track_focus(&self.file_focus)
             .w(px(width))
-            .max_h(px(height))
+            .h(px(height))
             .flex()
             .flex_col()
             .gap(px(12.))
@@ -399,11 +409,19 @@ impl DesktopApp {
                 )
             })
             .child(
-                div()
-                    .id(format!("file-dialog-body-{key}"))
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .child(body),
+                rust_ops_ui::motion::ScrollRegion::new(
+                    format!("file-scroll-{key}"),
+                    div()
+                        .id(format!("file-dialog-body-{key}"))
+                        .flex_1()
+                        .min_h_0()
+                        .pr(px(12.))
+                        .overflow_y_scroll()
+                        .child(body),
+                    gpui_kit::base::ScrollbarAxis::Vertical,
+                    &p,
+                )
+                .fill(),
             )
             .child(tools.flex_none().justify_end());
         Some(
@@ -429,7 +447,7 @@ impl DesktopApp {
         )
     }
 
-    fn preview_text(&self, name: &str, text: &str) -> AnyElement {
+    pub(super) fn preview_text(&self, name: &str, text: &str) -> AnyElement {
         let p = self.palette();
         let lang = name.rsplit(['/', '.']).next().unwrap_or_default();
         let ranges = rust_ops_ui::syntax::highlight_code(&p, lang, text);

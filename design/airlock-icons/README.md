@@ -1,10 +1,14 @@
 # Airlock Atelier · 全场景精工图标体系（v2 设计稿）
 
-> **状态说明**：本目录为独立图标设计资产与交互画廊，**未应用到应用代码**（`crates/` 与 `src/` 保持原样）。
+> **应用范围** Windows 客户端从 `manifest.json` 和 `svg-line/` 构建 161 枚线性功能图标，静态与悬停动效共用线稿。品牌与技术标志按模型、数据库、服务、容器和文件类型匹配。双色稿保留在画廊中供对照。
+
+## 品牌与技术图标
+
+在 [离线画廊](./index.html) 中切换到「品牌与技术」，可以查看 835 个图标，按名称、别名或分类搜索并点击复制 SVG。常用区优先展示 MinIO、Node.js、Java 等，其他图标按用途排列。请保留同目录下的 [补充图标数据](./brands/catalog.js)。[来源与许可](./brands/SOURCES.md) 列出了各图标库版本和配色说明。
 
 ## 核心设计原则
 
-1. **品牌图标一律沿用官方原生标志（绝不自造陌生符号）**
+1. **原有品牌标志**
    - **运维与开发生态（10 款）**：Docker、Kubernetes、Nginx、systemd、Git、Node.js、Python、Rust、Go、Java 均直接使用官方原版图形（`brands/ops/`）。
    - **数据库引擎（5 款浅/深双套）**：MySQL、PostgreSQL、Redis、MariaDB、SQLite 官方原版图形（`brands/db/`）。
    - **AI 模型与供应商（26 款）**：OpenAI、Claude、Gemini、DeepSeek、Qwen、Kimi、GLM、MiniMax、Doubao、Hunyuan、Grok、Mistral、Meta、NVIDIA 等官方原版标志（`brands/ai/`）。
@@ -16,7 +20,7 @@
 
 ## 目录结构
 
-- [`index.html`](./index.html)：零外部依赖交互预览画廊（含实景顶栏/侧栏/监控预览、官方品牌区、11 大模块功能图标区、12 处冲突对照、Airlock 真实主题切换、24px 网格详检与一键复制 SVG / Rust 宏）
+- [`index.html`](./index.html)：零外部依赖交互预览画廊（含实景顶栏/侧栏/监控预览、品牌与技术区、11 大模块功能图标区、12 处冲突对照、Airlock 真实主题切换、24px 网格详检与一键复制 SVG / Rust 宏）
 - [`brands/`](./brands/)：官方原生品牌 SVG 资产（`ops/`、`db/`、`ai/`、`airlock-mark.svg`）
 - [`svg/`](./svg/)：161 枚 Atelier 双层微透版功能图标
 - [`svg-line/`](./svg-line/)：161 枚极细纯线版功能图标

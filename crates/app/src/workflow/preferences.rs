@@ -308,6 +308,10 @@ impl DesktopApp {
                         .child(
                             div()
                                 .font_weight(gpui::FontWeight::MEDIUM)
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(crate::gpui_chat::skill_icon(name).tinted(15., p.fg_muted))
                                 .child(format!("/{name}")),
                         )
                         .child(note(&p, value)),
@@ -328,14 +332,13 @@ impl DesktopApp {
                         .flex()
                         .flex_col()
                         .gap(px(8.))
-                        .child(field(
-                            0,
-                            l.pick("代理地址 · HTTP / HTTPS / SOCKS5", "Proxy URL · HTTP / HTTPS / SOCKS5"),
-                        ))
-                        .child(field(
-                            1,
-                            l.pick("绕过列表 · 英文逗号分隔", "Bypass list · comma-separated"),
-                        )),
+                        .children([
+                            (0, rust_ops_ui::icons::Icon::Proxy, l.pick("代理地址 · HTTP / HTTPS / SOCKS5", "Proxy URL · HTTP / HTTPS / SOCKS5")),
+                            (1, rust_ops_ui::icons::Icon::ReverseProxy, l.pick("绕过列表 · 英文逗号分隔", "Bypass list · comma-separated")),
+                        ].into_iter().map(|(index, icon, label)| {
+                            div().flex().gap(px(8.)).child(icon.tinted(14., p.fg_muted))
+                                .child(div().flex_1().min_w(px(0.)).child(field(index,label)))
+                        })),
                 ));
         } else {
             let target = self.work_id();

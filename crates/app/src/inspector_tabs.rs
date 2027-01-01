@@ -120,7 +120,7 @@ impl DesktopApp {
     pub(crate) fn inspector_label(&self, tab: AuxTab) -> (Icon, &'static str) {
         let l = self.lang();
         if tab == AuxTab::Services && self.selected_service().is_some() {
-            (Icon::Server, l.pick("服务详情", "Service details"))
+            (Icon::ServiceUnit, l.pick("服务详情", "Service details"))
         } else {
             tab.presentation(l)
         }

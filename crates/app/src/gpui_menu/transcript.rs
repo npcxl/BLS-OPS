@@ -80,7 +80,7 @@ impl DesktopApp {
             {
                 menu.separate();
                 menu.add(
-                    Icon::Git,
+                    Icon::GitFork,
                     l.pick("从此处分支", "Fork from here"),
                     Hint::None,
                     m.error.is_none() && !m.cancelled,

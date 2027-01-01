@@ -149,13 +149,13 @@ pub(super) fn block_gap(last: &MarkdownBlock, current: &MarkdownBlock) -> f32 {
     let list_item =
         |v: &MarkdownBlock| matches!(v, MarkdownBlock::Bullet(_) | MarkdownBlock::Ordered { .. });
     if list_item(last) && list_item(current) {
-        6.
+        10.
     } else if matches!(last, MarkdownBlock::Heading { .. }) {
-        8.
+        12.
     } else if matches!(current, MarkdownBlock::Heading { .. }) {
-        18.
+        24.
     } else {
-        13.
+        17.
     }
 }
 
@@ -638,7 +638,7 @@ pub(super) fn render_prepared_inline(
         .w_full()
         .min_w(px(0.))
         .text_size(p.text(base))
-        .line_height(relative(1.75))
+        .line_height(relative(1.9))
         .text_color(color);
     let id = id.into();
     match inline {

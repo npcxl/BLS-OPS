@@ -15,7 +15,10 @@ impl Review {
     ) -> gpui::Div {
         let row = div().flex().gap(px(8.));
         match self.counts {
-            Some((0, 0)) if self.newline_changed => row.child(l.pick("末尾换行", "Final newline")),
+            Some((0, 0)) if self.newline_changed => row
+                .items_center()
+                .child(Icon::WrapText.symbol(14., p.fg_muted))
+                .child(l.pick("末尾换行", "Final newline")),
             Some((add, del)) => row
                 .child(div().text_color(p.success).child(format!("+{add}")))
                 .child(div().text_color(p.danger).child(format!("−{del}"))),
@@ -83,12 +86,20 @@ impl DesktopApp {
         &self,
         tab: &Tab,
         width: f32,
+        height: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.palette();
         let l = self.lang();
         let id = tab.id;
         let target = tab.target;
+        if !tab.discard && tab.review.is_none() && tab.conflict.is_none() {
+            if let Some(rewrite) =
+                self.inline_panel(inline::Owner::File(id), (height - 288.).max(124.), cx)
+            {
+                return rewrite;
+            }
+        }
         let mut panel = div().flex().flex_col().gap(px(9.)).w_full().child(
             div()
                 .text_color(if tab.dirty { p.warning } else { p.fg_subtle })
@@ -223,15 +234,12 @@ impl DesktopApp {
                 .into_any_element();
         }
         tab.input.update(cx, |input, cx| {
+            input.set_file_viewport(px((height - 216.).max(96.)), cx);
             input.configure_file(&tab.name, p, px((width - 24.).max(80.)), cx);
             input.set_font_size(p.text(13.), cx);
             input.set_color(p.fg.into(), cx);
         });
         panel
-            .when_some(
-                self.inline_panel(inline::Owner::File(id), cx),
-                |el, panel| el.child(panel),
-            )
             .child(
                 div()
                     .w_full()
@@ -399,14 +407,28 @@ impl DesktopApp {
             }
             panel = panel.child(nav);
         }
+        panel
+            .child(review.render_lines(&p, PAGE * review.page, PAGE))
+            .into_any_element()
+    }
+}
+
+impl Review {
+    pub(super) fn render_lines(
+        &self,
+        p: &rust_ops_ui::theme::OpsPalette,
+        start: usize,
+        count: usize,
+    ) -> gpui::Div {
         let mut lines = div()
+            .line_height(gpui::relative(1.6))
             .rounded_md()
             .overflow_hidden()
             .font(mono_font())
             .text_size(p.text(12.))
             .bg(p.code_bg);
         let mut last = None;
-        for row in review.rows.iter().skip(PAGE * review.page).take(PAGE) {
+        for row in self.rows.iter().skip(start).take(count) {
             let (sign, color, number) = match row.kind {
                 DiffKind::Context => (" ", p.fg_muted, row.new_no),
                 DiffKind::Add => ("+", p.success, row.new_no),
@@ -443,6 +465,6 @@ impl DesktopApp {
                     ),
             );
         }
-        panel.child(lines).into_any_element()
+        lines
     }
 }

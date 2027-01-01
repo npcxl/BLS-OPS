@@ -591,6 +591,15 @@ impl DesktopApp {
                             .child(
                                 icon_button(&p)
                                     .id("logs-follow")
+                                    .gap(px(4.))
+                                    .child(
+                                        if paused {
+                                            Icon::ArrowDownToLine
+                                        } else {
+                                            Icon::Pause
+                                        }
+                                        .tinted(14., p.fg_muted),
+                                    )
                                     .child(if paused {
                                         l.pick("继续跟随", "Resume")
                                     } else {
@@ -731,7 +740,7 @@ impl DesktopApp {
                                     .rounded(px(4.))
                                     .invisible()
                                     .group_hover(row_group, |s| s.visible())
-                                    .child(Icon::Sparkles.tinted(11., p.danger))
+                                    .child(Icon::AlertTriangle.tinted(11., p.danger))
                                     .child(
                                         div()
                                             .text_size(p.text(11.))

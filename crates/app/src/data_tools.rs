@@ -6,6 +6,7 @@ mod db_clients;
 #[path = "db_inline.rs"]
 mod db_inline;
 use crate::gpui_editor::inline::{self, Owner};
+use rust_ops_ui::icons::Icon;
 #[path = "db_form.rs"]
 mod db_form;
 #[path = "db_library.rs"]
@@ -342,7 +343,7 @@ impl DesktopApp {
             return self.db_library(cx);
         }
         let owner = Owner::Sql(d.key);
-        if let Some(rewrite) = self.inline_panel(owner, cx) {
+        if let Some(rewrite) = self.inline_panel(owner, 268., cx) {
             return div()
                 .id("sql-rewrite-scroll")
                 .size_full()
@@ -568,6 +569,8 @@ impl DesktopApp {
                                 .px(px(10.))
                                 .py(px(0.))
                                 .rounded(px(6.))
+                                .gap(px(4.))
+                                .child(Icon::Play.tinted(14., p.on_accent))
                                 .child("运行")
                                 .tooltip(crate::gpui_chrome::hint(&p, "执行单条只读查询"))
                                 .on_click(
@@ -636,6 +639,8 @@ impl DesktopApp {
                         .child(
                             button(&p, ButtonKind::Ghost)
                                 .id("db-export")
+                                .gap(px(4.))
+                                .child(Icon::ExportData.tinted(14., p.fg_muted))
                                 .child("导出 CSV")
                                 .on_click(cx.listener(|a, _: &ClickEvent, _, cx| a.export_sql(cx))),
                         )
@@ -866,7 +871,14 @@ impl DesktopApp {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child("Docker")
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(Icon::Docker.tinted(16., p.fg_muted))
+                                .child("Docker"),
+                        )
                         .child(
                             button(&p, ButtonKind::Ghost)
                                 .id("show-host-services")

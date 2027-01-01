@@ -195,7 +195,7 @@ impl timeline::Timeline<'_> {
             });
         let body = body.when(!instances && !side && !compact, |d| {
             let info = [
-                (Icon::Network, item.ports.first().map(String::as_str)),
+                (Icon::Cable, item.ports.first().map(String::as_str)),
                 (Icon::File, paths.first().copied()),
             ];
             d.when(!paths.is_empty() || !item.ports.is_empty(), |d| {
@@ -213,7 +213,7 @@ impl timeline::Timeline<'_> {
                                     .items_center()
                                     .gap(px(4.))
                                     .min_w_0()
-                                    .when(icon == Icon::Network, |d| d.flex_none().max_w(px(160.)))
+                                    .when(icon == Icon::Cable, |d| d.flex_none().max_w(px(160.)))
                                     .text_size(p.text(11.5))
                                     .text_color(p.fg_muted)
                                     .child(icon.symbol(12., p.fg_muted))
@@ -262,22 +262,12 @@ impl timeline::Timeline<'_> {
             .hover(move |r| r.bg(if selected { p.active } else { p.hover }))
             .aria_label(format!("{} {}", l.pick("详情", "Details"), item.name))
             .tooltip(crate::gpui_chrome::hint(p, &hint))
-            .when(!compact, |r| {
-                r.child(
-                    div()
-                        .flex_none()
-                        .size(px(30.))
-                        .rounded(px(8.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(if selected { p.surface1 } else { p.surface2 })
-                        .child(
-                            service_icon(&item.kind)
-                                .tinted(16., if selected { p.ai } else { p.fg_muted }),
-                        ),
-                )
-            })
+            .child(service_mark(
+                item,
+                if compact { 24. } else { 30. },
+                if selected { p.ai } else { p.fg },
+                p.dark,
+            ))
             .child(body)
             .when_some(prior, |d, s| {
                 d.child(

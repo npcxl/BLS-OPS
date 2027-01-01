@@ -52,7 +52,7 @@ fn command_icon(action: &CommandAction, lang: rust_ops_ui::theme::Language) -> I
         TaskHistory => Icon::History,
         PickServer | OpenServer(_) => Icon::Server,
         SelectMessage(..) | SelectSession(_) | FocusComposer => Icon::Chat,
-        OpenJobs(crate::operations::Page::Automation) => Icon::Workflow,
+        OpenJobs(crate::operations::Page::Automation) => Icon::CalendarClock,
         OpenJobs(crate::operations::Page::Security) => Icon::Shield,
         ToggleSidebar => Icon::LeftPanel,
         ToggleRightPanel => Icon::RightPanel,
@@ -61,7 +61,7 @@ fn command_icon(action: &CommandAction, lang: rust_ops_ui::theme::Language) -> I
         OpenPalette => Icon::Search,
         SetTheme(_) => Icon::Sun,
         SetLanguage(_) => Icon::Languages,
-        RunEnvironmentCheck => Icon::Pulse,
+        RunEnvironmentCheck => Icon::Diagnostics,
         CancelReply | CancelAllTasks => Icon::Close,
     }
 }

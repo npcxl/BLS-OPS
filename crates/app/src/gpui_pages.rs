@@ -58,11 +58,12 @@ fn connection_row(
         .text_size(p.text(14.))
         .cursor_pointer()
         .text_color(if active { p.fg } else { p.fg_muted })
-        .when(active, |b| {
-            b.relative()
-                .bg(p.active)
-                .child(rust_ops_ui::widgets::selection_bar(p))
+        .relative()
+        .child(rust_ops_ui::motion::SelectionFill {
+            selected: active,
+            color: p.active,
         })
+        .when(active, |b| b.child(rust_ops_ui::widgets::selection_bar(p)))
         .hover(move |s| s.bg(p.fg.opacity(if active { 0.105 } else { 0.055 })))
 }
 
@@ -499,7 +500,21 @@ impl DesktopApp {
                             .flex_col()
                             .items_center()
                             .child(div().w_full().max_w(px(720.)).flex_none().child(head))
-                            .child(content),
+                            .child(rust_ops_ui::motion::settle(
+                                if adding {
+                                    "new-server-form".to_owned()
+                                } else {
+                                    format!("target-{cursor:?}")
+                                },
+                                self.motion_enabled(cx),
+                                div()
+                                    .flex_none()
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .child(content),
+                            )),
                     ),
             )
             .into_any_element()

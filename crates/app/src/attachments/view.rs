@@ -63,7 +63,7 @@ fn attachment_icon(item: &Item, size: f32, p: &OpsPalette) -> AnyElement {
             )
             .into_any_element();
     }
-    crate::file_icons::file(&item.name, (size - 6.) * p.scale, p.fg_muted)
+    crate::file_icons::file(&item.name, (size - 6.) * p.scale, p)
 }
 
 impl DesktopApp {
@@ -294,6 +294,7 @@ impl DesktopApp {
                     .text_color(p.fg_muted)
                     .text_size(p.text(11.5))
                     .line_height(p.text(17.))
+                    .child(Icon::TransferQueue.tinted(14., p.fg_muted))
                     .child(div().min_w_0().truncate().child(format!(
                         "{count}{} · {}",
                         l.pick(" 个待上传文件", " files pending"),

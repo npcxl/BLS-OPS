@@ -1,8 +1,9 @@
 {
   "name": "Airlock Atelier Icon System",
   "version": "2.0.0",
-  "appliedToApp": false,
-  "brandPolicy": "All third-party technology, database, AI model, and Airlock brand icons strictly use their authentic official brand marks.",
+  "appliedToApp": true,
+  "technologyMarksInClient": true,
+  "brandPolicy": "Existing brand assets are preserved. Additional marks use attributed library SVG paths with preview colors.",
   "spec": {
     "viewBox": "0 0 24 24",
     "opticalFrame": "3.5..20.5",
@@ -18,12 +19,16 @@
       24
     ]
   },
+  "technologyCatalog": "brands/catalog.js",
+  "technologySources": "brands/SOURCES.md",
   "counts": {
     "functionalIcons": 161,
     "officialOpsBrands": 10,
     "officialDbBrands": 5,
     "officialAiBrands": 26,
-    "totalAssets": 203,
+    "additionalTechnologyIcons": 793,
+    "brandAndTechnologyIcons": 835,
+    "totalAssets": 996,
     "categories": 11,
     "conflictsResolved": 12
   },

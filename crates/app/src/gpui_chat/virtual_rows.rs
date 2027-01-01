@@ -269,7 +269,7 @@ fn push_message_rows(
         if part_ix < rendered_until {
             continue;
         }
-        let part_gap = if body.is_empty() { 0. } else { 14. };
+        let part_gap = if body.is_empty() { 0. } else { 18. };
         match part {
             Part::Supplement(_) => {
                 body.push(ChatRowKind::Supplement {

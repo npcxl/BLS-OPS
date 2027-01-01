@@ -117,6 +117,12 @@ impl WrappedSnapshot {
         }
     }
 
+    pub(crate) fn fit_height(&mut self, height: Pixels) {
+        self.limit = (f32::from(height) / f32::from(self.line_height).max(1.))
+            .floor()
+            .max(1.) as usize;
+    }
+
     pub(crate) fn visible_lines(&self) -> usize {
         self.total_visual_lines.clamp(1, self.limit)
     }

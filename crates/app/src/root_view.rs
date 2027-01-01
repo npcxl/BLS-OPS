@@ -1,6 +1,7 @@
 use super::*;
 impl Render for DesktopApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        rust_ops_ui::motion::set_interface_motion(self.config.ui.interface_motion, cx);
         self.system_dark = matches!(
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
@@ -363,8 +364,17 @@ impl Render for DesktopApp {
                     .border_color(palette.hairline)
                     .overflow_hidden();
                 if managing {
-                    return el.child(surface.child(
-                        self.render_operations(viewport_width - inset - anim_sidebar - 1., cx),
+                    let key = format!(
+                        "operations-{:?}-{}",
+                        self.workspace.native.page,
+                        self.workspace.native.jobs.editing.is_some()
+                    );
+                    let page =
+                        self.render_operations(viewport_width - inset - anim_sidebar - 1., cx);
+                    return el.child(rust_ops_ui::motion::settle(
+                        key,
+                        motion,
+                        surface.child(page),
                     ));
                 }
                 let canvas = surface.child(self.render_center(center_width, height, window, cx));

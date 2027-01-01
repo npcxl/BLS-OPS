@@ -68,18 +68,18 @@ impl Icon {
         match (self, layer) {
             (Home, 0) => slide(0., -1.1 * lift),
             (Memory, 1) => dim(0.55 * lift),
-            (Settings, 0) => turn(45. * ease),
+            (Settings, 0) => turn(16. * lift),
             (Settings, 1) => grow(0.1 * lift),
             (Shield, 1) => grow(0.14 * lift),
             (Plug, 0) => slide(0., 1.4 * lift),
             (Bell, 0) => turn(12. * (TAU * 1.5 * t).sin() * (1. - t)),
             (Bell, 1) => slide(-1.2 * sway, 0.),
             (Sun, 0) => grow(0.08 * lift),
-            (Sun, 1) => turn(45. * ease),
+            (Sun, _) => turn(45. * ease),
             (Moon, _) => turn(-14. * lift),
             (Languages, 0) => slide(0., -0.9 * sway),
             (Languages, 1) => slide(0., 0.9 * sway),
-            (History, 0) => turn(-360. * ease),
+            (History, _) => turn(-360. * ease),
             (Search, _) => grow(0.08 * lift),
             (LeftPanel, 1) => slide(-1.8 * lift, 0.),
             (RightPanel, 1) => slide(1.8 * lift, 0.),
@@ -123,14 +123,24 @@ impl Icon {
             (Undo | Back, _) => slide(-1.4 * lift, 0.),
             (Redo | Forward | Next, _) => slide(1.4 * lift, 0.),
             (Lock | Info | Database, 1) => slide(0., -1.1 * lift),
-            (Git | Cpu, 1) => grow(0.12 * lift),
+            (GitBranch | Cpu, 1) => grow(0.12 * lift),
             (Cluster, i) => slide(0., -1.2 * wave(i)),
-            (Clock, 1) => turn(18. * lift),
+            (Clock | CalendarClock, 1) => turn(18. * lift),
             (Tune, 1) => slide(1.4 * lift, 0.),
             (Quote, _) => slide(-1.1 * lift, 0.),
             (SortAscending, 0) | (Up | ArrowUp, _) => slide(0., -1.5 * lift),
             (SortDescending, 0) | (Down | ArrowDown, _) => slide(0., 1.5 * lift),
-            _ => STILL,
+            (Play | ExternalLink, _) => slide(1. * lift, 0.),
+            (RotateCw | Loader, _) => turn(30. * lift),
+            (CheckCircle | ShieldAlert | ShieldBan | HelpCircle | AlertTriangle | PlugZap, 1..) => {
+                grow(0.09 * lift)
+            }
+            (Modules | Waypoints | Subagents, i) => slide(0., -wave(i % 3)),
+            (Ram | Gpu, 1..=3) => dim(0.35 * wave(layer - 1)),
+            (TrendingUp | Deploy | ArrowUpCircle, _) => slide(0., -lift),
+            (Download | ArrowDownToLine, _) => slide(0., lift),
+            (Rollback, _) => slide(-lift, 0.),
+            _ => grow(0.045 * lift),
         }
     }
 }
@@ -146,6 +156,25 @@ mod tests {
     }
 
     #[test]
+    fn atelier_masks_are_visible_at_toolbar_size() {
+        let renderer = gpui::SvgRenderer::new(std::sync::Arc::new(()));
+        for &icon in Icon::ALL {
+            let svg = renderer
+                .parse_svg(icon.art().full)
+                .unwrap_or_else(|e| panic!("{icon:?}: {e}"));
+            let image = renderer.render_parsed(&svg, 0.5_f32).unwrap();
+            assert!(
+                image
+                    .as_bytes(0)
+                    .unwrap()
+                    .chunks_exact(4)
+                    .any(|px| px[3] != 0),
+                "empty icon {icon:?}"
+            );
+        }
+    }
+
+    #[test]
     fn layers_move_and_return_to_the_same_mask() {
         for &icon in Icon::ALL {
             let art = icon.art();
@@ -155,7 +184,7 @@ mod tests {
                 let fragment = inner_svg(bytes);
                 assert!(!fragment.is_empty(), "{icon:?} layer {layer} is empty");
                 assert!(
-                    full.contains(fragment),
+                    full.contains(fragment.trim()),
                     "{icon:?} layer {layer} not in full"
                 );
                 assert_eq!(icon.pose(layer, 0.), STILL);

@@ -361,7 +361,7 @@ impl DesktopApp {
                 .child(
                     button(&p, ButtonKind::Ghost)
                         .id("pty-start-window")
-                        .child(Icon::Display.tinted(15., p.fg_muted))
+                        .child(Icon::ExternalLink.tinted(15., p.fg_muted))
                         .child(l.pick("在新窗口打开", "Open in new window"))
                         .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
                             if a.workspace.native.terminals.live.contains_key(&id) {

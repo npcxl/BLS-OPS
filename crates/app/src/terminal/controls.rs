@@ -65,7 +65,7 @@ impl Action {
                 "",
             ),
             Detach => (
-                Icon::Display,
+                Icon::AppWindow,
                 l.pick("在新窗口打开", "Open in new window"),
                 "",
             ),
@@ -75,12 +75,12 @@ impl Action {
                 "",
             ),
             Restart => (
-                Icon::Refresh,
+                Icon::RotateCw,
                 l.pick("重新打开终端", "Restart terminal"),
                 "",
             ),
             End => (
-                Icon::Close,
+                Icon::StopSquare,
                 l.pick("结束终端会话", "End terminal session"),
                 "",
             ),

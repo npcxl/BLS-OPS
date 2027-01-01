@@ -271,7 +271,7 @@ impl DesktopApp {
             .items_center()
             .justify_center()
             .gap(px(12.))
-            .child(Icon::Terminal.tinted(25., p.fg_muted))
+            .child(Icon::AppWindow.tinted(25., p.fg_muted))
             .child(if s.opening {
                 l.pick("正在打开终端…", "Opening terminal…")
             } else {

@@ -468,7 +468,7 @@ impl DesktopApp {
                                 motion,
                             )
                         } else {
-                            Icon::Server.tinted(14., ink).into_any_element()
+                            crate::gpui_server_view::connection_icon(state).tinted(14., ink)
                         })
                         .tooltip(crate::gpui_chrome::hint(&p, status))
                         .into_any_element()
@@ -867,9 +867,9 @@ mod layout_tests {
         ] {
             assert_eq!(PaneLayout::new(available, &ui, false).inspector, right);
         }
-        assert_eq!(Reading::new(1179.).outer(), 832.);
-        assert_eq!(Reading::new(1180.).outer(), 864.);
-        assert_eq!(Reading::new(1440.).outer(), 928.);
-        assert_eq!(Reading::new(1920.).outer(), 1024.);
+        assert_eq!(Reading::new(1179.).outer(), 824.);
+        assert_eq!(Reading::new(1180.).outer(), 848.);
+        assert_eq!(Reading::new(1440.).outer(), 904.);
+        assert_eq!(Reading::new(1920.).outer(), 968.);
     }
 }

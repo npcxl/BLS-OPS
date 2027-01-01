@@ -524,6 +524,10 @@ impl TextArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.scroll.drag_offset = None;
+        if self.drag_file_scroll(event.position, true, cx) {
+            return;
+        }
         self.is_selecting = true;
         window.request_virtual_keyboard();
         if event.click_count >= 2 {
@@ -549,6 +553,7 @@ impl TextArea {
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
         self.is_selecting = false;
+        self.scroll.drag_offset = None;
     }
 
     fn on_mouse_move(
@@ -557,6 +562,9 @@ impl TextArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.drag_file_scroll(event.position, false, cx) {
+            return;
+        }
         if self.is_selecting {
             let index = self.index_for_mouse_position(event.position);
             self.select_to(index, window, cx);

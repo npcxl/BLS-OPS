@@ -285,11 +285,7 @@ pub(crate) fn render(
                     .border_1()
                     .border_color(p.line)
                     .rounded(px(8.))
-                    .child(crate::file_icons::file(
-                        &item.name,
-                        18. * p.scale,
-                        p.fg_muted,
-                    ))
+                    .child(crate::file_icons::file(&item.name, 18. * p.scale, &p))
                     .child(
                         div()
                             .min_w(px(0.))

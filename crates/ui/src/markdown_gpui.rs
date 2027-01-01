@@ -52,18 +52,7 @@ pub fn markdown_with_paths(
             continue;
         }
         if let Some(last) = previous {
-            let list_item = |v: &MarkdownBlock| {
-                matches!(v, MarkdownBlock::Bullet(_) | MarkdownBlock::Ordered { .. })
-            };
-            let gap = if list_item(last) && list_item(block) {
-                6.
-            } else if matches!(last, MarkdownBlock::Heading { .. }) {
-                8.
-            } else if matches!(block, MarkdownBlock::Heading { .. }) {
-                18.
-            } else {
-                13.
-            };
+            let gap = prepared::block_gap(last, block);
             column = column.child(div().flex_none().h(p.text(gap)));
         }
         previous = Some(block);
@@ -253,7 +242,7 @@ fn inline_text(
         .w_full()
         .min_w(px(0.))
         .text_size(p.text(base))
-        .line_height(relative(1.75))
+        .line_height(relative(1.9))
         .text_color(color);
     // A text highlight fills the entire line height. TextView measures each
     // inline box when wrapping and keeps its padding out of copied text.

@@ -63,7 +63,10 @@ pub(super) fn render_session_row(
         .min_h(px(32.))
         .py(px(4.))
         .rounded(px(8.))
-        .when(selected, |row| row.bg(p.active))
+        .child(rust_ops_ui::motion::SelectionFill {
+            selected,
+            color: p.active,
+        })
         .flex()
         .flex_row()
         .items_center()
@@ -119,7 +122,7 @@ pub(super) fn render_session_row(
                     .py(px(2.))
                     .rounded(px(6.))
                     .hover(move |s| s.bg(hover))
-                    .child(Icon::Pulse.tinted(14., p.success))
+                    .child(Icon::Radio.tinted(14., p.success))
                     .child(lang.pick("日志", "Live"))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         cx.stop_propagation();

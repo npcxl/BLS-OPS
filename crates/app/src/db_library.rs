@@ -617,7 +617,8 @@ impl DesktopApp {
                     .child(
                         button(&p, ButtonKind::Ghost)
                             .id("db-back")
-                            .child("‹ 返回查询")
+                            .child(rust_ops_ui::icons::Icon::Back.tinted(14., p.fg_muted))
+                            .child("返回查询")
                             .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
                                 let lib = &mut a.workspace.native.data.sql.library;
                                 lib.open = false;
@@ -628,6 +629,8 @@ impl DesktopApp {
                     .child(
                         button(&p, ButtonKind::Secondary)
                             .id("db-save")
+                            .gap(px(5.))
+                            .child(rust_ops_ui::icons::Icon::Bookmark.tinted(14., p.fg_muted))
                             .child(if lib.busy {
                                 "处理中…"
                             } else {

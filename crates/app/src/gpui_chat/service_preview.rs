@@ -2,7 +2,7 @@
 #[cfg(test)]
 mod instance_tests;
 mod rows;
-use super::services::{investigate, kind_label, service_icon, state_badge, state_label};
+use super::services::{investigate, kind_label, service_mark, state_badge, state_label};
 use super::*;
 use crate::{
     gpui_app::AuxTab,
@@ -431,17 +431,7 @@ impl DesktopApp {
             .min_w(px(0.))
             .gap(px(12.))
             .mb(px(16.))
-            .child(
-                div()
-                    .size(px(40.))
-                    .flex_none()
-                    .rounded(px(8.))
-                    .bg(p.ai_soft)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(services::service_icon(&service.kind).tinted(22., p.ai)),
-            )
+            .child(service_mark(service, 40., p.ai, p.dark))
             .child(
                 div()
                     .flex_1()

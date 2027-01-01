@@ -548,6 +548,13 @@ impl DesktopApp {
         if let Some(error) = &files.error {
             panel = panel.child(div().px(px(10.)).text_color(p.danger).child(error.clone()));
         }
+        if files.opening_home() {
+            return panel
+                .flex_1()
+                .min_h_0()
+                .child(self.connection_placeholder(true, cx))
+                .into_any_element();
+        }
         if files.request.is_some() && files.folder.is_none() {
             return panel.into_any_element();
         }

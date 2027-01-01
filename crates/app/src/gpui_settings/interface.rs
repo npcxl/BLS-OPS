@@ -1,7 +1,7 @@
 //! Brightness and interface style are separate choices. Previews use the real palettes.
 use super::*;
 use crate::gpui_management::switch;
-use gpui::{svg, Rgba};
+use gpui::Rgba;
 use rust_ops_ui::icons::{app_mark, Icon};
 use rust_ops_ui::theme::{InterfaceStyle, ThemeMode};
 
@@ -123,13 +123,7 @@ impl DesktopApp {
                                 .items_center()
                                 .gap(px(5.))
                                 .px(px(2.))
-                                .child(
-                                    svg()
-                                        .data(symbol(style))
-                                        .size(px(16.))
-                                        .flex_none()
-                                        .text_color(colors.accent),
-                                )
+                                .child(symbol(style).tinted(16., colors.accent))
                                 .child(
                                     div()
                                         .flex_1()
@@ -310,12 +304,7 @@ fn preview(p: &OpsPalette) -> Div {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(
-                            Icon::ArrowDown.tinted(7., p.on_accent).with_transformation(
-                                gpui::Transformation::alpha(1.)
-                                    .with_rotation(gpui::radians(std::f32::consts::PI)),
-                            ),
-                        ),
+                        .child(Icon::ArrowUp.tinted(7., p.on_accent)),
                 ),
         );
     div()
@@ -341,17 +330,12 @@ fn preview(p: &OpsPalette) -> Div {
         .child(div().flex().flex_1().gap(px(3.)).child(sidebar).child(chat))
 }
 
-fn symbol(style: InterfaceStyle) -> &'static [u8] {
-    macro_rules! glyph {
-        ($d:literal) => {
-            concat!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round"><path d=""#,$d,r#""/></svg>"#).as_bytes()
-        };
-    }
+fn symbol(style: InterfaceStyle) -> Icon {
     match style {
-        InterfaceStyle::Default=>glyph!("M4 4h16v16H4zM4 10h16M10 10v10"),
-        InterfaceStyle::Spring=>glyph!("M4 21Q8 13 15 10M6 18C1 7 14 7 20 3Q21 21 6 18Z"),
-        InterfaceStyle::Summer=>glyph!("M2 8q2-3 5 0t5 0t5 0t5 0M2 13q2-3 5 0t5 0t5 0t5 0M2 18q2-3 5 0t5 0t5 0t5 0"),
-        InterfaceStyle::Autumn=>glyph!("M12 22v-6M12 16l-4 2 .7-2.8L2 11l3.7-.5L5 6l4 2L12 2l3 6 4-2-.7 4.5L22 11l-6.7 4.2L16 18z"),
-        InterfaceStyle::Winter=>glyph!("M12 1V23M9 3l3 3 3-3M9 21l3-3 3 3M2.47 6.5l19.06 11M3 10l4-1.1L6 5m15 9-4 1.1 1 3.9M2.47 17.5l19.06-11M6 19l1-3.9L3 14M18 5l-1 3.9 4 1.1"),
+        InterfaceStyle::Default => Icon::StyleDefault,
+        InterfaceStyle::Spring => Icon::StyleSpring,
+        InterfaceStyle::Summer => Icon::StyleSummer,
+        InterfaceStyle::Autumn => Icon::StyleAutumn,
+        InterfaceStyle::Winter => Icon::StyleWinter,
     }
 }

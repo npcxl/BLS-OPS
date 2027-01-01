@@ -16,21 +16,21 @@ impl DesktopApp {
         let suggestions = match &database {
             Some(db) if db.is_redis() => [
                 (
-                    Icon::Database,
+                    Icon::RedisKey,
                     "键数量",
                     "Key count",
                     "查看当前 Redis 数据库的键数量。",
                     "Count keys in this Redis database.",
                 ),
                 (
-                    Icon::History,
+                    Icon::Clock,
                     "有效期",
                     "Time to live",
                     "查看这个 Redis 键的剩余有效期，键名为 ",
                     "Check the remaining TTL for Redis key ",
                 ),
                 (
-                    Icon::Network,
+                    Icon::RedisKey,
                     "键类型",
                     "Key type",
                     "查看这个 Redis 键的类型，键名为 ",
@@ -39,21 +39,21 @@ impl DesktopApp {
             ],
             Some(_) => [
                 (
-                    Icon::Database,
+                    Icon::Table,
                     "查看表",
                     "Tables",
                     "列出当前数据库的表和视图，说明清单是否完整。",
                     "List the tables and views. Flag any incomplete results.",
                 ),
                 (
-                    Icon::File,
+                    Icon::Columns,
                     "查看字段",
                     "Columns",
                     "查看这张表的字段、类型和可空性，表名为 ",
                     "Describe the columns, types and nullability for table ",
                 ),
                 (
-                    Icon::Network,
+                    Icon::Link2,
                     "梳理结构",
                     "Schema",
                     "根据当前库的表和字段梳理业务结构，区分实测与推测。",
@@ -61,8 +61,8 @@ impl DesktopApp {
                 ),
             ],
             None if self.cluster().is_some() => [
-                (Icon::Pulse,"集群巡检","Check nodes","只读检查所有节点的负载、内存和磁盘，按节点汇总异常。","Check load, memory and disk across nodes. Summarize issues per node. Read only."),
-                (Icon::Network,"对比服务","Compare services","只读对比各节点的运行服务与版本差异，标注未验证项。","Compare services and versions across nodes, read only. Mark unknowns."),
+                (Icon::ScanSearch,"集群巡检","Check nodes","只读检查所有节点的负载、内存和磁盘，按节点汇总异常。","Check load, memory and disk across nodes. Summarize issues per node. Read only."),
+                (Icon::ServiceUnit,"对比服务","Compare services","只读对比各节点的运行服务与版本差异，标注未验证项。","Compare services and versions across nodes, read only. Mark unknowns."),
                 (Icon::File,"变更计划","Plan a rollout","只制定集群滚动变更、验证和回滚计划，先不要执行。","Plan a rolling change with checks and rollback. Do not execute."),
             ],
             None if self.selected_server.is_some() => [
@@ -74,14 +74,14 @@ impl DesktopApp {
                     "Check server disk usage and list the busiest partitions.",
                 ),
                 (
-                    Icon::Pulse,
+                    Icon::ServiceUnit,
                     "服务状态",
                     "Services",
                     "查看服务运行状态，标出异常并说明依据。",
                     "Check service health and explain any issues you find.",
                 ),
                 (
-                    Icon::Network,
+                    Icon::Cable,
                     "端口占用",
                     "Ports",
                     "检查服务器监听端口及对应进程。",
@@ -93,7 +93,7 @@ impl DesktopApp {
                  "请分析下面的日志，按时间说明异常、可能原因和下一步检查方法。", "Review these logs. Summarize the timeline, likely causes and next checks."),
                 (Icon::File, "检查配置", "Review config",
                  "请检查下面的配置，指出可能的问题和修改建议，先不要改动文件。", "Review this configuration and suggest fixes. Do not change files."),
-                (Icon::Network, "制定方案", "Plan a change",
+                (Icon::Compass, "制定方案", "Plan a change",
                  "请针对以下需求整理操作步骤、验证方法和回滚方案，先不要执行。", "Outline steps, verification and rollback for the following change. Do not run it yet."),
             ],
         };

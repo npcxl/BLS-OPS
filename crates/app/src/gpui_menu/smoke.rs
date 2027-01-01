@@ -99,6 +99,7 @@ fn scroll_draft_and_open_access_menu() {
                 let host = host.await?;
                 let input = host.update(cx, |a, _, _| a.composer.clone())?;
                 cx.update_window(host.into(), |_, w, cx| check_scroll(&input, w, cx))??;
+                crate::gpui_editor::inline::check_rewrite(host, cx)?;
                 for (theme, lang, scale) in [
                     (ThemeMode::Light, Language::Zh, 1.),
                     (ThemeMode::Dark, Language::En, 1.25),
@@ -200,6 +201,8 @@ fn scroll_draft_and_open_access_menu() {
                 );
                 host.update(cx, |a, _, cx| run.finish(a, cx))??;
                 cx.update_window(host.into(), |_, w, cx| w.draw(cx).clear(cx))?;
+                #[cfg(windows)]
+                crate::browser::windows_smoke::check_browser(host, cx).await?;
                 let saved = host.update(cx, DesktopApp::exercise_failed_write)?;
                 anyhow::ensure!(!saved.await?, "unrecorded request passed the send gate");
                 cx.update_window(host.into(), |_, w, cx| w.draw(cx).clear(cx))?;

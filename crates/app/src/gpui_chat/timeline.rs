@@ -104,19 +104,19 @@ pub(super) fn parts(content: &str, steps: &[AgentToolStep]) -> Vec<Part> {
 }
 pub(crate) fn kind(tool: &str, l: Language) -> (Icon, &'static str) {
     match tool {
-        "run_command" => (Icon::Terminal, l.pick("执行命令", "Command")),
+        "run_command" => (Icon::CommandBlock, l.pick("执行命令", "Command")),
         "grep_search" => (Icon::Search, l.pick("搜索文件", "Search files")),
-        "write_file" => (Icon::File, l.pick("写入文件", "Write file")),
-        "edit_file" => (Icon::Pencil, l.pick("编辑文件", "Edit file")),
+        "write_file" => (Icon::FilePlus, l.pick("写入文件", "Write file")),
+        "edit_file" => (Icon::FileCode, l.pick("编辑文件", "Edit file")),
         "read_file" => (Icon::File, l.pick("读取文件", "Read file")),
         "list_dir" => (Icon::Folder, l.pick("列出目录", "List directory")),
         "inspect_database" => (
-            Icon::Database,
+            Icon::SqlQuery,
             l.pick("数据库只读查询", "Database inspection"),
         ),
-        "service_snapshot" => (Icon::Server, l.pick("服务发现", "Services")),
+        "service_snapshot" => (Icon::ServiceUnit, l.pick("服务发现", "Services")),
         "server_info" => (Icon::Server, l.pick("核对服务器", "Server context")),
-        "parallel_inspections" => (Icon::Tasks, l.pick("子任务", "Subtask")),
+        "parallel_inspections" => (Icon::Subagents, l.pick("子任务", "Subtask")),
         "search_local_tools" => (Icon::Search, l.pick("查找工具", "Find tool")),
         "use_local_tool" => (Icon::Plug, l.pick("本地工具", "Tool")),
         _ => (Icon::Output, l.pick("操作", "Action")),
@@ -140,6 +140,26 @@ pub(super) fn status(
     }
 }
 // Never infer a skill from the user's words, current settings or command output.
+// Only choose a glyph for a recognizable command. The displayed summary is
+// never used to classify permissions or to decide whether a step ran.
+fn step_icon(s: &AgentToolStep, fallback: Icon) -> Icon {
+    if s.tool == "run_command" {
+        let mut words = s.summary.split_ascii_whitespace();
+        match (words.next(), words.next()) {
+            (Some("mkdir"), _) => return Icon::FolderPlus,
+            (Some("touch"), _) => return Icon::FilePlus,
+            (Some("git"), Some("branch" | "switch" | "checkout")) => return Icon::GitBranch,
+            (Some("git"), _) => return Icon::Git,
+            (Some("docker"), _) => return Icon::Docker,
+            (Some("kubectl"), _) => return Icon::Kubernetes,
+            (Some("systemctl"), _) => return Icon::Systemd,
+            (Some("nginx"), _) => return Icon::Nginx,
+            _ => {}
+        }
+    }
+    fallback
+}
+
 fn skill_tag(
     s: &AgentToolStep,
     live: bool,
@@ -173,7 +193,30 @@ fn skill_tag(
         "latency" => l.pick("性能分析", "Performance"),
         _ => return None,
     };
-    Some((Icon::Sparkles, name))
+    Some((skill_icon(id), name))
+}
+
+pub(crate) fn skill_icon(id: &str) -> Icon {
+    match id {
+        "docker" => Icon::Docker,
+        "nginx" => Icon::Nginx,
+        "systemd" => Icon::Systemd,
+        "cluster" => Icon::Kubernetes,
+        "git" => Icon::Git,
+        "files" => Icon::Folder,
+        "security" => Icon::ScanSearch,
+        "logs" => Icon::Journal,
+        "dns" => Icon::GlobeLock,
+        "database" => Icon::Database,
+        "release" => Icon::Deploy,
+        "resources" => Icon::TrendingUp,
+        "timers" => Icon::CalendarClock,
+        "backups" => Icon::Archive,
+        "latency" => Icon::Gauge,
+        "apps" => Icon::AppWindow,
+        "inspect" => Icon::Diagnostics,
+        _ => Icon::Sparkles,
+    }
 }
 fn action_count(n: usize, l: Language) -> String {
     if l == Language::En {
@@ -334,7 +377,7 @@ impl Timeline<'_> {
     pub fn render(&self) -> Div {
         let m = self.message;
         let p = self.p;
-        let mut body = div().w_full().min_w(px(0.)).flex().flex_col().gap(px(14.));
+        let mut body = div().w_full().min_w(px(0.)).flex().flex_col().gap(px(18.));
         if let Some(nodes) = self.app.cluster_progress(&m.steps, m.streaming) {
             body = body.child(nodes);
         }
@@ -452,10 +495,15 @@ impl Timeline<'_> {
                         )
                 })
             });
-        let icon = if inventory.is_some() {
-            Icon::Server
+        let icon = if let Some(snapshot) = inventory {
+            if snapshot.docker_only {
+                Icon::Docker
+            } else {
+                Icon::ServiceUnit
+            }
         } else {
-            kind(&running.unwrap_or(&steps[0]).tool, l).0
+            let step = running.unwrap_or(&steps[0]);
+            step_icon(step, kind(&step.tool, l).0)
         };
         let summary = if let Some(snapshot) = inventory {
             let actions = steps.len();
@@ -492,12 +540,16 @@ impl Timeline<'_> {
         let hover = p.hover;
         let lead: AnyElement = if running.is_some() && !pending {
             activity_ring(14., p.ai, self.reduce).into_any_element()
-        } else if pending || review {
-            Icon::Info.tinted(14., p.warning).into_any_element()
+        } else if pending {
+            Icon::HelpCircle.tinted(14., p.warning)
+        } else if review {
+            Icon::AlertTriangle.tinted(14., p.warning)
         } else if inventory.is_some() {
             icon.tinted(14., p.fg_subtle).into_any_element()
         } else if all_ok {
-            Icon::Check.tinted(14., p.fg_subtle).into_any_element()
+            Icon::CheckCircle
+                .tinted(14., p.fg_subtle)
+                .into_any_element()
         } else {
             icon.tinted(14., tone).into_any_element()
         };
@@ -660,7 +712,8 @@ impl Timeline<'_> {
         let l = self.lang;
         let msg = self.message.id;
         let key = s.step_id;
-        let (icon, name) = kind(&s.tool, l);
+        let (fallback, name) = kind(&s.tool, l);
+        let icon = step_icon(s, fallback);
         let waiting = self.app.approval_for(key);
         let running = self.message.streaming && s.status == AgentToolStatus::Running && !waiting;
         let succeeded = s.status == AgentToolStatus::Succeeded;
@@ -686,8 +739,13 @@ impl Timeline<'_> {
             )
         } else if succeeded {
             Icon::Check.tinted(12., p.fg_subtle).into_any_element()
+        } else if matches!(
+            s.status,
+            AgentToolStatus::Blocked | AgentToolStatus::Unapproved
+        ) {
+            Icon::Ban.tinted(12., color)
         } else {
-            icon.tinted(12., color).into_any_element()
+            icon.tinted(12., color)
         };
         let group: SharedString = format!("step-ch-{key}").into();
         let mut entry = div()
@@ -763,7 +821,7 @@ impl Timeline<'_> {
             };
             let copy = output.clone();
             let owner = self.owner.clone();
-            let tag = skill_tag(s, self.message.streaming, waiting, l).map(|(_, label)| label);
+            let tag = skill_tag(s, self.message.streaming, waiting, l);
             let card = div()
                 .rounded(px(8.))
                 .border_1()
@@ -793,8 +851,8 @@ impl Timeline<'_> {
                                 .font(mono_font())
                                 .child(s.summary.clone()),
                         )
-                        .when_some(tag, |row, label| {
-                            row.child(
+                        .when_some(tag, |row, (glyph, label)| {
+                            row.child(glyph.tinted(13., p.fg_muted)).child(
                                 div()
                                     .flex_none()
                                     .text_size(p.text(11.))
@@ -902,7 +960,7 @@ mod tests {
         let restored = serde_json::from_value(saved.clone()).unwrap();
         assert_eq!(
             skill_tag(&restored, false, false, Language::Zh),
-            Some((Icon::Sparkles, "Nginx / 站点"))
+            Some((Icon::Nginx, "Nginx / 站点"))
         );
         saved["context"].as_object_mut().unwrap().remove("skill_id");
         assert_eq!(

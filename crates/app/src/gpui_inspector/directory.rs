@@ -76,7 +76,7 @@ impl DesktopApp {
             .child(if dir {
                 Icon::Folder.tinted(16., p.fg_muted).into_any_element()
             } else if file {
-                crate::file_icons::file(&entry.name, 17. * p.scale, p.fg_muted)
+                crate::file_icons::file(&entry.name, 17. * p.scale, &p)
             } else {
                 Icon::File.tinted(15., p.fg_muted).into_any_element()
             })
@@ -129,7 +129,7 @@ impl DesktopApp {
                 .child(
                     action(
                         format!("preview-{path}"),
-                        Icon::Expand,
+                        Icon::Eye,
                         l.pick("预览文件", "Preview file"),
                     )
                     .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {

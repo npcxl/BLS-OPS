@@ -305,29 +305,53 @@ fn parse(raw: &str, key: &Identity) -> Option<Details> {
     }
     Some(d)
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DiscoveryError {
+    Unsupported,
+    Connection,
+    ReadFailed,
+    Incomplete,
+    Identity,
+    TimedOut,
+    Interrupted,
+}
+
+fn discovery_result(
+    r: rust_ops_ssh::ExecOutput,
+    key: &Identity,
+) -> Result<Details, DiscoveryError> {
+    if r.truncated || r.exit_code.is_none() {
+        return Err(DiscoveryError::Incomplete);
+    }
+    if r.exit_code != Some(0) {
+        return Err(DiscoveryError::ReadFailed);
+    }
+    let mut d = parse(&r.stdout, key).ok_or(DiscoveryError::Identity)?;
+    d.partial |= !r.stderr.trim().is_empty();
+    Ok(d)
+}
+
 pub(super) async fn discover(
     connection: &rust_ops_ssh::LogConnection,
     key: &Identity,
-) -> Option<Details> {
+) -> Result<Details, DiscoveryError> {
+    let cmd = command(key).ok_or(DiscoveryError::Unsupported)?;
     let r = connection
-        .exec_pinned(&command(key)?, Duration::from_secs(10))
+        .exec_pinned(&cmd, Duration::from_secs(10))
         .await
-        .ok()?;
-    if r.exit_code != Some(0) || r.truncated {
-        return None;
-    }
-    let mut d = parse(&r.stdout, key)?;
-    d.partial |= !r.stderr.trim().is_empty();
-    Some(d)
+        .map_err(|_| DiscoveryError::ReadFailed)?;
+    discovery_result(r, key)
 }
 pub(super) async fn verify(ssh: &ServerService, key: &Identity, d: &mut Details) {
     let session = server_session_key(key.0);
     let mut found = vec![];
     for entry in &mut d.entries {
         let Ok(meta) = ssh.sessions.describe_path(&session, &entry.path).await else {
+            d.partial = true;
             continue;
         };
         if !allowed(&meta.path) || !matches!(meta.kind.as_str(), KIND_DIRECTORY | KIND_FILE) {
+            d.partial = true;
             continue;
         }
         entry.verified = true;
@@ -543,6 +567,47 @@ mod tests {
         assert!(parse(&result.replace("/db", "/wrong"), &key).is_none());
         assert!(!command(&key).unwrap().contains(".Env"));
     }
+    #[test]
+    fn partial_failed_and_mismatched_checks_are_not_empty_successes() {
+        let key = (
+            ServerId::new(),
+            "systemd".into(),
+            "demo.service".into(),
+            "demo.service".into(),
+        );
+        let check = |exit_code, truncated, stdout: &str| {
+            discovery_result(
+                rust_ops_ssh::ExecOutput {
+                    stdout: stdout.to_owned(),
+                    stderr: String::new(),
+                    exit_code,
+                    truncated,
+                },
+                &key,
+            )
+        };
+        assert_eq!(
+            check(None, false, "").unwrap_err(),
+            DiscoveryError::Incomplete
+        );
+        assert_eq!(
+            check(Some(0), true, "Id=demo.service").unwrap_err(),
+            DiscoveryError::Incomplete
+        );
+        assert_eq!(
+            check(Some(1), false, "").unwrap_err(),
+            DiscoveryError::ReadFailed
+        );
+        assert_eq!(
+            check(Some(0), false, "Id=other.service").unwrap_err(),
+            DiscoveryError::Identity
+        );
+        assert!(check(Some(0), false, "Id=demo.service")
+            .unwrap()
+            .entries
+            .is_empty());
+    }
+
     #[test]
     fn custom_unit_requires_exact_identity() {
         let unit = "my-custom@10.service";

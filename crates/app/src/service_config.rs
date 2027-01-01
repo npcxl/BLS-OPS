@@ -2,7 +2,7 @@
 #[path = "service_controls.rs"]
 mod controls;
 use super::{
-    files::{self, Details, Source},
+    files::{self, Details, DiscoveryError, Source},
     Identity,
 };
 use crate::{gpui_app::DesktopApp, workflow::PanelPolicy};
@@ -21,18 +21,81 @@ pub(crate) struct ConfigPanel {
     owner: (SessionId, ServerId),
     key: Identity,
     request: Uuid,
-    loading: bool,
+    status: Check,
     controls: Option<controls::Controls>,
     review: Option<(PanelPolicy, Decision)>,
     data: Option<Details>,
     preview: Option<(usize, Uuid, Preview)>,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Check {
+    AwaitingReview,
+    Loading,
+    Complete,
+    Failed(DiscoveryError),
+}
+
+enum Update {
+    Controls(controls::Controls),
+    Located(Details),
+    Finished(Result<Details, DiscoveryError>),
+    End(DiscoveryError),
+}
+
+// A worker can exit without sending Finished. Bound the wait on the UI
+// executor too, including connection acquisition and SSH channel shutdown.
+async fn next_update(
+    recv: &mut tokio::sync::mpsc::UnboundedReceiver<Update>,
+    deadline: impl std::future::Future<Output = ()>,
+) -> Update {
+    tokio::select! {
+        biased;
+        value = recv.recv() => value.unwrap_or(Update::End(DiscoveryError::Interrupted)),
+        _ = deadline => Update::End(DiscoveryError::TimedOut),
+    }
+}
+
+fn discovery_message(error: DiscoveryError, l: Language) -> &'static str {
+    match error {
+        DiscoveryError::Unsupported => l.pick("当前服务记录缺少可核验的标识，或暂不支持读取此类配置。请重新获取服务列表。", "Missing or unsupported service identity. Reload the service list."),
+        DiscoveryError::Connection => l.pick("SSH 连接不可用，请检查连接后刷新。", "SSH unavailable. Check the connection and refresh."),
+        DiscoveryError::ReadFailed => l.pick("未能读取服务信息，请检查连接和读取权限后刷新。", "Could not read service information. Check the connection and read permissions, then refresh."),
+        DiscoveryError::Incomplete => l.pick("返回的服务信息不完整，请刷新重试。", "Incomplete service response. Refresh to try again."),
+        DiscoveryError::Identity => l.pick("返回信息与当前服务不匹配，请重新获取服务列表。", "Could not match this service to the response. Reload the service list."),
+        DiscoveryError::TimedOut => l.pick("核对超时，请刷新重试。", "Check timed out. Refresh to try again."),
+        DiscoveryError::Interrupted => l.pick("核对中断，请刷新重试。", "Check interrupted. Refresh to try again."),
+    }
+}
+
 enum Preview {
     Loading,
     Ready(String),
     Unavailable,
 }
 impl ConfigPanel {
+    fn loading(&self) -> bool {
+        self.status == Check::Loading
+    }
+
+    fn apply(&mut self, update: Update) -> bool {
+        match update {
+            Update::Controls(controls) => self.controls = Some(controls),
+            Update::Located(data) => self.data = Some(data),
+            Update::Finished(Ok(data)) => {
+                self.status = Check::Complete;
+                self.data = Some(data);
+            }
+            Update::Finished(Err(error)) => self.status = Check::Failed(error),
+            Update::End(error) => {
+                if self.loading() {
+                    self.status = Check::Failed(error);
+                }
+                return false;
+            }
+        }
+        true
+    }
+
     pub(crate) fn reusable_for(
         &self,
         owner: Option<(SessionId, ServerId)>,
@@ -46,7 +109,7 @@ impl ConfigPanel {
             && !service.identity.is_empty()
             && self.key.2 == service.identity
             && self.key.3 == service.name
-            && (self.loading || self.data.is_some())
+            && matches!(self.status, Check::Loading | Check::Complete)
     }
 
     pub(crate) fn server(&self) -> ServerId {
@@ -119,7 +182,11 @@ impl DesktopApp {
             owner,
             key: key.clone(),
             request,
-            loading: review.is_none(),
+            status: if review.is_none() {
+                Check::Loading
+            } else {
+                Check::AwaitingReview
+            },
             review,
             controls: None,
             data: None,
@@ -138,7 +205,7 @@ impl DesktopApp {
         }
         let Some(ssh) = self.pinned_work_service(owner.1) else {
             if let Some(panel) = self.workspace.native.data.config_files.as_mut() {
-                panel.loading = false;
+                panel.status = Check::Failed(DiscoveryError::Connection);
             }
             self.notify_error("服务器连接变化或忙碌，请刷新后重试。");
             cx.notify();
@@ -146,26 +213,21 @@ impl DesktopApp {
         };
         // Config enumeration can block on slow SFTP directories. It must not hold up
         // identity checks or prevent log access when there are no readable files.
-        enum Update {
-            Controls(controls::Controls),
-            Located(Details),
-            Finished(Option<Details>),
-        }
         let (send, mut recv) = tokio::sync::mpsc::unbounded_channel();
-        rt.spawn(async move {
+        let worker = rt.spawn(async move {
             let Ok(connection) = ssh
                 .sessions
                 .log_connection(&crate::server_service::server_session_key(key.0))
                 .await
             else {
-                let _ = send.send(Update::Finished(None));
+                let _ = send.send(Update::Finished(Err(DiscoveryError::Connection)));
                 return;
             };
             let control_connection = connection.clone();
             tokio::join!(
                 async {
                     let mut details = files::discover(&connection, &key).await;
-                    if let Some(ref mut data) = details {
+                    if let Ok(ref mut data) = details {
                         if send.send(Update::Located(data.clone())).is_err() {
                             return;
                         }
@@ -189,32 +251,33 @@ impl DesktopApp {
                 }
             );
         });
+        let mut deadline = cx.background_executor().timer(Duration::from_secs(12));
         cx.spawn(async move |weak, cx| {
-            while let Some(update) = recv.recv().await {
+            loop {
+                let update = next_update(&mut recv, &mut deadline).await;
+                if matches!(update, Update::Located(_)) {
+                    // Verification has its own 12-second SFTP budget. Let its
+                    // partial results arrive before the outer deadline.
+                    deadline = cx.background_executor().timer(Duration::from_secs(13));
+                }
                 let applied = weak.update(cx, |a, cx| {
                     let current = a.file_target();
-                    let Some(panel) = a
-                        .workspace
-                        .native
-                        .data
-                        .config_files
-                        .as_mut()
-                        .filter(|p| p.matches(current, request))
-                    else {
+                    let slot = &mut a.workspace.native.data.config_files;
+                    let Some(panel) = slot.as_mut().filter(|panel| panel.request == request) else {
                         return false;
                     };
-                    match update {
-                        Update::Controls(controls) => panel.controls = Some(controls),
-                        Update::Located(data) => panel.data = Some(data),
-                        Update::Finished(result) => {
-                            panel.loading = false;
-                            panel.data = result;
-                        }
+                    if current != Some(panel.owner) {
+                        // Never leave a reusable loading panel behind on a target change.
+                        *slot = None;
+                        cx.notify();
+                        return false;
                     }
+                    let keep = panel.apply(update);
                     cx.notify();
-                    true
+                    keep
                 });
                 if !matches!(applied, Ok(true)) {
+                    worker.abort();
                     break;
                 }
             }
@@ -320,7 +383,7 @@ impl DesktopApp {
                     .text_size(p.text(14.))
                     .child(l.pick("操作与配置", "Actions and configuration")),
             );
-        if !view.is_some_and(|s| s.loading || s.controls.as_ref().is_some_and(|c| c.busy())) {
+        if !view.is_some_and(|s| s.loading() || s.controls.as_ref().is_some_and(|c| c.busy())) {
             let identity = key.clone();
             title = title.child(
                 button(&p, ButtonKind::Ghost)
@@ -381,7 +444,17 @@ impl DesktopApp {
         if let Some(controls) = view.controls.as_ref() {
             card = card.child(self.service_controls(view, controls, cx));
         }
-        if view.loading && view.data.is_none() {
+        if let Check::Failed(error) = view.status {
+            card = card.child(
+                div()
+                    .text_color(p.warning)
+                    .child(discovery_message(error, l)),
+            );
+            if view.data.is_none() {
+                return card;
+            }
+        }
+        if view.loading() && view.data.is_none() {
             return card.child(note(
                 l.pick("正在核对配置路径…", "Checking configuration paths…"),
             ));
@@ -406,9 +479,9 @@ impl DesktopApp {
                 }),
             ));
         }
-        if view.loading {
+        if view.loading() {
             card = card.child(note(l.pick("正在核验远程文件…", "Verifying remote files…")));
-        } else if details.entries.is_empty() {
+        } else if view.status == Check::Complete && !details.partial && details.entries.is_empty() {
             card = card.child(note(l.pick("未发现宿主机路径。可在对话中继续检查启动参数和配置来源。","No host paths found. Ask in chat to investigate startup arguments and configuration.")));
         }
         if details.partial {
@@ -547,7 +620,7 @@ impl DesktopApp {
                     )))
                 }
                 if !e.verified {
-                    card = card.child(row.when(!view.loading, |r| {
+                    card = card.child(row.when(!view.loading(), |r| {
                         r.child(note(
                             l.pick("未核验或不可访问", "Unverified or inaccessible"),
                         ))
@@ -649,15 +722,30 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn a_dropped_or_stalled_worker_ends_the_check() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        drop(tx);
+        assert!(matches!(
+            next_update(&mut rx, std::future::pending()).await,
+            Update::End(DiscoveryError::Interrupted)
+        ));
+        let (_tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        assert!(matches!(
+            next_update(&mut rx, std::future::ready(())).await,
+            Update::End(DiscoveryError::TimedOut)
+        ));
+    }
+
     #[test]
     fn a_late_config_reply_cannot_cross_session_or_refresh() {
         let server = ServerId::new();
         let request = Uuid::new_v4();
-        let view = ConfigPanel {
+        let mut view = ConfigPanel {
             owner: (SessionId::new(), server),
             key: (server, "Docker".into(), "id".into(), "name".into()),
             request,
-            loading: true,
+            status: Check::Loading,
             review: None,
             controls: None,
             data: None,
@@ -676,6 +764,19 @@ mod tests {
         assert!(view.reusable_for(Some(view.owner), server, &observed));
         assert!(!view.reusable_for(None, server, &observed));
         assert!(!view.reusable_for(Some((SessionId::new(), server)), server, &observed));
+        assert!(view.apply(Update::Located(Details {
+            ports: vec!["8080".into()],
+            ..Default::default()
+        })));
+        assert!(!view.apply(Update::End(DiscoveryError::TimedOut)));
+        assert!(!view.loading());
+        assert_eq!(view.data.as_ref().unwrap().ports, ["8080"]);
+        assert!(!view.reusable_for(Some(view.owner), server, &observed));
+        view.status = Check::Loading;
+        assert!(view.apply(Update::Finished(Ok(Details::default()))));
+        assert!(!view.apply(Update::End(DiscoveryError::Interrupted)));
+        assert_eq!(view.status, Check::Complete);
+        assert!(view.reusable_for(Some(view.owner), server, &observed));
         observed.identity = "recreated".into();
         assert!(!view.reusable_for(Some(view.owner), server, &observed));
     }

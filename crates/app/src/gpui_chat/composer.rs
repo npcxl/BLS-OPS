@@ -69,6 +69,26 @@ impl DesktopApp {
             send_hint
         };
         let motion = self.motion_enabled(cx);
+        // Collapse the former status slot on success. Never keep a stale
+        // connect/cancel button alive or move the input while the user is typing.
+        let status_height = gpui_kit::base::motion::transition(
+            format!(
+                "connection-slot-{:?}-{:?}",
+                self.chat.current_session, self.selected_server
+            ),
+            if connection.is_some() {
+                1.0_f32
+            } else {
+                0.0_f32
+            },
+            rust_ops_ui::motion::transition_policy(
+                rust_ops_ui::motion::NORMAL,
+                motion && connection.is_none() && !self.offline(),
+            ),
+            window,
+            cx,
+        )
+        .clamp(0., 1.);
         let ready_t = gpui_kit::base::motion::transition(
             "composer-send-ready",
             if ready { 1.0_f32 } else { 0.0_f32 },
@@ -100,7 +120,7 @@ impl DesktopApp {
                 .when(ready, |b| {
                     b.cursor_pointer()
                         .hover(move |s| s.bg(p.accent_hover))
-                        .active(|s| s.relative().top(px(0.5)).opacity(0.76))
+                        .active(|s| s.opacity(0.9))
                         .on_click(cx.listener(|a, _: &ClickEvent, w, cx| a.send_message(w, cx)))
                 })
                 .map(|b| {
@@ -283,6 +303,9 @@ impl DesktopApp {
                     .flex_col()
                     .items_center()
                     .when_some(self.rewind_card(cx), |d, v| d.child(v))
+                    .when(connection.is_none() && status_height > 0., |el| {
+                        el.child(div().flex_none().h((p.text(40.) + px(6.)) * status_height))
+                    })
                     .when_some(connection, |el, status| el.child(status))
                     .child(card),
             )

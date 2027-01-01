@@ -136,7 +136,7 @@ impl DesktopApp {
                     .items_center()
                     .gap(px(6.))
                     .child(if open { Icon::Down } else { Icon::Next }.tinted(13., p.fg_muted))
-                    .child(crate::file_icons::file(&name, 16., p.fg_muted))
+                    .child(crate::file_icons::file(&name, 16., &p))
                     .child(
                         div()
                             .flex_1()

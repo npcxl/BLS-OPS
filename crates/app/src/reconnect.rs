@@ -36,6 +36,9 @@ impl Health {
     pub fn cancel_send(&mut self) {
         self.send = None;
     }
+    pub fn can_cancel(&self, id: ServerId) -> bool {
+        self.manual.contains_key(&id) || self.is_reconnecting(id)
+    }
     pub fn is_reconnecting(&self, id: ServerId) -> bool {
         self.pending.contains_key(&id)
     }
@@ -72,6 +75,37 @@ impl Health {
         self.versions.get(&id).copied().unwrap_or(0)
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConnectionSurface {
+    Composer,
+    Files,
+    Services,
+}
+
+// Keep the controls in their current slot throughout a connection attempt.
+// The draft action and host-key confirmation stay visible in chat.
+fn connection_surface(
+    state: Option<&State>,
+    files: bool,
+    services: bool,
+    sending: bool,
+) -> ConnectionSurface {
+    if sending
+        || matches!(
+            state,
+            Some(State::HostKeyUnknown { .. } | State::HostKeyChanged { .. })
+        )
+    {
+        ConnectionSurface::Composer
+    } else if files {
+        ConnectionSurface::Files
+    } else if services {
+        ConnectionSurface::Services
+    } else {
+        ConnectionSurface::Composer
+    }
+}
+
 impl DesktopApp {
     pub(crate) fn offline(&self) -> bool {
         self.selected_server
@@ -351,15 +385,20 @@ impl DesktopApp {
     // should not add another row above the composer or shift the transcript.
     pub(crate) fn connection_strip(&self, panel: bool, cx: &mut Context<Self>) -> Option<Div> {
         let id = self.selected_server?;
-        let in_services = self.config.ui.right_panel_visible
+        let health = &self.workspace.native.health;
+        let sending = health.send.as_ref().is_some_and(|s| s.server == id);
+        let services = self.config.ui.right_panel_visible
             && self.aux_tab == crate::gpui_app::AuxTab::Services
             && self.workspace.service_preview.is_some()
-            && !self.workspace.native.health.pending.contains_key(&id)
-            && matches!(
-                self.server_states.get(&id),
-                None | Some(State::Failed { .. } | State::Disconnected)
-            );
-        if panel != in_services {
+            && self.panel_server() == Some(id);
+        let surface = connection_surface(
+            self.server_states.get(&id),
+            self.offline_files_visible(id) && self.panel_server() == Some(id),
+            services,
+            sending,
+        );
+        if surface == ConnectionSurface::Files || panel != (surface == ConnectionSurface::Services)
+        {
             return None;
         }
         let p = self.palette();
@@ -368,6 +407,7 @@ impl DesktopApp {
             .w_full()
             .min_w(px(0.))
             .mb(px(6.))
+            .min_h(p.text(40.))
             .rounded(px(10.))
             .bg(p.surface2)
             .flex()
@@ -392,8 +432,6 @@ impl DesktopApp {
                     ),
             );
         }
-        let health = &self.workspace.native.health;
-        let sending = health.send.as_ref().is_some_and(|s| s.server == id);
         match self.server_states.get(&id).unwrap_or(&State::Disconnected) {
             State::Connecting => Some(
                 row.child(if sending {
@@ -455,7 +493,6 @@ impl DesktopApp {
                             })),
                     ),
             ),
-            State::Failed { .. } | State::Disconnected if self.offline_files_visible(id) => None,
             State::Failed { .. } | State::Disconnected if self.needs_ssh_setup(id) => Some(
                 row.child(
                     div()
@@ -507,6 +544,40 @@ impl DesktopApp {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reconnect_does_not_move_between_panel_and_composer() {
+        use super::{connection_surface, ConnectionSurface::*, State};
+        for state in [
+            None,
+            Some(State::Disconnected),
+            Some(State::Connecting),
+            Some(State::Failed {
+                message: "offline".into(),
+            }),
+        ] {
+            assert_eq!(
+                connection_surface(state.as_ref(), true, false, false),
+                Files
+            );
+            assert_eq!(
+                connection_surface(state.as_ref(), false, true, false),
+                Services
+            );
+            assert_eq!(
+                connection_surface(state.as_ref(), false, false, false),
+                Composer
+            );
+            assert_eq!(
+                connection_surface(state.as_ref(), true, false, true),
+                Composer
+            );
+            assert_eq!(
+                connection_surface(state.as_ref(), false, true, true),
+                Composer
+            );
+        }
+    }
+
     use super::*;
     #[test]
     fn cancel_invalidates_probe_and_prevents_delayed_login() {

@@ -11,6 +11,7 @@ use delivery::ChannelInput;
 use gpui::{div, prelude::*, px, ClickEvent, Context, Div, Entity, FontWeight, Window};
 use rust_ops_common::{events::NoticeLevel, secrets};
 use rust_ops_ui::{
+    icons::Icon,
     text_input::TextInput,
     theme::OpsPalette,
     widgets::{button, ButtonKind},
@@ -315,6 +316,22 @@ impl DesktopApp {
                     },
                 )
                 .id(format!("new-{key}"))
+                .gap(px(5.))
+                .child(
+                    match key {
+                        "smtp" => Icon::Mail,
+                        "sms" | "twilio" => Icon::Chat,
+                        _ => Icon::Webhook,
+                    }
+                    .tinted(
+                        14.,
+                        if form.edit == Some(key) {
+                            p.on_accent
+                        } else {
+                            p.fg_muted
+                        },
+                    ),
+                )
                 .child(text)
                 .on_click(
                     cx.listener(move |a, _: &ClickEvent, w, cx| a.edit_alert(Some(key), w, cx)),

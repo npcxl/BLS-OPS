@@ -120,6 +120,63 @@ pub fn enter_slide(
     .into_any_element()
 }
 
+/// Shared by controls created below the desktop root, including icon-only actions.
+struct InterfaceMotion(bool);
+impl gpui::Global for InterfaceMotion {}
+
+pub fn set_interface_motion(enabled: bool, cx: &mut App) {
+    if cx.try_global::<InterfaceMotion>().map(|m| m.0) != Some(enabled) {
+        cx.set_global(InterfaceMotion(enabled));
+    }
+}
+
+pub(crate) fn enabled(cx: &App) -> bool {
+    !cx.reduce_motion() && cx.try_global::<InterfaceMotion>().is_none_or(|m| m.0)
+}
+
+pub(crate) fn press_weight(start: Option<std::time::Instant>) -> f32 {
+    start.map_or(0., |at| {
+        let elapsed = at.elapsed().as_secs_f32() / NORMAL.as_secs_f32();
+        (1. - elapsed).max(0.).powi(2)
+    })
+}
+
+/// Use a stable destination ID. A refresh within a view must never blank its contents.
+pub fn settle(id: impl Into<ElementId>, enabled: bool, el: Div) -> AnyElement {
+    if !enabled {
+        return el.into_any_element();
+    }
+    el.with_animation(
+        id,
+        Animation::new(NORMAL).with_easing(ease_out_cubic),
+        |node, t| node.opacity(0.82 + 0.18 * t),
+    )
+    .into_any_element()
+}
+
+#[derive(IntoElement)]
+pub struct SelectionFill {
+    pub selected: bool,
+    pub color: Rgba,
+}
+
+impl RenderOnce for SelectionFill {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let amount = transition(
+            "selection-fill",
+            if self.selected { 1.0_f32 } else { 0.0 },
+            transition_policy(FAST, enabled(cx)),
+            window,
+            cx,
+        );
+        div()
+            .absolute()
+            .inset_0()
+            .rounded(px(8.))
+            .bg(self.color.opacity(amount))
+    }
+}
+
 /// One-shot entrance fade without positional shift (for backdrops and content swaps).
 pub fn enter_fade(
     id: impl Into<ElementId>,

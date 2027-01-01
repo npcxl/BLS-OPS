@@ -4,7 +4,7 @@ mod access;
 mod creation;
 mod evidence;
 #[cfg(all(test, windows))]
-mod windows_smoke;
+pub(crate) mod windows_smoke;
 use crate::gpui_app::{AuxTab, DesktopApp, SubmitInput};
 pub(crate) use access::Access;
 use gpui::{
@@ -18,7 +18,7 @@ use rust_ops_ui::{
 
 pub(crate) fn http_url(text: &str) -> Option<String> {
     let s = text.trim();
-    if s.is_empty() || s.contains(['\\', '\n', '\r']) {
+    if s.is_empty() || s.starts_with(['/', '#', '?']) || s.contains(['\\', '\n', '\r']) {
         return None;
     }
     let u = if s.contains("://") {
@@ -74,6 +74,63 @@ pub(crate) fn address_field(input: &Entity<TextInput>, cx: &gpui::App) -> gpui::
 }
 
 #[cfg(windows)]
+struct PreparedTab {
+    view: wry::WebView,
+    host: StagingWindow,
+}
+
+// The callbacks only wake the active window. Never trust a URL sent by a
+// background tab or call GPUI while WebView2 is dispatching a COM event.
+#[cfg(windows)]
+fn observe_location(
+    builder: wry::WebViewBuilder<'static>,
+    sender: tokio::sync::watch::Sender<()>,
+) -> wry::WebViewBuilder<'static> {
+    builder.with_on_page_load_handler(move |_, _| {
+        let _ = sender.send(());
+    })
+}
+
+#[cfg(windows)]
+async fn next_location_check(
+    changes: &mut tokio::sync::watch::Receiver<()>,
+    executor: &gpui::BackgroundExecutor,
+) -> bool {
+    // WebView2 does not report history.pushState/replaceState as page loads.
+    // One low-rate fallback for the visible view, independent of frame rate.
+    tokio::select! {
+        result = changes.changed() => result.is_ok(),
+        _ = executor.timer(std::time::Duration::from_millis(250)) => true,
+    }
+}
+
+fn navigation_url(raw: &str, current: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.starts_with(['/', '?', '#']) {
+        if raw.starts_with("//") || raw.contains(['\\', '\r', '\n']) {
+            return None;
+        }
+        let base = url::Url::parse(current).ok()?;
+        let joined = base.join(raw).ok()?;
+        if base.origin() != joined.origin() {
+            return None;
+        }
+        http_url(joined.as_str())
+    } else {
+        http_url(raw)
+    }
+}
+
+#[cfg(windows)]
+fn committed_address(raw: &str) -> Option<String> {
+    let url = url::Url::parse(raw).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    http_url(raw)
+}
+
+#[cfg(windows)]
 pub(crate) struct BrowserHost(pub std::rc::Rc<dyn gpui::Platform>);
 #[cfg(windows)]
 impl gpui::Global for BrowserHost {}
@@ -118,6 +175,18 @@ impl BrowserHost {
 
 #[cfg(windows)]
 impl WebPages {
+    fn changed_location(&self) -> Option<String> {
+        let raw = self.views.get(self.active)?.url().ok()?;
+        if raw == self.location {
+            return None;
+        }
+        committed_address(&raw).filter(|s| *s != self.location)
+    }
+    fn update_location(&mut self, field: &str, next: String) -> bool {
+        let replace = field == self.location && field != next;
+        self.location = next;
+        replace
+    }
     fn builder(&self) -> wry::WebViewBuilder<'static> {
         use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
         let builder = wry::WebViewBuilder::new()
@@ -153,6 +222,7 @@ struct WebPages {
     views: Vec<wry::WebView>,
     active: usize,
     address: String,
+    location: String,
 }
 // Cache only a successfully applied placement of the active child. WebView2
 // forwards visibility and size setters to HWND even on identical requests.
@@ -202,7 +272,15 @@ impl Placement {
 pub struct Browser {
     #[cfg(windows)]
     snapshot_turn: Option<rust_ops_common::ids::MessageId>,
-    pending: Option<Rc<str>>,
+    pending: Option<String>,
+    #[cfg(windows)]
+    preparing: Option<Rc<()>>,
+    #[cfg(windows)]
+    ready: Option<PreparedTab>,
+    #[cfg(windows)]
+    location_signal: tokio::sync::watch::Sender<()>,
+    #[cfg(windows)]
+    location_watch: Option<gpui::Task<()>>,
     #[cfg(windows)]
     creation: Rc<tokio::sync::Mutex<()>>,
     placement: Placement,
@@ -237,6 +315,14 @@ impl Browser {
             snapshot_turn: None,
             pending: None,
             #[cfg(windows)]
+            preparing: None,
+            #[cfg(windows)]
+            ready: None,
+            #[cfg(windows)]
+            location_signal: tokio::sync::watch::channel(()).0,
+            #[cfg(windows)]
+            location_watch: None,
+            #[cfg(windows)]
             creation: Default::default(),
             #[cfg(windows)]
             staging: None,
@@ -260,6 +346,8 @@ impl Browser {
             #[cfg(windows)]
             {
                 self.snapshot_turn = None;
+                self.preparing = None;
+                self.ready = None;
                 self.pages = Default::default();
                 self.placement = Placement::default();
             }
@@ -290,6 +378,8 @@ impl Browser {
         #[cfg(windows)]
         {
             self.snapshot_turn = None;
+            self.preparing = None;
+            self.ready = None;
             if let Some(view) = self.pages.views.get(self.pages.active) {
                 let _ = view.set_visible(false);
             }
@@ -307,6 +397,7 @@ impl Browser {
             let address = std::mem::take(&mut self.pages.address);
             self.address
                 .update(cx, |input, cx| input.set_text(address, w, cx));
+            self.sync_location(w, cx);
         }
         self.placement = Placement::default();
         self.pending = None;
@@ -314,6 +405,46 @@ impl Browser {
         self.visible = false;
         self.error = None;
         self.bounds = None;
+    }
+    #[cfg(windows)]
+    fn watch_location(&mut self, w: &mut Window, cx: &mut Context<DesktopApp>) {
+        if !self.visible || self.pages.views.is_empty() || self.pending.is_some() {
+            self.location_watch = None;
+            return;
+        }
+        if self.location_watch.is_some() {
+            return;
+        }
+        let weak = cx.weak_entity();
+        let mut changes = self.location_signal.subscribe();
+        self.location_watch = Some(w.spawn(cx, async move |cx| loop {
+            if cx
+                .update(|w, cx| {
+                    let _ = weak.update(cx, |app, cx| {
+                        let b = &mut app.workspace.native.browser;
+                        if b.visible && b.owner == app.chat.current_session && b.pending.is_none() {
+                            b.sync_location(w, cx);
+                        }
+                    });
+                })
+                .is_err()
+                || !next_location_check(&mut changes, cx.background_executor()).await
+            {
+                break;
+            }
+        }));
+    }
+    #[cfg(windows)]
+    fn sync_location(&mut self, w: &mut Window, cx: &mut Context<DesktopApp>) {
+        let Some(next) = self.pages.changed_location() else {
+            return;
+        };
+        let field = self.address.read(cx).text();
+        self.snapshot_turn = None;
+        if self.pages.update_location(&field, next) {
+            let location = self.pages.location.clone();
+            self.address.update(cx, |i, cx| i.set_text(location, w, cx));
+        }
     }
     pub(crate) fn narrow_left_margin(&self) -> bool {
         self.bounds.is_some_and(|b| b.origin.x <= px(280.))
@@ -384,9 +515,26 @@ impl DesktopApp {
             .map(|menu| menu.width(w, self.palette()));
         let b = &mut self.workspace.native.browser;
         b.menu_width = menu_width;
+        #[cfg(windows)]
+        let entering_blank = visible
+            && !b.visible
+            && b.pages.views.is_empty()
+            && b.pending.is_none()
+            && b.ready.is_none();
         b.visible = visible;
         #[cfg(windows)]
-        b.place(w.scale_factor());
+        {
+            b.place(w.scale_factor());
+            b.watch_location(w, cx);
+            if (self.aux_tab != AuxTab::Browser || !self.config.ui.right_panel_visible)
+                && b.pending.is_none()
+            {
+                b.ready = None;
+                b.preparing = None;
+            } else if entering_blank {
+                self.prepare_browser_tab(w, cx);
+            }
+        }
     }
     pub(crate) fn open_web_page(&mut self, raw: &str, w: &mut Window, cx: &mut Context<Self>) {
         let Some(url) = http_url(raw) else {
@@ -427,6 +575,8 @@ impl DesktopApp {
     ) {
         let b = &mut self.workspace.native.browser;
         b.pending = None;
+        b.ready = None;
+        b.preparing = None;
         b.snapshot_turn = None;
         cx.notify();
         if index >= b.pages.views.len() {
@@ -447,7 +597,9 @@ impl DesktopApp {
             .views
             .get(b.pages.active)
             .and_then(|v| v.url().ok())
+            .and_then(|s| committed_address(&s))
             .unwrap_or_default();
+        b.pages.location.clone_from(&url);
         b.address.update(cx, |i, cx| i.set_text(url, w, cx));
         cx.notify();
     }
@@ -462,7 +614,22 @@ impl DesktopApp {
         {
             b.snapshot_turn = None;
         }
-        let Some(url) = http_url(&b.address.read(cx).text()) else {
+        let field = b.address.read(cx).text();
+        // Only relative navigation needs a synchronous read from the active controller.
+        // Use the actual page even if the address field currently contains a draft.
+        #[cfg(windows)]
+        let base = if field.trim_start().starts_with(['/', '?', '#']) {
+            b.pages
+                .views
+                .get(b.pages.active)
+                .and_then(|v| v.url().ok())
+                .and_then(|s| committed_address(&s))
+        } else {
+            None
+        };
+        #[cfg(not(windows))]
+        let base: Option<String> = None;
+        let Some(url) = navigation_url(&field, base.as_deref().unwrap_or_default()) else {
             b.pending = None;
             b.error = Some("请输入不含登录凭据的 HTTP 或 HTTPS 地址".into());
             cx.notify();
@@ -473,6 +640,10 @@ impl DesktopApp {
             if b.pending.as_deref() == Some(url.as_str()) {
                 return;
             }
+            if url != field {
+                b.address.update(cx, |i, cx| i.set_text(url.clone(), w, cx));
+            }
+            b.pages.location.clone_from(&url);
             if let Some(view) = b.pages.views.get(b.pages.active).filter(|_| !new_page) {
                 b.pending = None;
                 b.error = view
@@ -480,60 +651,108 @@ impl DesktopApp {
                     .err()
                     .map(|e| format!("网页加载失败 · {e}"));
             } else {
-                let ticket: Rc<str> = url.into();
-                let creation = b.creation.clone();
-                b.pending = Some(ticket.clone());
+                b.pending = Some(url);
                 b.error = None;
-                let weak = cx.weak_entity();
-                let host = BrowserHost(cx.global::<BrowserHost>().0.clone());
-                let handle = w.window_handle();
-                w.spawn(cx, async move |cx| {
-                    // Wry pumps window messages while creating a controller. A second
-                    // submit must wait asynchronously, not nest another message pump.
-                    let _guard = creation.lock().await;
-                    let current =
-                        |b: &Browser| b.pending.as_ref().is_some_and(|t| Rc::ptr_eq(t, &ticket));
-                    let Ok(Some((staging, builder))) = cx.update(|_, cx| {
-                        let app = weak.upgrade()?;
-                        let b = &app.read(cx).workspace.native.browser;
-                        current(b).then(|| (b.staging.clone(), b.pages.builder()))
-                    }) else {
-                        return;
-                    };
-                    let prepared =
-                        creation::schedule(move || host.prepare(handle, staging, builder)).await;
-                    let _ = cx.update(|w, cx| {
-                        let _ = weak.update(cx, |app, cx| {
-                            let b = &mut app.workspace.native.browser;
-                            if !current(b) {
-                                return;
-                            }
-                            let result = prepared.and_then(|(host, view)| {
-                                let view = attach(view, w, &ticket)?;
-                                b.staging = Some(host);
-                                Ok(view)
-                            });
-                            b.pending = None;
-                            match result {
-                                Ok(view) => {
-                                    if let Some(old) = b.pages.views.get(b.pages.active) {
-                                        let _ = old.set_visible(false);
-                                    }
-                                    b.placement = Placement::default();
-                                    b.pages.active = b.pages.views.len();
-                                    b.pages.views.push(view);
-                                }
-                                Err(e) => b.error = Some(format!("网页加载失败 · {e}")),
-                            }
-                            cx.notify();
-                        });
-                    });
-                })
-                .detach();
+                self.prepare_browser_tab(w, cx);
             }
         }
         cx.notify()
     }
+
+    #[cfg(windows)]
+    fn prepare_browser_tab(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let b = &mut self.workspace.native.browser;
+        if let Some(prepared) = b.ready.take() {
+            self.attach_browser_tab(prepared, w, cx);
+            return;
+        }
+        if b.preparing.is_some() {
+            return;
+        }
+        let Some(platform) = cx.try_global::<BrowserHost>() else {
+            if b.pending.take().is_some() {
+                b.error = Some("浏览器暂不可用，请重新打开。".into());
+                cx.notify();
+            }
+            return;
+        };
+        let host = BrowserHost(platform.0.clone());
+        let handle = w.window_handle();
+        let ticket = Rc::new(());
+        let creation = b.creation.clone();
+        let signal = b.location_signal.clone();
+        b.preparing = Some(ticket.clone());
+        let weak = cx.weak_entity();
+        w.spawn(cx, async move |cx| {
+            // A quick submit during warm-up shares the controller being created.
+            // The most recent explicit address wins; closing or changing sessions invalidates it.
+            let _guard = creation.lock().await;
+            let current =
+                |b: &Browser| b.preparing.as_ref().is_some_and(|t| Rc::ptr_eq(t, &ticket));
+            let Ok(Some((staging, builder))) = cx.update(|_, cx| {
+                let app = weak.upgrade()?;
+                let b = &app.read(cx).workspace.native.browser;
+                current(b).then(|| (b.staging.clone(), b.pages.builder()))
+            }) else {
+                return;
+            };
+            let builder = observe_location(builder, signal);
+            let result = creation::schedule(move || host.prepare(handle, staging, builder)).await;
+            let _ = cx.update(|w, cx| {
+                let _ = weak.update(cx, |app, cx| {
+                    let b = &mut app.workspace.native.browser;
+                    if !current(b) {
+                        return;
+                    }
+                    b.preparing = None;
+                    match result {
+                        Ok((host, view)) => {
+                            let prepared = PreparedTab { view, host };
+                            if b.pending.is_some() {
+                                app.attach_browser_tab(prepared, w, cx);
+                            } else {
+                                b.ready = Some(prepared);
+                            }
+                        }
+                        Err(error) if b.pending.take().is_some() => {
+                            b.error = Some(format!("网页加载失败 · {error}"));
+                            cx.notify();
+                        }
+                        Err(_) => {} // An unused warm-up can retry on explicit submit.
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(windows)]
+    fn attach_browser_tab(
+        &mut self,
+        prepared: PreparedTab,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let b = &mut self.workspace.native.browser;
+        let Some(url) = b.pending.take() else {
+            return;
+        };
+        let PreparedTab { view, host } = prepared;
+        match attach(view, w, &url) {
+            Ok(view) => {
+                b.staging = Some(host);
+                if let Some(old) = b.pages.views.get(b.pages.active) {
+                    let _ = old.set_visible(false);
+                }
+                b.placement = Placement::default();
+                b.pages.active = b.pages.views.len();
+                b.pages.views.push(view);
+            }
+            Err(e) => b.error = Some(format!("网页加载失败 · {e}")),
+        }
+        cx.notify();
+    }
+
     pub(crate) fn browser_pane(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let browser = &self.workspace.native.browser;
@@ -680,7 +899,10 @@ impl DesktopApp {
                                 if browser.pending.is_some() {
                                     button
                                         .aria_label(l.pick("正在打开网页", "Opening page"))
-                                        .child(crate::gpui_chat::activity(&p, cx.reduce_motion()))
+                                        .child(crate::gpui_chat::activity(
+                                            &p,
+                                            !self.motion_enabled(cx),
+                                        ))
                                 } else {
                                     button.child(l.pick("打开", "Open"))
                                 }
@@ -755,6 +977,40 @@ mod tests {
         assert_eq!(adjusted.origin.x, px(238.));
         assert_eq!(adjusted.origin.x + adjusted.size.width, px(1428.));
         assert_eq!(page_bounds(full, None), full);
+    }
+
+    #[test]
+    fn address_paths_stay_on_the_current_origin() {
+        let base = "https://example.org:8443/old?a=1";
+        assert_eq!(
+            navigation_url("/docs?q=2#install", base).as_deref(),
+            Some("https://example.org:8443/docs?q=2#install")
+        );
+        assert_eq!(navigation_url("#faq", base).unwrap(), format!("{base}#faq"));
+        assert_eq!(
+            navigation_url("?page=2", base).as_deref(),
+            Some("https://example.org:8443/old?page=2")
+        );
+        assert!(navigation_url("//other.example", base).is_none());
+        assert!(navigation_url("/etc/nginx", "").is_none());
+        assert!(http_url("/etc/nginx").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn redirects_preserve_unsent_edits_and_exclude_non_web_sources() {
+        let mut pages = super::WebPages::default();
+        assert!(pages.update_location("", "https://example.org/".into()));
+        assert!(pages.update_location("https://example.org/", "https://example.org/docs".into()));
+        assert!(!pages.update_location("draft.example", "https://example.org/docs/".into()));
+        for s in [
+            "about:blank",
+            "edge://settings",
+            "file:///etc",
+            "https://user:pwd@example.org",
+        ] {
+            assert!(super::committed_address(s).is_none());
+        }
     }
 
     #[test]

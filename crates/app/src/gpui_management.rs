@@ -43,26 +43,27 @@ impl SettingsTab {
     pub(crate) fn icon(self) -> Icon {
         match self {
             TerminalFiles => Icon::Terminal,
-            Workflow | Skills => Icon::Tasks,
-            Network => Icon::Network,
-            Rules => Icon::Shield,
-            OpsKey => Icon::Lock,
+            Workflow => Icon::Workflow,
+            Skills => Icon::Sparkles,
+            Network => Icon::Proxy,
+            Rules => Icon::Scale,
+            OpsKey => Icon::KeyRound,
             Git => Icon::Git,
-            Shortcuts => Icon::Terminal,
+            Shortcuts => Icon::Keyboard,
             Memory => Icon::Memory,
             MemoryOptions => Icon::Settings,
-            Market => Icon::Network,
+            Market => Icon::Modules,
             Connections | External => Icon::Plug,
-            Access => Icon::Shield,
+            Access => Icon::ShieldAlert,
             Scope => Icon::Server,
             DataDeletion => Icon::Trash,
-            Recovery => Icon::History,
+            Recovery => Icon::Archive,
             Model => Icon::Model,
             Conversation => Icon::Chat,
-            Execution => Icon::Tasks,
+            Execution => Icon::Compass,
             Notifications => Icon::Bell,
-            Appearance => Icon::Sun,
-            Release => Icon::Download,
+            Appearance => Icon::Palette,
+            Release => Icon::ArrowUpCircle,
             About => Icon::Info,
         }
     }
@@ -83,6 +84,18 @@ pub(crate) fn switch(
     help: &str,
     enabled: bool,
 ) -> gpui::Stateful<Div> {
+    let glyph = match id {
+        "interface-motion" => Some(Icon::Motion),
+        "desktop_notifications" | "hide_banners" => {
+            Some(if enabled { Icon::Bell } else { Icon::BellOff })
+        }
+        "mute_notifications" => Some(if enabled {
+            Icon::Volume2
+        } else {
+            Icon::VolumeX
+        }),
+        _ => None,
+    };
     div()
         .id(id)
         .role(gpui::Role::Switch)
@@ -113,6 +126,10 @@ pub(crate) fn switch(
                     div()
                         .text_size(p.text(14.))
                         .font_weight(FontWeight::MEDIUM)
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .when_some(glyph, |row, icon| row.child(icon.tinted(15., p.fg_muted)))
                         .child(title.to_owned()),
                 )
                 .when(!help.is_empty(), |label| label.child(note(p, help))),

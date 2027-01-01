@@ -158,7 +158,7 @@ fn metrics(
                 .child(tile(
                     "cpu",
                     "CPU",
-                    Icon::Pulse,
+                    Icon::Cpu,
                     percent(r.cpu),
                     cores,
                     r.cpu,
@@ -167,7 +167,7 @@ fn metrics(
                 .child(tile(
                     "mem",
                     l.pick("内存", "Memory"),
-                    Icon::Memory,
+                    Icon::Ram,
                     percent(mem),
                     mem_desc,
                     mem,
@@ -188,7 +188,7 @@ fn metrics(
                 .child(tile(
                     "load",
                     l.pick("负载 · 1 分钟", "Load · 1 min"),
-                    Icon::Tasks,
+                    Icon::Gauge,
                     load,
                     load_desc,
                     r.load
@@ -409,7 +409,13 @@ impl DesktopApp {
                             row()
                                 .justify_between()
                                 .child(
-                                    caption(&p).child(format!("GPU {} · {}", gpu.index, gpu.name)),
+                                    row()
+                                        .gap(px(6.))
+                                        .child(Icon::Gpu.tinted(15., p.fg_muted))
+                                        .child(
+                                            caption(&p)
+                                                .child(format!("GPU {} · {}", gpu.index, gpu.name)),
+                                        ),
                                 )
                                 .child(percent(Some(gpu.utilization_percent))),
                         )
@@ -420,12 +426,18 @@ impl DesktopApp {
                             p.accent,
                             motion,
                         ))
-                        .child(caption(&p).child(format!(
-                            "{} / {}   ·   {:.0} °C",
-                            size(gpu.memory_used as f64),
-                            size(gpu.memory_total as f64),
-                            gpu.temperature_c
-                        ))),
+                        .child(
+                            row()
+                                .gap(px(6.))
+                                .flex_wrap()
+                                .child(caption(&p).child(format!(
+                                    "{} / {}",
+                                    size(gpu.memory_used as f64),
+                                    size(gpu.memory_total as f64)
+                                )))
+                                .child(Icon::Thermometer.tinted(14., p.fg_muted))
+                                .child(caption(&p).child(format!("{:.0} °C", gpu.temperature_c))),
+                        ),
                 );
             }
             body = body

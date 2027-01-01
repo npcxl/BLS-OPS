@@ -218,7 +218,7 @@ impl DesktopApp {
                 .w_full()
                 .px(px(22.))
                 .gap(px(10.))
-                .child(Icon::Container.symbol(32., p.fg_muted))
+                .child(Icon::Docker.symbol(32., p.fg_muted))
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
@@ -366,6 +366,10 @@ impl DesktopApp {
                         .items_center()
                         .gap(px(8.))
                         .child(dot(if r.running { p.success } else { p.fg_subtle }))
+                        .when_some(
+                            crate::brands::technology::container(&r.image, 30., p.dark),
+                            |row, icon| row.child(icon),
+                        )
                         .child(
                             div()
                                 .flex_1()

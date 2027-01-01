@@ -3,6 +3,7 @@
 use gpui::prelude::*;
 use gpui::{div, px, relative, ClickEvent, Context, Div, Entity, FontWeight};
 
+use rust_ops_ui::icons::Icon;
 use rust_ops_ui::text_input::TextInput;
 use rust_ops_ui::theme::{Language, OpsPalette};
 use rust_ops_ui::widgets::{badge, button, h_line, ButtonKind};
@@ -89,7 +90,12 @@ impl DesktopApp {
                     "切换后立即生效，并在下次启动继续保留。",
                     "Applies immediately and is kept for the next launch.",
                 ),
-                lang_row,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(Icon::Languages.tinted(16., p.fg_muted))
+                    .child(lang_row),
             ))
             .child(setting_block(
                 p,
@@ -98,7 +104,12 @@ impl DesktopApp {
                     "按比例缩放界面文字，适配高 DPI 显示器与阅读习惯。",
                     "Scales interface text for high-DPI displays and readability.",
                 ),
-                scale_row,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(Icon::Type.tinted(16., p.fg_muted))
+                    .child(scale_row),
             ))
             .child(setting_block(
                 p,

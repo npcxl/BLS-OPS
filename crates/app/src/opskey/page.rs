@@ -68,12 +68,12 @@ impl DesktopApp {
         let state = &self.workspace.native.opskey;
         let keys = &self.config.ui.opskeys;
         let mut ui=div().flex().flex_col().gap(px(12.)).text_size(p.text(13.)).w_full()
-            .child(div().flex().items_center().gap(px(8.)).child(Icon::Lock.tinted(16.,p.accent))
+            .child(div().flex().items_center().gap(px(8.)).child(Icon::KeyRound.tinted(16.,p.accent))
                 .child(l.pick("仅保存在本机系统凭据库","Stored in the local OS credential vault")))
             .child(note(&p,l.pick("模型只能使用已授权的连接，不能读取凭据。发送时会识别常见密码、令牌和私钥。无标签的密码请在这里添加。","Models can use authorized connections without reading secrets. Common labeled credentials are detected on send. Add unlabeled passwords here.")))
             .child(div().flex().items_center().gap(px(10.))
                 .child(div().min_w(px(0.)).flex_1().p(px(10.)).rounded_md().bg(p.hover).child(state.input.clone()))
-                .child(button(&p,ButtonKind::Primary).id("opskey-add")
+                .child(button(&p,ButtonKind::Primary).id("opskey-add").gap(px(5.)).child(Icon::Lock.tinted(14.,p.on_accent))
                     .child(if state.busy{l.pick("处理中…","Working…")}else{l.pick("存到本机","Save locally")})
                     .on_click(cx.listener(|a,_:&ClickEvent,_,cx|a.add_opskey(cx)))))
             .child(div().mt(px(8.)).font_weight(FontWeight::SEMIBOLD)

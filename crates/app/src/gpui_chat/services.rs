@@ -91,9 +91,9 @@ fn state_group(item: &Observed) -> &'static str {
 
 pub(super) fn state_badge(p: &OpsPalette, item: &Observed, l: Language) -> Div {
     let (icon, tone) = match state_group(item) {
-        "!issues" => (Icon::Info, p.danger),
-        "!running" | "!enabled" => (Icon::Check, p.success),
-        "!restarting" => (Icon::Refresh, p.warning),
+        "!issues" => (Icon::XCircle, p.danger),
+        "!running" | "!enabled" => (Icon::CheckCircle, p.success),
+        "!restarting" => (Icon::RotateCw, p.warning),
         _ => (Icon::Clock, p.fg_subtle),
     };
     div()
@@ -113,14 +113,29 @@ pub(super) fn state_badge(p: &OpsPalette, item: &Observed, l: Language) -> Div {
         )
 }
 
+pub(super) fn service_mark(
+    item: &Observed,
+    side: f32,
+    ink: gpui::Rgba,
+    dark: bool,
+) -> gpui::AnyElement {
+    crate::brands::technology::service(item, side, dark).unwrap_or_else(|| {
+        service_icon(&item.kind)
+            .tinted(side, ink)
+            .into_any_element()
+    })
+}
+
 /// Keep generic services usable without an icon or product-specific adapter.
 pub(super) fn service_icon(kind: &str) -> Icon {
     match kind {
-        "Docker" | "docker" | "container" | "compose" => Icon::Server,
-        "systemd" => Icon::Terminal,
-        "nginx_site" | "nginx_instance" => Icon::Globe,
-        "k8s" => Icon::Network,
-        _ => Icon::Tasks,
+        "Docker" | "docker" | "compose" => Icon::Docker,
+        "container" => Icon::Container,
+        "reverse_proxy" | "proxy" => Icon::ReverseProxy,
+        "systemd" => Icon::Systemd,
+        "nginx_site" | "nginx_instance" => Icon::Nginx,
+        "k8s" => Icon::Kubernetes,
+        _ => Icon::ServiceUnit,
     }
 }
 
@@ -320,7 +335,7 @@ impl timeline::Timeline<'_> {
             .pb(px(10.))
             .text_size(p.text(12.))
             .text_color(p.fg_muted)
-            .child(if instances { Icon::Globe } else { Icon::Server }.tinted(16., p.ai))
+            .child(if instances { Icon::Globe } else { Icon::Server }.tinted(20., p.ai))
             .child(
                 div()
                     .flex_none()

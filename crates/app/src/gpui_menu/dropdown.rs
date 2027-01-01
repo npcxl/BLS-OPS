@@ -119,7 +119,7 @@ impl DesktopApp {
                 Some(crate::data_tools::db_chat::Access::On(_))
             );
             for (enable, icon, label) in [
-                (false, Icon::Lock, l.pick("仅对话", "Chat only")),
+                (false, Icon::WifiOff, l.pick("仅对话", "Chat only")),
                 (
                     true,
                     Icon::Database,
@@ -147,13 +147,17 @@ impl DesktopApp {
             for (mode, icon, label) in [
                 (
                     PermissionMode::ReadOnly,
-                    Icon::Lock,
+                    Icon::ShieldBan,
                     l.pick("只读", "Read only"),
                 ),
-                (PermissionMode::Ask, Icon::Shield, l.pick("按需确认", "Ask")),
+                (
+                    PermissionMode::Ask,
+                    Icon::ShieldAlert,
+                    l.pick("按需确认", "Ask"),
+                ),
                 (
                     PermissionMode::Full,
-                    Icon::Shield,
+                    Icon::Unlock,
                     l.pick("完全访问", "Full access"),
                 ),
             ] {

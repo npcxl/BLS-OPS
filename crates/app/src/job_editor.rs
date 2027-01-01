@@ -237,7 +237,7 @@ impl DesktopApp {
             (
                 false,
                 false,
-                if sec { Icon::Shield } else { Icon::Pulse },
+                if sec { Icon::ScanSearch } else { Icon::Pulse },
                 if sec {
                     l.pick("综合值守", "Security watch")
                 } else {
@@ -247,13 +247,13 @@ impl DesktopApp {
             (
                 true,
                 false,
-                Icon::Model,
+                Icon::Bot,
                 l.pick("AI 自定义巡检", "AI inspection"),
             ),
             (
                 false,
                 true,
-                Icon::Upload,
+                Icon::Deploy,
                 l.pick("定时发布文件", "Publish file"),
             ),
         ] {
@@ -337,7 +337,11 @@ impl DesktopApp {
         let l = self.lang();
         let j = &self.workspace.native.jobs;
         let every = parse_minutes(&j.every.read(cx).text(), l).ok();
-        let mut timing = card(&p).child(heading(&p, Icon::Clock, l.pick("执行时间", "Schedule")));
+        let mut timing = card(&p).child(heading(
+            &p,
+            Icon::CalendarClock,
+            l.pick("执行时间", "Schedule"),
+        ));
         if j.cron_mode && !j.publish {
             timing=timing.child(field(&p,l.pick("Cron 表达式","Cron expression"), &j.every,""))
                 .child(caption(&p).child(l.pick("本地时间 · 分 时 日 月 周（周日 0 或 7） · 0 9 * * 1-5 表示工作日 09:00","Local time · minute hour day month weekday · 0 9 * * 1-5 runs weekdays at 09:00")));
@@ -446,7 +450,7 @@ impl DesktopApp {
                 return block
                     .child(heading(
                         &p,
-                        Icon::Clock,
+                        Icon::AlertTriangle,
                         l.pick("请检查执行时间", "Check the schedule"),
                     ))
                     .child(caption(&p).text_color(p.danger).child(e.to_string()))
@@ -505,7 +509,14 @@ impl DesktopApp {
                     )
                     .child(div().text_color(p.fg_muted).child(date)),
             )
-            .child(caption(&p).child(start))
+            .child(
+                row()
+                    .gap(px(5.))
+                    .when(cron.is_none() && delay == 0, |r| {
+                        r.child(Icon::Zap.symbol(14., p.accent))
+                    })
+                    .child(caption(&p).child(start)),
+            )
     }
 
     fn job_preview(&self, page: Page, cx: &mut Context<Self>) -> Div {

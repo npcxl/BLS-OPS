@@ -38,13 +38,13 @@ impl Reading {
     pub fn new(viewport: f32) -> Self {
         Self {
             max: if viewport >= 1800. {
-                960.
+                880.
             } else if viewport >= 1440. {
-                864.
+                816.
             } else {
-                800.
+                760.
             },
-            inset: if viewport >= 1180. { 32. } else { 16. },
+            inset: if viewport >= 1180. { 44. } else { 32. },
         }
     }
     pub fn inner(self, canvas_width: f32) -> f32 {
@@ -366,12 +366,12 @@ impl DesktopApp {
         let db_access = self.database_access();
         let access_label = self.access_label();
         let (access_icon, ink) = match db_access.as_ref() {
-            Some(crate::data_tools::db_chat::Access::Off) => (Icon::Lock, p.fg_muted),
+            Some(crate::data_tools::db_chat::Access::Off) => (Icon::WifiOff, p.fg_muted),
             Some(crate::data_tools::db_chat::Access::On(_)) => (Icon::Database, p.fg_muted),
             None => match self.access() {
-                rust_ops_agent::PermissionMode::Full => (Icon::Shield, p.warning),
-                rust_ops_agent::PermissionMode::Ask => (Icon::Shield, p.accent),
-                rust_ops_agent::PermissionMode::ReadOnly => (Icon::Lock, p.fg_muted),
+                rust_ops_agent::PermissionMode::Full => (Icon::Unlock, p.warning),
+                rust_ops_agent::PermissionMode::Ask => (Icon::ShieldAlert, p.accent),
+                rust_ops_agent::PermissionMode::ReadOnly => (Icon::ShieldBan, p.fg_muted),
             },
         };
         let label_ink = if (self.selected_server.is_some() || self.cluster().is_some())

@@ -156,7 +156,7 @@ impl DesktopApp {
         for (key, icon, page, label) in [
             (
                 "automations",
-                Icon::Workflow,
+                Icon::CalendarClock,
                 Page::Automation,
                 l.pick("自动化任务", "Automations"),
             ),

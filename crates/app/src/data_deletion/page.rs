@@ -21,8 +21,8 @@ impl Kind {
     fn details(self, l: Language) -> (Icon, &'static str, &'static str) {
         match self {
             Self::Server=>(Icon::Server,l.pick("服务器","Servers"),l.pick("同时移除关联的 SSH 凭据和 Git 授权，保留对话。","Also removes associated SSH credentials and Git grants. Keeps chats.")),
-            Self::Ssh=>(Icon::Lock,l.pick("SSH 密码与私钥","SSH passwords and keys"),l.pick("可单独移除登录凭据，保留服务器和磁盘上的密钥文件。","Remove saved credentials without deleting servers or key files.")),
-            Self::Api=>(Icon::Model,l.pick("模型 API 密钥","Model API keys"),l.pick("保留供应商和模型设置。再次使用时需重新填写密钥。","Keep provider settings. Enter a new key before using the model again.")),
+            Self::Ssh=>(Icon::KeyRound,l.pick("SSH 密码与私钥","SSH passwords and keys"),l.pick("可单独移除登录凭据，保留服务器和磁盘上的密钥文件。","Remove saved credentials without deleting servers or key files.")),
+            Self::Api=>(Icon::KeyRound,l.pick("模型 API 密钥","Model API keys"),l.pick("保留供应商和模型设置。再次使用时需重新填写密钥。","Keep provider settings. Enter a new key before using the model again.")),
             Self::Chat=>(Icon::Chat,l.pick("对话记录","Conversations"),l.pick("删除所选对话、消息、操作步骤和草稿。保留已保存的记忆。","Remove chats, messages, steps and drafts. Saved memories remain.")),
             Self::Database=>(Icon::Disk,l.pick("数据库连接","Database connections"),l.pick("移除连接、已保存的密码和查询授权。保留数据库及 SQLite 文件。","Remove profiles, saved passwords and query grants. Keeps databases and SQLite files.")),
             Self::Git=>(Icon::Git,l.pick("Git 密钥授权","Git key grants"),l.pick("仅解除仓库授权，服务器上的密钥文件保持不变。","Revoke repository grants. Key files on the server stay in place.")),

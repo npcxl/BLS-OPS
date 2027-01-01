@@ -321,9 +321,9 @@ impl timeline::Timeline<'_> {
             let indicator = if running {
                 timeline::activity_ring(14., p.ai, self.reduce).into_any_element()
             } else if succeeded {
-                Icon::Check.tinted(12., p.fg_muted).into_any_element()
+                Icon::CheckCircle.tinted(12., p.fg_muted).into_any_element()
             } else {
-                Icon::Info.tinted(13., color).into_any_element()
+                Icon::AlertTriangle.tinted(13., color).into_any_element()
             };
             let mut row = self.result_row().child(indicator).child(
                 div()
@@ -402,7 +402,7 @@ impl timeline::Timeline<'_> {
                 .child(if item.directory {
                     Icon::Folder.tinted(14., p.warning).into_any_element()
                 } else {
-                    crate::file_icons::file(name, 14. * p.scale, p.fg_muted)
+                    crate::file_icons::file(name, 14. * p.scale, &p)
                 });
             let mut entry = div()
                 .id(format!("reveal-location-{key}"))
@@ -552,7 +552,7 @@ impl timeline::Timeline<'_> {
             )
         };
         let mut card = self
-            .result_frame(Icon::Database, &step.summary, count)
+            .result_frame(Icon::SqlQuery, &step.summary, count)
             .child(
                 cells(&data.columns)
                     .bg(p.surface2)

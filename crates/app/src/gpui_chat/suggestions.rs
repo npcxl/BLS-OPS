@@ -3,6 +3,44 @@ use super::*;
 use gpui::{KeystrokeEvent, Window};
 #[derive(Clone, PartialEq)]
 struct Entry(String, String, String);
+
+impl Entry {
+    fn icon(&self, p: &OpsPalette) -> AnyElement {
+        let glyph = match self.0.as_str() {
+            "内置技能" => skill_icon(&self.1),
+            "技能" => Icon::Sparkles,
+            "工作流" => match self.2.trim() {
+                "/compact" => Icon::Shrink,
+                "/fork" => Icon::GitFork,
+                "/regenerate" => Icon::GitBranch,
+                "/cron" | "/自动化" => Icon::CalendarClock,
+                "/workspace" => Icon::Home,
+                "/rewind" => Icon::Rollback,
+                "/policy" => Icon::Scale,
+                "/plan" => Icon::Lightbulb,
+                "/grill-me" => Icon::HelpCircle,
+                "/值守" => Icon::ScanSearch,
+                "/发布" => Icon::Deploy,
+                "/opskey" => Icon::KeyRound,
+                "打开 MCP 市场" => Icon::Modules,
+                "加入记忆" => Icon::Memory,
+                _ => Icon::Workflow,
+            },
+            "MCP" => Icon::Plug,
+            "服务器" => Icon::Server,
+            "数据库" => Icon::Database,
+            "记忆" => Icon::Memory,
+            "远程目录" => Icon::Folder,
+            "远程文件" => return crate::file_icons::file(&self.1, 15., p),
+            "服务" => Icon::ServiceUnit,
+            "终端 · 最近 50 行" => Icon::Terminal,
+            "当前网页 · 引用摘要" => Icon::Globe,
+            _ => Icon::Chat,
+        };
+        glyph.tinted(15., p.fg_muted)
+    }
+}
+
 impl DesktopApp {
     fn completions(&self, query: &str) -> Vec<Entry> {
         let mut rows = Vec::new();
@@ -92,7 +130,12 @@ impl DesktopApp {
                     .filter(|f| !f.name.chars().any(char::is_control))
                 {
                     if let Ok(path) = serde_json::to_string(&f.path) {
-                        add("远程文件", &f.name, format!("{path} "))
+                        let category = if f.kind == rust_ops_ssh::KIND_DIRECTORY {
+                            "远程目录"
+                        } else {
+                            "远程文件"
+                        };
+                        add(category, &f.name, format!("{path} "))
                     }
                 }
             }
@@ -259,6 +302,7 @@ impl DesktopApp {
                     .px(px(8.))
                     .text_size(p.text(13.))
                     .when(i == pos, |d| d.bg(p.active))
+                    .child(entry.icon(p))
                     .hover(move |s| s.bg(p.hover))
                     .child(
                         div()

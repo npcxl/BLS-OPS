@@ -225,19 +225,19 @@ impl<'a> Receipt<'a> {
         inspect: impl Fn(Option<ToolCallId>, &mut App) + Clone + 'static,
     ) -> Div {
         let (icon, color) = if passed {
-            (Icon::Check, p.success)
+            (Icon::CheckCircle, p.success)
         } else if self
             .last
             .is_some_and(|s| s.status == AgentToolStatus::Failed)
         {
-            (Icon::Close, p.danger)
+            (Icon::XCircle, p.danger)
         } else if self
             .rollback
             .is_some_and(|s| s.status == AgentToolStatus::Succeeded)
         {
-            (Icon::Undo, p.warning)
+            (Icon::Rollback, p.warning)
         } else {
-            (Icon::Info, p.warning)
+            (Icon::AlertTriangle, p.warning)
         };
         let open_step = inspect.clone();
         let header = div()
@@ -323,10 +323,10 @@ fn stage_button(
 ) -> impl IntoElement {
     let key = step.step_id;
     let (icon, label) = match stage {
-        Stage::Build => (Icon::Workflow, l.pick("构建", "Build")),
-        Stage::Publish => (Icon::Upload, l.pick("发布", "Publish")),
-        Stage::Rollback => (Icon::Undo, l.pick("回滚", "Rollback")),
-        Stage::Verify => (Icon::Shield, l.pick("核验", "Verify")),
+        Stage::Build => (Icon::Boxes, l.pick("构建", "Build")),
+        Stage::Publish => (Icon::Deploy, l.pick("发布", "Publish")),
+        Stage::Rollback => (Icon::Rollback, l.pick("回滚", "Rollback")),
+        Stage::Verify => (Icon::CheckCircle, l.pick("核验", "Verify")),
     };
     let (tone, state) = timeline::status(step, false, false, p, l);
     let ok = step.status == AgentToolStatus::Succeeded;
@@ -374,7 +374,7 @@ fn stage_button(
                         .child(time),
                 )
             })
-            .child(Icon::Check.symbol(15. * p.scale, tone))
+            .child(Icon::CheckCircle.symbol(15. * p.scale, tone))
         })
         .when(!ok, |d| {
             d.child(

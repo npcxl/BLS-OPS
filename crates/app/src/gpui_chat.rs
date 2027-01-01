@@ -28,6 +28,7 @@ pub(crate) use service_preview::ServicePreview;
 mod services;
 pub(crate) mod steering;
 mod timeline;
+pub(crate) use timeline::skill_icon;
 mod turn;
 pub(crate) mod virtual_rows;
 pub(crate) use dock::bouncing_dots;
@@ -321,7 +322,12 @@ impl DesktopApp {
                 .flex_col()
                 .justify_between()
                 .child(header)
-                .child(
+                .child(rust_ops_ui::motion::enter_stagger(
+                    format!("history-load-{id:?}"),
+                    0.,
+                    110,
+                    90,
+                    loading && self.motion_enabled(cx),
                     div()
                         .flex()
                         .items_center()
@@ -331,7 +337,7 @@ impl DesktopApp {
                         .text_color(p.fg_muted)
                         .child(hint)
                         .when(failed && id.is_some(), |d| d.child(retry(cx))),
-                )
+                ))
                 .child(self.render_composer(&p, &lang, false, width, window, cx))
                 .into_any_element();
         }
@@ -477,7 +483,17 @@ impl DesktopApp {
             .relative()
             .overflow_hidden()
             .child(header)
-            .child(body);
+            .child(rust_ops_ui::motion::settle(
+                format!("chat-arrive-{id:?}"),
+                self.motion_enabled(cx) && !self.chat.messages.is_empty(),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(body),
+            ));
 
         if !self.chat.messages.is_empty() {
             column = column
@@ -570,18 +586,26 @@ pub(crate) fn bound_server_pill(
                 p,
                 &format!("{}@{}:{} · {state}", s.username, s.host, s.port),
             ))
-            .child(if connecting {
-                rust_ops_ui::motion::pulse_dot(
-                    format!("bound-conn-{}", s.id),
-                    6.,
-                    color,
-                    app.motion_enabled(cx),
-                )
-            } else {
-                crate::gpui_server_view::connection_icon(connection)
-                    .tinted(14., color)
-                    .into_any_element()
-            })
+            .child(
+                div()
+                    .size(px(14.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(if connecting {
+                        rust_ops_ui::motion::pulse_dot(
+                            format!("bound-conn-{}", s.id),
+                            6.,
+                            color,
+                            app.motion_enabled(cx),
+                        )
+                    } else {
+                        crate::gpui_server_view::connection_icon(connection)
+                            .tinted(14., color)
+                            .into_any_element()
+                    }),
+            )
             .child(
                 div()
                     .max_w(px(160.))

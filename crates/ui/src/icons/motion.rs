@@ -4,7 +4,11 @@ use gpui::{
     div, point, prelude::*, px, radians, size, svg, Animation, AnimationExt, App, Div, Entity,
     Rgba, Stateful, Transformation, Window,
 };
-use std::{cell::OnceCell, rc::Rc, time::Duration};
+use std::{
+    cell::OnceCell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, Copy)]
 pub struct IconInk {
@@ -47,16 +51,33 @@ impl MotionIcon for Stateful<Div> {
     }
 }
 
+#[derive(Default)]
+struct GlyphState {
+    hovered: bool,
+    pressed: Option<Instant>,
+}
+
 fn attach_glyph(button: Stateful<Div>, icon: Icon, side: f32, ink: IconInk) -> Stateful<Div> {
     // RenderOnce runs inside the button's ID namespace. Share its GPUI
     // state with this frame's parent listener without a global hover map.
-    let state = Rc::new(OnceCell::<Entity<bool>>::new());
+    let state = Rc::new(OnceCell::<Entity<GlyphState>>::new());
     let listener = state.clone();
+    let press = state.clone();
     button
+        .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+            if crate::motion::enabled(cx) {
+                if let Some(state) = press.get() {
+                    state.update(cx, |current, cx| {
+                        current.pressed = Some(Instant::now());
+                        cx.notify();
+                    });
+                }
+            }
+        })
         .on_hover(move |hover, _, cx| {
             if let Some(state) = listener.get() {
                 state.update(cx, |current, cx| {
-                    *current = *hover;
+                    current.hovered = *hover;
                     cx.notify();
                 });
             }
@@ -74,23 +95,44 @@ struct HoverGlyph {
     icon: Icon,
     side: f32,
     ink: IconInk,
-    state: Rc<OnceCell<Entity<bool>>>,
+    state: Rc<OnceCell<Entity<GlyphState>>>,
 }
 
 impl RenderOnce for HoverGlyph {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let hovered = self
             .state
-            .get_or_init(|| window.use_state(cx, |_, _| false));
+            .get_or_init(|| window.use_state(cx, |_, _| GlyphState::default()));
         let Self {
             icon, side, ink, ..
         } = self;
-        let active = *hovered.read(cx);
-        if !active {
-            return icon.tinted(side, ink.rest).into_any_element();
+        let state = hovered.read(cx);
+        let active = state.hovered;
+        let color = if active { ink.hover } else { ink.rest };
+        if !crate::motion::enabled(cx) {
+            return icon.tinted(side, color).into_any_element();
         }
-        if cx.reduce_motion() {
-            return icon.tinted(side, ink.hover).into_any_element();
+        let press = crate::motion::press_weight(state.pressed);
+        let scale = 1. - 0.09 * press;
+        if press > 0. {
+            window.request_animation_frame();
+        }
+        if let Some(image) = icon.brand() {
+            return div()
+                .size(px(side))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(gpui::img(image).size(px(side * scale)))
+                .into_any_element();
+        }
+        if !active {
+            return icon
+                .at(side)
+                .text_color(color)
+                .with_transformation(Transformation::alpha(1.).with_scaling(size(scale, scale)))
+                .into_any_element();
         }
         let animation = Animation::new(Duration::from_millis(icon.duration_ms()));
         div()
@@ -99,14 +141,16 @@ impl RenderOnce for HoverGlyph {
             .size(px(side))
             .with_animation("icon-motion", animation, move |frame, t| {
                 if t >= 1. {
-                    return frame.child(icon.tinted(side, ink.hover));
+                    return frame.child(icon.at(side).text_color(ink.hover).with_transformation(
+                        Transformation::alpha(1.).with_scaling(size(scale, scale)),
+                    ));
                 }
                 let unit = side / 24.;
                 frame.children(icon.art().layers.iter().enumerate().map(|(layer, data)| {
                     let pose = icon.pose(layer, t);
                     let transform = Transformation::alpha(pose.alpha)
                         .with_translation(point(px(pose.x * unit), px(pose.y * unit)))
-                        .with_scaling(size(pose.scale, pose.scale))
+                        .with_scaling(size(pose.scale * scale, pose.scale * scale))
                         .with_rotation(radians(pose.rotation));
                     svg()
                         .data(data)

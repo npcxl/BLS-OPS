@@ -584,6 +584,8 @@ impl DesktopApp {
                         row.child(
                             icon_button(&p)
                                 .id("clear-notices")
+                                .gap(px(4.))
+                                .child(Icon::Eraser.tinted(14., p.fg_muted))
                                 .child(l.pick("清空", "Clear"))
                                 .on_click(cx.listener(|a, _: &ClickEvent, _, cx| {
                                     a.workspace.notices.recent.clear();

@@ -1,4 +1,4 @@
-//! Unified monochrome Lucide vector glyphs shared across Windows and macOS.
+//! Airlock Atelier line icons and local full-colour brand marks.
 //! Geometry is embedded in the executable and rasterized by GPUI at display scale.
 use gpui::{div, prelude::*, px, svg, AnyElement, Div, Rgba, Svg};
 
@@ -16,12 +16,53 @@ impl Icon {
         svg().data(self.art().full).size(px(size)).flex_none()
     }
 
-    pub fn tinted(self, size: f32, color: Rgba) -> Svg {
-        self.at(size).text_color(color)
+    fn brand(self) -> Option<std::sync::Arc<gpui::Image>> {
+        use std::sync::{Arc, OnceLock};
+        macro_rules! mark {
+            ($name:literal) => {{
+                static IMAGE: OnceLock<Arc<gpui::Image>> = OnceLock::new();
+                IMAGE
+                    .get_or_init(|| {
+                        let svg = include_str!(concat!(
+                            "../../../design/airlock-icons/brands/ops/",
+                            $name,
+                            ".svg"
+                        ))
+                        .replacen(
+                            "width=\"24\" height=\"24\"",
+                            "width=\"72\" height=\"72\"",
+                            1,
+                        );
+                        Arc::new(gpui::Image::from_bytes(
+                            gpui::ImageFormat::Svg,
+                            svg.into_bytes(),
+                        ))
+                    })
+                    .clone()
+            }};
+        }
+        Some(match self {
+            Self::Docker => mark!("docker"),
+            Self::Kubernetes => mark!("kubernetes"),
+            Self::Nginx => mark!("nginx"),
+            Self::Git => mark!("git"),
+            Self::Systemd => mark!("systemd"),
+            _ => return None,
+        })
+    }
+
+    pub fn tinted(self, size: f32, color: Rgba) -> AnyElement {
+        if let Some(image) = self.brand() {
+            return gpui::img(image)
+                .size(px(size))
+                .flex_none()
+                .into_any_element();
+        }
+        self.at(size).text_color(color).into_any_element()
     }
 
     pub fn symbol(self, side: f32, ink: Rgba) -> AnyElement {
-        self.tinted(side, ink).into_any_element()
+        self.tinted(side, ink)
     }
 }
 

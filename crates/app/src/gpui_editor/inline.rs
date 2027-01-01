@@ -4,7 +4,9 @@ use super::*;
 use crate::gpui_chat::pending::Scope;
 use gpui::{div, prelude::*, px, AnyElement, ClickEvent, FocusHandle, KeyDownEvent};
 use rust_ops_ai::{AiClientConfig, ChatTurn, OpenAiClient};
-use rust_ops_common::{file_diff::DiffKind, opskey::mask};
+use rust_ops_common::opskey::mask;
+#[path = "inline_view.rs"]
+mod view;
 use rust_ops_ui::{
     text_input::TextInput,
     widgets::{button, ButtonKind},
@@ -40,6 +42,20 @@ pub(super) struct Inline {
     cancel: CancellationToken,
     error: Option<String>,
     proposal: Option<Review>,
+    show_original: bool,
+    revision: Uuid,
+}
+impl Inline {
+    // Invalidate the ticket as well as cancelling transport. A queued response
+    // must not be allowed to replace a newer preview, even on the same file.
+    fn reset_preview(&mut self) {
+        self.cancel.cancel();
+        self.cancel = CancellationToken::new();
+        self.request = None;
+        self.proposal = None;
+        self.show_original = false;
+        self.error = None;
+    }
 }
 impl Drop for Inline {
     fn drop(&mut self) {
@@ -224,11 +240,7 @@ impl DesktopApp {
                     .as_mut()
                     .filter(|i| i.owner == owner)
                 {
-                    i.cancel.cancel();
-                    i.cancel = CancellationToken::new();
-                    i.request = None;
-                    i.proposal = None;
-                    i.error = None;
+                    i.reset_preview();
                     cx.notify();
                 }
             }
@@ -246,6 +258,8 @@ impl DesktopApp {
             request: None,
             cancel: CancellationToken::new(),
             proposal: None,
+            show_original: false,
+            revision: Uuid::new_v4(),
             error: None,
         });
         cx.notify()
@@ -327,6 +341,8 @@ impl DesktopApp {
         let ticket = Uuid::new_v4();
         let i = self.workspace.editors.inline.as_mut().unwrap();
         i.request = Some(ticket);
+        i.revision = ticket;
+        i.show_original = false;
         i.error = None;
         i.proposal = None;
         let task = rt.spawn(async move {
@@ -439,117 +455,94 @@ impl DesktopApp {
         self.workspace.editors.inline = None;
         cx.notify()
     }
-    pub(crate) fn inline_panel(&self, owner: Owner, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let i = self.workspace.editors.inline_for(owner)?;
-        let p = self.palette();
-        let what = if i.selection.len() == i.source.len() {
-            "全文"
-        } else {
-            "选区"
-        };
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w_full()
-            .p(px(8.))
-            .gap(px(6.))
-            .rounded_md()
-            .bg(p.code_bg)
-            .text_size(p.text(12.))
-            .child(
-                div()
-                    .text_color(p.fg_muted)
-                    .child(format!("将{what}和要求发送给当前模型 · 仅改写草稿")),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .border_1()
-                    .border_color(p.line)
-                    .rounded_md()
-                    .p(px(6.))
-                    .child(i.prompt.clone()),
-            );
-        if let Some(e) = &i.error {
-            panel = panel.child(div().text_color(p.danger).child(e.clone()));
-        }
-        if let Some(review) = &i.proposal {
-            panel = panel.child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .text_color(p.fg_muted)
-                    .child(self.lang().pick("修改预览", "Review"))
-                    .child(review.line_summary(&p, self.lang())),
-            );
-            let mut lines = div()
-                .id("inline-diff")
-                .max_h(px(168.))
-                .overflow_scroll()
-                .font(rust_ops_ui::theme::mono_font());
-            for row in &review.rows {
-                let (sign, color) = match row.kind {
-                    DiffKind::Add => ("+", p.success),
-                    DiffKind::Del => ("−", p.danger),
-                    DiffKind::Context => (" ", p.fg_muted),
-                };
-                let number = row.new_no.or(row.old_no).unwrap_or_default();
-                lines = lines.child(
-                    div()
-                        .text_color(color)
-                        .child(format!("{number:>3} {sign} {}", row.text)),
-                );
-            }
-            panel = panel.child(lines);
-            if review.newline_changed {
-                panel = panel.child("文件末尾换行有变化");
-            }
-        }
-        let actions =
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(6.))
-                .items_center()
-                .child(
-                    button(&p, ButtonKind::Secondary)
-                        .id("inline-cancel")
-                        .child("取消")
-                        .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
-                            a.workspace.editors.cancel_inline_for(owner);
-                            cx.notify()
-                        })),
-                )
-                .child(
-                    button(&p, ButtonKind::Secondary)
-                        .id("inline-generate")
-                        .child(if i.request.is_some() {
-                            "正在生成…"
-                        } else if i.proposal.is_some() {
-                            "重新生成"
-                        } else {
-                            "生成预览"
-                        })
-                        .when(i.request.is_none(), |el| {
-                            el.on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
-                                a.generate_inline(owner, cx)
-                            }))
-                        }),
-                )
-                .when(i.proposal.is_some(), |el| {
-                    el.child(
-                        button(&p, ButtonKind::Primary)
-                            .id("inline-apply")
-                            .child("应用到草稿")
-                            .on_click(cx.listener(move |a, _: &ClickEvent, w, cx| {
-                                a.apply_inline(owner, w, cx)
-                            })),
-                    )
-                });
-        Some(panel.child(actions).into_any_element())
-    }
 }
+/// Drive the real dialog and shared rewrite pane inside the isolated GPUI
+/// smoke window. No provider, database connection or SSH session is created.
+#[cfg(test)]
+pub(crate) fn check_rewrite(
+    host: gpui::WindowHandle<DesktopApp>,
+    cx: &mut gpui::AsyncApp,
+) -> anyhow::Result<()> {
+    use crate::gpui_app::AuxTab;
+    let prior = host.update(cx, |a, _, cx| {
+        let prior = (a.aux_tab, a.config.ui.right_panel_visible);
+        a.aux_tab = AuxTab::Files;
+        a.config.ui.right_panel_visible = true;
+        a.workspace.files.target = a.file_target();
+        let text = "demo: true\n".repeat(150);
+        a.workspace.files.preview = Some(FilePreview::Loaded(RemoteFileContent {
+            path: "/sample.yml".into(),
+            size: text.len() as u64,
+            binary: false,
+            content: Some(text),
+            version: rust_ops_ssh::RemoteFileVersion {
+                size: 0,
+                modified_at: None,
+                sha256: String::new(),
+            },
+        }));
+        cx.notify();
+        prior
+    })?;
+    cx.update_window(host.into(), |_, w, cx| w.draw(cx).clear(cx))?;
+    let (owner, original, token) = host.update(cx, |a, w, cx| {
+        anyhow::ensure!(a.file_dialog_open(), "preview failed to open");
+        a.close_file_dialog(true, cx);
+        anyhow::ensure!(!a.file_dialog_open());
+        a.aux_tab = AuxTab::Sql;
+        a.init_editor(w, cx);
+        let (key, source, language) = a
+            .inline_sql_source(cx)
+            .ok_or_else(|| anyhow::anyhow!("missing editor"))?;
+        let owner = Owner::Sql(key);
+        a.begin_inline(
+            owner,
+            source.clone(),
+            0..source.len(),
+            language,
+            Some("改写".into()),
+            w,
+            cx,
+        );
+        let edit = a.workspace.editors.inline.as_mut().unwrap();
+        edit.request = Some(edit.revision);
+        Ok::<_, anyhow::Error>((owner, source, edit.cancel.clone()))
+    })??;
+    cx.update_window(host.into(), |_, w, cx| w.draw(cx).clear(cx))?;
+    host.update(cx, |a, _, cx| {
+        let edit = a.workspace.editors.inline.as_mut().unwrap();
+        edit.reset_preview();
+        anyhow::ensure!(
+            token.is_cancelled() && edit.request.is_none() && edit.prompt.read(cx).text() == "改写"
+        );
+        let draft = format!("SELECT\n{}42", "\n".repeat(90));
+        edit.proposal = Some(compare(&original, draft).map_err(anyhow::Error::msg)?);
+        cx.notify();
+        Ok::<_, anyhow::Error>(())
+    })??;
+    for original_tab in [false, true] {
+        host.update(cx, |a, _, cx| {
+            a.workspace.editors.inline.as_mut().unwrap().show_original = original_tab;
+            cx.notify();
+        })?;
+        cx.update_window(host.into(), |_, w, cx| w.draw(cx).clear(cx))?;
+        anyhow::ensure!(
+            host.update(cx, |a, _, cx| a.inline_sql_source(cx).unwrap().1
+                == original)?
+        );
+    }
+    host.update(cx, |a, w, cx| {
+        a.apply_inline(owner, w, cx);
+        anyhow::ensure!(a.workspace.editors.inline.is_none());
+        anyhow::ensure!(a.inline_sql_source(cx).unwrap().1.ends_with("42"));
+        (a.aux_tab, a.config.ui.right_panel_visible) = prior;
+        a.focus_composer(w, cx);
+        cx.notify();
+        Ok::<_, anyhow::Error>(())
+    })??;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

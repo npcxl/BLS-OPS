@@ -91,14 +91,47 @@ pub enum ButtonKind {
 }
 
 /// Apply press feedback once the caller supplies a stable interaction ID.
-pub struct Button(Div);
+pub struct Button(Div, Rgba);
+
+type PressTime = std::rc::Rc<std::cell::OnceCell<gpui::Entity<Option<std::time::Instant>>>>;
+
+#[derive(IntoElement)]
+struct PressLayer(PressTime, Rgba);
+
+impl RenderOnce for PressLayer {
+    fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        let state = self.0.get_or_init(|| window.use_state(cx, |_, _| None));
+        let weight = crate::motion::press_weight(*state.read(cx));
+        // Remain outside flex layout even when idle, including in buttons with a gap.
+        div().absolute().inset_0().rounded(px(6.)).when(
+            weight > 0. && crate::motion::enabled(cx),
+            |layer| {
+                window.request_animation_frame();
+                layer.bg(self.1.opacity(0.11 * weight))
+            },
+        )
+    }
+}
 
 impl Button {
     pub fn id(self, id: impl Into<ElementId>) -> Stateful<Div> {
+        let state = PressTime::default();
+        let press = state.clone();
         self.0
             .id(id)
             .role(gpui::Role::Button)
-            .active(|style| style.relative().top(px(0.5)).opacity(0.84))
+            .active(|style| style.opacity(0.92))
+            .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                if crate::motion::enabled(cx) {
+                    if let Some(state) = press.get() {
+                        state.update(cx, |time, cx| {
+                            *time = Some(std::time::Instant::now());
+                            cx.notify();
+                        });
+                    }
+                }
+            })
+            .child(PressLayer(state, self.1))
     }
 }
 
@@ -118,25 +151,32 @@ pub fn button(p: &OpsPalette, kind: ButtonKind) -> Button {
         .items_center()
         .gap(px(6.))
         .cursor_pointer();
-    Button(match kind {
-        ButtonKind::Primary => base
-            .bg(p.accent)
-            .text_color(p.on_accent)
-            .hover(move |s| s.bg(p.accent_hover)),
-        ButtonKind::Secondary => base
-            .border_1()
-            .border_color(p.line)
-            .bg(p.surface1)
-            .text_color(p.fg)
-            .hover(move |s| s.bg(p.hover)),
-        ButtonKind::Ghost => base
-            .text_color(p.fg_muted)
-            .hover(move |s| s.bg(p.hover).text_color(p.fg)),
-        ButtonKind::Danger => base
-            .bg(p.danger)
-            .text_color(p.on_accent)
-            .hover(move |s| s.opacity(0.9)),
-    })
+    Button(
+        match kind {
+            ButtonKind::Primary => base
+                .bg(p.accent)
+                .text_color(p.on_accent)
+                .hover(move |s| s.bg(p.accent_hover)),
+            ButtonKind::Secondary => base
+                .border_1()
+                .border_color(p.line)
+                .bg(p.surface1)
+                .text_color(p.fg)
+                .hover(move |s| s.bg(p.hover)),
+            ButtonKind::Ghost => base
+                .text_color(p.fg_muted)
+                .hover(move |s| s.bg(p.hover).text_color(p.fg)),
+            ButtonKind::Danger => base
+                .bg(p.danger)
+                .text_color(p.on_accent)
+                .hover(move |s| s.opacity(0.9)),
+        },
+        if matches!(kind, ButtonKind::Primary | ButtonKind::Danger) {
+            p.on_accent
+        } else {
+            p.fg
+        },
+    )
 }
 
 /// Quiet, compact icon/text button used in headers and toolbars.
@@ -155,6 +195,7 @@ pub fn icon_button(p: &OpsPalette) -> Button {
             .gap(px(5.))
             .cursor_pointer()
             .hover(move |s| s.bg(p.hover).text_color(p.fg)),
+        p.fg,
     )
 }
 

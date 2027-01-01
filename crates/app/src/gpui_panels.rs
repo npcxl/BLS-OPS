@@ -24,8 +24,11 @@ impl DesktopApp {
         let service_list = self.aux_tab == AuxTab::Services
             && self.workspace.service_preview.is_some()
             && self.selected_service().is_none();
-        let scroll_services =
-            !service_list && matches!(self.aux_tab, AuxTab::Services | AuxTab::Docker);
+        let scroll_detail = !service_list
+            && matches!(
+                self.aux_tab,
+                AuxTab::Services | AuxTab::Docker | AuxTab::Changes
+            );
         let content: AnyElement = match self.aux_tab {
             AuxTab::Launcher => self.launcher(cx),
             AuxTab::Terminal => self.terminal_pane(cx),
@@ -57,6 +60,8 @@ impl DesktopApp {
             self.panel_server(),
             if self.aux_tab == AuxTab::Tasks {
                 format!("{:?}", self.workspace.notices.focused_task)
+            } else if self.aux_tab == AuxTab::Changes {
+                format!("{:?}", self.chat.current_session)
             } else if self.aux_tab == AuxTab::Files {
                 self.workspace.files.scroll_key()
             } else {
@@ -68,8 +73,8 @@ impl DesktopApp {
             .w_full()
             // Measure the whole detail, including asynchronously discovered paths.
             // A flex_1 wrapper limits the scroll extent to the visible viewport.
-            .when(scroll_services, |d| d.flex_none().min_h_full())
-            .when(!scroll_services, |d| d.flex_1().min_h_0())
+            .when(scroll_detail, |d| d.flex_none().min_h_full())
+            .when(!scroll_detail, |d| d.flex_1().min_h_0())
             .flex()
             .flex_col()
             .child(content);
@@ -198,9 +203,9 @@ impl DesktopApp {
                     })
                     .child(content)
                     .map(|viewport| {
-                        if scroll_services {
+                        if scroll_detail {
                             rust_ops_ui::motion::ScrollRegion::new(
-                                format!("services-{scroll_key}"),
+                                format!("detail-{scroll_key}"),
                                 viewport,
                                 gpui_kit::base::ScrollbarAxis::Vertical,
                                 &p,

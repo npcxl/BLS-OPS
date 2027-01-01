@@ -149,6 +149,20 @@ impl DesktopApp {
             p.scale,
             self.cluster().is_some(),
         );
+        // Do not steal focus or reopen a closed tab when a write finishes.
+        // Keep a direct shortcut if the tab is absent or in the overflow menu.
+        let changes = if !visible.contains(&AuxTab::Changes) && self.aux_tab != AuxTab::Output {
+            self.changed_paths().len()
+        } else {
+            0
+        };
+        let shortcut = changes > 0 && width >= 300.;
+        let tab_width = if shortcut {
+            let room = width - 98. - if hidden.is_empty() { 0. } else { 48. } - 52.;
+            tab_width.min((room / visible.len() as f32).max(0.))
+        } else {
+            tab_width
+        };
         let motion = self.motion_enabled(cx);
         let active_ix = visible.iter().position(|&t| t == self.aux_tab);
         let mut bar = div()
@@ -270,6 +284,31 @@ impl DesktopApp {
                 motion,
             ));
         }
+        if shortcut {
+            let server = self.panel_server();
+            let label = l.pick("文件变更", "File changes");
+            bar = bar.child(
+                icon_button(&p)
+                    .id("panel-changes")
+                    .flex_none()
+                    .w(px(48.))
+                    .px(px(3.))
+                    .gap(px(4.))
+                    .justify_center()
+                    .rounded(px(6.))
+                    .bg(p.surface2)
+                    .text_size(p.text(12.))
+                    .aria_label(label)
+                    .tooltip(crate::gpui_chrome::hint(&p, label))
+                    .motion_icon(Icon::Diff, 14., p.icon())
+                    .child(changes.to_string())
+                    .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                        if a.chat.current_session == session && a.panel_server() == server {
+                            a.show_inspector(AuxTab::Changes, cx)
+                        }
+                    })),
+            );
+        }
         if !hidden.is_empty() {
             let label = l.pick("切换其他已打开的标签", "Switch to another open tab");
             let more = hidden.clone();
@@ -386,10 +425,12 @@ mod tests {
     }
 }
 
-pub(crate) const WORKSPACE_TOOLS: [AuxTab; 9] = [
+pub(crate) const WORKSPACE_TOOLS: [AuxTab; 11] = [
     AuxTab::Overview,
     AuxTab::Terminal,
     AuxTab::Files,
+    AuxTab::Changes,
+    AuxTab::Output,
     AuxTab::Monitor,
     AuxTab::Services,
     AuxTab::Docker,
@@ -398,11 +439,13 @@ pub(crate) const WORKSPACE_TOOLS: [AuxTab; 9] = [
     AuxTab::Browser,
 ];
 
-const COMMON: [AuxTab; 10] = [
+const COMMON: [AuxTab; 12] = [
     AuxTab::Terminal,
     AuxTab::Files,
     AuxTab::Browser,
     AuxTab::Logs,
+    AuxTab::Changes,
+    AuxTab::Output,
     AuxTab::Monitor,
     AuxTab::Services,
     AuxTab::Docker,
@@ -667,9 +710,14 @@ fn gpui_launcher_replaces_only_the_start_page() {
 }
 
 #[test]
-fn monitor_and_logs_are_distinct_in_both_tool_lists() {
+fn changes_output_monitor_and_logs_are_distinct_in_both_tool_lists() {
     for tools in [COMMON.as_slice(), WORKSPACE_TOOLS.as_slice()] {
-        for tab in [AuxTab::Monitor, AuxTab::Logs] {
+        for tab in [
+            AuxTab::Monitor,
+            AuxTab::Logs,
+            AuxTab::Changes,
+            AuxTab::Output,
+        ] {
             assert_eq!(tools.iter().filter(|&&item| item == tab).count(), 1);
         }
     }
@@ -683,6 +731,8 @@ fn gpui_launcher_tools_return_to_previous_tab() {
     for tab in [
         AuxTab::Attachments,
         AuxTab::Access,
+        AuxTab::Changes,
+        AuxTab::Output,
         AuxTab::Monitor,
         AuxTab::Services,
     ] {

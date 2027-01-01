@@ -1,7 +1,7 @@
 //! Read-only drill-down into the same immutable snapshots used by the conversation.
 use super::*;
 use crate::gpui_app::AuxTab;
-use rust_ops_common::ids::ToolCallId;
+use rust_ops_common::ids::{ServerId, ToolCallId};
 use rust_ops_ui::{theme::mono_font, widgets::icon_button};
 
 const PAGE: usize = 32;
@@ -55,7 +55,84 @@ pub(super) fn output(m: &RenderMessage, s: &AgentToolStep) -> String {
     }
 }
 
+// A stored step can point to a receipt, never to a recoverable diff. Do not
+// infer writes from commands, model prose or records without a bound server.
+fn file_receipts(
+    messages: &[ChatMessageView],
+    server: ServerId,
+) -> impl Iterator<Item = (MessageId, &AgentToolStep)> {
+    messages
+        .iter()
+        .rev()
+        .filter(|m| m.role == "assistant")
+        .flat_map(|m| m.steps.iter().rev().map(move |s| (m.id, s)))
+        .filter(move |(_, s)| {
+            matches!(s.tool.as_str(), "write_file" | "edit_file")
+                && s.status == AgentToolStatus::Succeeded
+                && s.context.as_ref().is_some_and(|c| c.server == server)
+        })
+}
+
 impl DesktopApp {
+    pub(crate) fn file_receipt_links(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let session = self.chat.current_session?;
+        let server = self.panel_server()?;
+        let mut rows = file_receipts(&self.chat.messages, server)
+            .take(10)
+            .peekable();
+        rows.peek()?;
+        let p = self.palette();
+        let l = self.lang();
+        let mut body = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(l.pick("最近的写入记录", "Recent file writes")),
+            )
+            .child(
+                div()
+                    .text_size(p.text(12.))
+                    .text_color(p.fg_muted)
+                    .child(l.pick(
+                        "点击查看执行回执。逐行差异只保留到本次退出。",
+                        "Open a record to see its output. Line diffs are kept until the app exits.",
+                    )),
+            );
+        for (turn, step) in rows {
+            let id = step.step_id;
+            body = body.child(
+                button(&p, ButtonKind::Ghost)
+                    .id(format!("change-receipt-{turn}-{id}"))
+                    .w_full()
+                    .min_w_0()
+                    .flex_none()
+                    .gap(px(7.))
+                    .motion_icon(Icon::File, 14., p.icon())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(p.text(12.))
+                            .child(step.summary.clone()),
+                    )
+                    .child(Icon::Next.tinted(13., p.fg_muted))
+                    .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                        if a.chat.current_session == Some(session)
+                            && a.panel_server() == Some(server)
+                        {
+                            a.inspect_turn(turn, Some(id), false, cx)
+                        }
+                    })),
+            );
+        }
+        Some(body)
+    }
+
     pub(super) fn inspect_turn(
         &mut self,
         turn: MessageId,
@@ -320,9 +397,35 @@ impl DesktopApp {
                     })),
             );
         }
-        bar = bar.child(track);
+        let server = self.panel_server();
+        let changes = self.changed_paths().len();
+        let label = l.pick("文件变更", "File changes");
+        bar = bar.child(track).child(div().flex_1()).child(
+            button(&p, ButtonKind::Ghost)
+                .id("output-changes")
+                .h(px(26.))
+                .px(px(7.))
+                .py(px(0.))
+                .gap(px(5.))
+                .flex_none()
+                .text_size(p.text(12.))
+                .motion_icon(Icon::Diff, 14., p.icon())
+                .child(label)
+                .when(changes > 0, |b| {
+                    b.child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(changes.to_string()),
+                    )
+                })
+                .on_click(cx.listener(move |a, _: &ClickEvent, _, cx| {
+                    if a.chat.current_session == session && a.panel_server() == server {
+                        a.show_inspector(AuxTab::Changes, cx)
+                    }
+                })),
+        );
         if view.turn.is_some() {
-            bar = bar.child(div().flex_1()).child(
+            bar = bar.child(
                 button(&p, ButtonKind::Ghost)
                     .id("output-all")
                     .h(px(26.))
@@ -503,6 +606,57 @@ mod tests {
             previews: Default::default(),
             history_layout: Default::default(),
         }
+    }
+
+    #[test]
+    fn receipt_links_only_show_successful_file_tools_on_the_current_host() {
+        let a = ServerId::new();
+        let b = ServerId::new();
+        let step = |tool: &str, server, status| {
+            let mut s = action(status, "");
+            s.tool = tool.to_owned();
+            s.context = Some(rust_ops_common::events::StepContext {
+                server,
+                batch: 1,
+                phase: None,
+                read_only: Some(false),
+                skill_id: None,
+                deployment: None,
+            });
+            s
+        };
+        let mut unbound = step("edit_file", a, Succeeded);
+        unbound.context = None;
+        let messages = [
+            source(
+                false,
+                vec![
+                    step("write_file", a, Succeeded),
+                    step("run_command", a, Succeeded),
+                    unbound,
+                ],
+            ),
+            source(
+                false,
+                vec![
+                    step("read_file", a, Succeeded),
+                    step("edit_file", b, Succeeded),
+                    step("write_file", a, Failed),
+                    step("edit_file", a, Unapproved),
+                    step("edit_file", a, Succeeded),
+                ],
+            ),
+        ];
+        assert_eq!(
+            file_receipts(&messages, a)
+                .map(|(m, s)| (m, s.tool.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (messages[1].id, "edit_file"),
+                (messages[0].id, "write_file")
+            ]
+        );
+        assert_eq!(file_receipts(&messages, b).count(), 1);
     }
 
     #[test]

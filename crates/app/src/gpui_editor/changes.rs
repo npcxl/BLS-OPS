@@ -320,20 +320,27 @@ impl DesktopApp {
                 column = column.child(history);
             }
         }
+        let receipts = if count == 0 {
+            self.file_receipt_links(cx)
+        } else {
+            None
+        };
         let header = div()
             .flex()
             .items_center()
             .gap(px(7.))
             .child(Icon::Diff.tinted(16., p.fg_muted))
             .child(l.pick("文件变更", "File changes"))
-            .child(div().text_color(p.fg_subtle).child(count.to_string()));
+            .when(count > 0, |d| {
+                d.child(div().text_color(p.fg_subtle).child(count.to_string()))
+            });
         div()
             .w_full()
             .flex()
             .flex_col()
             .gap(px(12.))
             .child(header)
-            .when(count == 0, |b| {
+            .when(count == 0 && receipts.is_none(), |b| {
                 b.child(
                     div()
                         .py(px(34.))
@@ -343,10 +350,10 @@ impl DesktopApp {
                         .gap(px(12.))
                         .child(Icon::Diff.tinted(32., p.fg_subtle))
                         .child(div().text_color(p.fg_muted).text_center().child(
-                            l.pick("此对话暂无文件变更", "No file changes in this chat"),
+                            l.pick("暂无可查看的变更", "No file changes to display"),
                         ))
                         .child(div().text_color(p.fg_subtle).text_size(p.text(12.)).text_center().child(
-                            l.pick("这里显示草稿、待审批和已验证的文本写入。\n不含终端命令、上传和重启前的记录。","Shows drafts, approvals and verified text writes.\nExcludes commands, uploads and earlier launches.")))
+                            l.pick("这里显示草稿、待审批和已验证的文本写入。\n终端命令和上传不会生成逐行差异。","Shows drafts, pending approvals and verified writes.\nCommands and uploads do not produce line diffs.")))
                         .child(
                             button(&p, ButtonKind::Secondary)
                                 .id("changes-open-files")
@@ -357,6 +364,7 @@ impl DesktopApp {
                         ),
                 )
             })
+            .when_some(receipts,|b,rows| b.child(rows))
             .child(column)
             .into_any_element()
     }
